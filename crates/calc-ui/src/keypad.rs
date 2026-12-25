@@ -45,6 +45,9 @@ pub enum KeyAction {
     Sinh,
     Cosh,
     Tanh,
+    Asinh,
+    Acosh,
+    Atanh,
     Pi,
     E,
     Ln,
@@ -110,7 +113,7 @@ pub struct Key {
     pub f: Option<(&'static str, KeyAction)>,
     pub g: Option<(&'static str, KeyAction)>,
     /// Alpha-mode letter shown on the right of the key (HP-48 style).
-    pub alpha: Option<&'static str>,
+    pub alpha: Option<char>,
     pub action: KeyAction,
     /// HP-style colour role.
     pub kind: KeyKind,
@@ -142,9 +145,9 @@ pub enum KeyKind {
     Normal,
     Dark,
     Red,
-    /// The `f` shift key (orange on the HP-48SX).
-    Orange,
-    /// The `g` shift key (green on the HP-48SX).
+    /// The `f` shift key — purple, matching its legends.
+    Purple,
+    /// The `g` shift key — green, matching its legends.
     Green,
 }
 
@@ -169,7 +172,7 @@ pub fn keypad() -> Vec<Vec<Key>> {
             wide: false,
         }
     }
-    fn ka(label: &'static str, action: KeyAction, kind: KeyKind, alpha: &'static str) -> Key {
+    fn ka(label: &'static str, action: KeyAction, kind: KeyKind, alpha: char) -> Key {
         Key {
             label,
             f: None,
@@ -184,7 +187,7 @@ pub fn keypad() -> Vec<Vec<Key>> {
         label: &'static str,
         action: KeyAction,
         kind: KeyKind,
-        alpha: &'static str,
+        alpha: char,
         f: Option<(&'static str, KeyAction)>,
     ) -> Key {
         Key {
@@ -208,11 +211,11 @@ pub fn keypad() -> Vec<Vec<Key>> {
             wide: true,
         }
     }
-    vec![
+    let mut rows = vec![
         vec![
-            ka("'", Quote, Normal, "A"),
-            ka("STO", Store, Normal, "N"),
-            ka("EVAL", Eval, Normal, "B"),
+            ka("'", Quote, Normal, 'A'),
+            ka("STO", Store, Normal, 'N'),
+            ka("EVAL", Eval, Normal, 'B'),
             k("<", Cursor(CursorDir::Left), Normal, None, None),
             k("v", Cursor(CursorDir::Down), Normal, None, None),
             k(">", Cursor(CursorDir::Right), Normal, None, None),
@@ -234,27 +237,9 @@ pub fn keypad() -> Vec<Vec<Key>> {
             k("SWAP", SwapKey, Normal, None, None),
         ],
         vec![
-            k(
-                "SIN",
-                Sin,
-                Normal,
-                Some(("sin-1", Asin)),
-                Some(("sinh", Sinh)),
-            ),
-            k(
-                "COS",
-                Cos,
-                Normal,
-                Some(("cos-1", Acos)),
-                Some(("cosh", Cosh)),
-            ),
-            k(
-                "TAN",
-                Tan,
-                Normal,
-                Some(("tan-1", Atan)),
-                Some(("tanh", Tanh)),
-            ),
+            k("SIN", Sin, Normal, Some(("sin-1", Asin)), None),
+            k("COS", Cos, Normal, Some(("cos-1", Acos)), None),
+            k("TAN", Tan, Normal, Some(("tan-1", Atan)), None),
             k(
                 "sqrt",
                 Sqrt,
@@ -264,6 +249,14 @@ pub fn keypad() -> Vec<Vec<Key>> {
             ),
             k("y^x", Yx, Normal, Some(("x^2", X2)), None),
             k("1/x", Recip, Normal, Some(("e^x", Exp)), Some(("LN", Ln))),
+        ],
+        vec![
+            k("sinh", Sinh, Normal, Some(("sinh-1", Asinh)), None),
+            k("cosh", Cosh, Normal, Some(("cosh-1", Acosh)), None),
+            k("tanh", Tanh, Normal, Some(("tanh-1", Atanh)), None),
+            k("EXP", Exp, Normal, None, None),
+            k("LN", Ln, Normal, None, None),
+            k("ABS", Abs, Normal, None, None),
         ],
         vec![
             wide("ENTER", Enter, Dark),
@@ -281,37 +274,58 @@ pub fn keypad() -> Vec<Vec<Key>> {
         ],
         vec![
             k("alpha", Alpha, Normal, None, None),
-            ka("7", Digit('7'), Normal, "G"),
-            ka("8", Digit('8'), Normal, "H"),
-            ka("9", Digit('9'), Normal, "I"),
-            ka("/", Op(BinOp::Div), Normal, "V"),
+            ka("7", Digit('7'), Normal, 'G'),
+            ka("8", Digit('8'), Normal, 'H'),
+            ka("9", Digit('9'), Normal, 'I'),
+            ka("/", Op(BinOp::Div), Normal, 'V'),
             k("HIST", HistoryKey, Normal, None, None),
         ],
         vec![
-            k("f", ShiftF, Orange, None, None),
-            kaf("4", Digit('4'), Normal, "J", Some(("ln", Ln))),
-            kaf("5", Digit('5'), Normal, "K", Some(("e^x", Exp))),
-            kaf("6", Digit('6'), Normal, "L", Some(("10^x", Pow10))),
-            ka("*", Op(BinOp::Mul), Normal, "U"),
-            ka("LOG", Log, Normal, "Z"),
+            k("f", ShiftF, Purple, None, None),
+            kaf("4", Digit('4'), Normal, 'J', Some(("ln", Ln))),
+            kaf("5", Digit('5'), Normal, 'K', Some(("e^x", Exp))),
+            kaf("6", Digit('6'), Normal, 'L', Some(("10^x", Pow10))),
+            ka("*", Op(BinOp::Mul), Normal, 'U'),
+            ka("LOG", Log, Normal, 'Z'),
         ],
         vec![
             k("g", ShiftG, Green, None, None),
-            kaf("1", Digit('1'), Normal, "M", Some(("pi", Pi))),
-            kaf("2", Digit('2'), Normal, "O", Some(("e", E))),
-            kaf("3", Digit('3'), Normal, "P", Some(("abs", Abs))),
-            ka("-", Op(BinOp::Sub), Normal, "W"),
-            ka("pi", Pi, Normal, "X"),
+            kaf("1", Digit('1'), Normal, 'M', Some(("π", Pi))),
+            kaf("2", Digit('2'), Normal, 'O', Some(("e", E))),
+            kaf("3", Digit('3'), Normal, 'P', Some(("abs", Abs))),
+            ka("-", Op(BinOp::Sub), Normal, 'W'),
+            ka("π", Pi, Normal, 'X'),
         ],
         vec![
             k("ON", Clear, Red, None, None),
-            ka("0", Digit('0'), Normal, "Q"),
-            ka(".", Dot, Normal, "T"),
-            ka("SPC", Space, Normal, "S"),
-            ka("+", Op(BinOp::Add), Normal, "R"),
-            ka("e", E, Normal, "Y"),
+            ka("0", Digit('0'), Normal, 'Q'),
+            ka(".", Dot, Normal, 'T'),
+            ka("SPC", Space, Normal, 'S'),
+            ka("+", Op(BinOp::Add), Normal, 'R'),
+            ka("e", E, Normal, 'Y'),
         ],
-    ]
+    ];
+    // Assign alpha letters A-Z in row-major order to eligible keys
+    // (skipping shift keys and arrows), so they read alphabetically
+    // across the keypad. Keys past Z get no alpha letter.
+    let mut next = b'A';
+    for row in rows.iter_mut() {
+        for key in row.iter_mut() {
+            if matches!(
+                key.action,
+                KeyAction::ShiftF | KeyAction::ShiftG | KeyAction::Cursor(_)
+            ) {
+                continue;
+            }
+            if next > b'Z' {
+                key.alpha = None;
+            } else {
+                key.alpha = Some(next as char);
+                next += 1;
+            }
+        }
+    }
+    rows
 }
 
 /// Soft-menu selection, carried as a key action.

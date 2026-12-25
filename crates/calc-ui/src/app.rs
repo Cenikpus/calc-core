@@ -209,6 +209,9 @@ impl CalcApp {
             KeyAction::Sinh => self.entry.push_str("sinh("),
             KeyAction::Cosh => self.entry.push_str("cosh("),
             KeyAction::Tanh => self.entry.push_str("tanh("),
+            KeyAction::Asinh => self.entry.push_str("asinh("),
+            KeyAction::Acosh => self.entry.push_str("acosh("),
+            KeyAction::Atanh => self.entry.push_str("atanh("),
             KeyAction::CubeRoot => {
                 if !self.entry.trim().is_empty() {
                     self.flush_entry();
@@ -806,13 +809,20 @@ impl CalcApp {
                     if response.clicked() {
                         if self.alpha {
                             if let Some(letter) = key.alpha {
-                                self.entry.push_str(letter);
+                                self.entry.push(letter);
                                 continue;
                             }
                         }
-                        let action = key.resolve(self.shift);
-                        self.shift = ShiftMode::None;
-                        self.apply_key(action);
+                        // Shift keys toggle themselves: do not resolve
+                        // them against the current shift state, or a
+                        // second press would re-arm instead of clearing.
+                        if matches!(key.action, KeyAction::ShiftF | KeyAction::ShiftG) {
+                            self.apply_key(key.action.clone());
+                        } else {
+                            let action = key.resolve(self.shift);
+                            self.shift = ShiftMode::None;
+                            self.apply_key(action);
+                        }
                     }
                     let painter = ui.painter().clone();
                     let (fill, hi, lo) = match key.kind {
@@ -831,10 +841,10 @@ impl CalcApp {
                             egui::Color32::from_rgb(230, 110, 110),
                             egui::Color32::from_rgb(100, 20, 20),
                         ),
-                        KeyKind::Orange => (
-                            egui::Color32::from_rgb(190, 110, 40),
-                            egui::Color32::from_rgb(240, 180, 110),
-                            egui::Color32::from_rgb(110, 60, 15),
+                        KeyKind::Purple => (
+                            egui::Color32::from_rgb(140, 80, 200),
+                            egui::Color32::from_rgb(200, 160, 250),
+                            egui::Color32::from_rgb(80, 40, 130),
                         ),
                         KeyKind::Green => (
                             egui::Color32::from_rgb(60, 140, 90),
@@ -918,12 +928,12 @@ impl CalcApp {
                             egui::Color32::from_rgb(120, 235, 140),
                         );
                     }
-                    // Alpha letter (right side, white) when present.
+                    // Alpha letter (bottom right, white) when present.
                     if let Some(letter) = key.alpha {
                         painter.text(
-                            egui::pos2(rect.right() - 3.0, rect.top() + 3.0),
-                            egui::Align2::RIGHT_TOP,
-                            letter,
+                            egui::pos2(rect.right() - 3.0, rect.bottom() - 3.0),
+                            egui::Align2::RIGHT_BOTTOM,
+                            &letter.to_string(),
                             egui::FontId::proportional(11.0),
                             if self.alpha {
                                 egui::Color32::from_rgb(255, 240, 120)
