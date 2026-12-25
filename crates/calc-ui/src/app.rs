@@ -933,7 +933,7 @@ impl CalcApp {
                         painter.text(
                             egui::pos2(rect.right() - 3.0, rect.bottom() - 3.0),
                             egui::Align2::RIGHT_BOTTOM,
-                            &letter.to_string(),
+                            letter.to_string(),
                             egui::FontId::proportional(11.0),
                             if self.alpha {
                                 egui::Color32::from_rgb(255, 240, 120)
