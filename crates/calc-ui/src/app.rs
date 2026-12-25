@@ -800,7 +800,7 @@ fn draw_legend(
             egui::Stroke::new(size * 0.1, color),
         );
         painter.text(
-            egui::pos2(cx - glyph_w / 2.0, pos.y + size * 0.92 - 7.0),
+            egui::pos2(cx - glyph_w / 2.0, pos.y + size * 0.92 - 2.0),
             egui::Align2::LEFT_TOP,
             "x",
             egui::FontId::proportional(size * 0.85),
