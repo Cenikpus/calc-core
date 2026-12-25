@@ -251,7 +251,7 @@ pub fn keypad() -> Vec<Vec<Key>> {
             k("e", E, Normal, Some(("e^x", Exp)), None),
             k("π", Pi, Normal, None, None),
             k("ABS", Abs, Normal, None, None),
-            k("C", ClearEntry, Normal, None, None),
+            k("RCL", Recall, Normal, None, None),
             k("HIST", HistoryKey, Normal, None, None),
         ],
         vec![
@@ -259,7 +259,7 @@ pub fn keypad() -> Vec<Vec<Key>> {
             k("+/-", Neg, Normal, None, None),
             k("DEL", Del, Normal, None, None),
             k("CLEAR", Clear, Normal, None, None),
-            k("RCL", Recall, Normal, None, None),
+            k("x", VarX, Normal, None, None),
         ],
         vec![
             k("alpha", Alpha, Normal, None, None),
@@ -267,7 +267,7 @@ pub fn keypad() -> Vec<Vec<Key>> {
             ka("8", Digit('8'), Normal, 'H'),
             ka("9", Digit('9'), Normal, 'I'),
             ka("/", Op(BinOp::Div), Normal, 'V'),
-            k("x", VarX, Normal, None, None),
+            k("C", ClearEntry, Normal, None, None),
         ],
         vec![
             k("f", ShiftF, Purple, None, None),
