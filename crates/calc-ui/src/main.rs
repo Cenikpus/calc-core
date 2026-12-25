@@ -17,6 +17,24 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "MagiCalc",
         options,
-        Box::new(|_cc| Ok(Box::new(app::CalcApp::default()))),
+        Box::new(|cc: &eframe::CreationContext| {
+            // DejaVu Sans (Bitstream Vera License) as the primary
+            // proportional font: its pi glyph is unambiguous, unlike
+            // the bundled font's.
+            let mut fonts = eframe::egui::FontDefinitions::default();
+            fonts.font_data.insert(
+                "DejaVu".to_string(),
+                std::sync::Arc::new(eframe::egui::FontData::from_static(include_bytes!(
+                    "../assets/DejaVuSans.ttf"
+                ))),
+            );
+            fonts
+                .families
+                .get_mut(&eframe::egui::FontFamily::Proportional)
+                .unwrap()
+                .insert(0, "DejaVu".to_string());
+            cc.egui_ctx.set_fonts(fonts);
+            Ok(Box::new(app::CalcApp::default()))
+        }),
     )
 }
