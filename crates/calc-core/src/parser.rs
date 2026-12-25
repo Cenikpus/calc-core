@@ -244,14 +244,26 @@ impl Parser {
         Ok(lhs)
     }
 
-    // term := unary (('*' | '/') unary)*
+    // term := unary (('*' | '/') unary | unary)*
+    // Juxtaposition is implicit multiplication: `2x`, `2(x+1)`,
+    // `x y` all mean a product, as on the HP-48.
     fn parse_term(&mut self) -> Result<Expr, CalcError> {
         let mut lhs = self.parse_unary()?;
-        while matches!(self.peek_token(), Some(Token::Star) | Some(Token::Slash)) {
-            let op = if self.next().map(|(token, _)| token) == Some(Token::Star) {
-                BinOp::Mul
-            } else {
-                BinOp::Div
+        loop {
+            let op = match self.peek_token() {
+                Some(Token::Star) => {
+                    self.next();
+                    BinOp::Mul
+                }
+                Some(Token::Slash) => {
+                    self.next();
+                    BinOp::Div
+                }
+                Some(Token::Number(_))
+                | Some(Token::Ident(_))
+                | Some(Token::LParen)
+                | Some(Token::LBracket) => BinOp::Mul,
+                _ => break,
             };
             let rhs = self.parse_unary()?;
             lhs = Expr::BinOp {
@@ -297,7 +309,7 @@ impl Parser {
         }
     }
 
-    // postfix := primary (no implicit multiplication in Plan 1)
+    // postfix := primary (juxtaposition is handled in parse_term)
     fn parse_primary(&mut self) -> Result<Expr, CalcError> {
         match self.next() {
             Some((Token::Number(text), pos)) => Rational::from_decimal_str(&text)
@@ -458,8 +470,16 @@ mod tests {
     }
 
     #[test]
+    fn implicit_multiplication() {
+        assert_eq!(parse("2x").unwrap().to_string(), "2 * x");
+        assert_eq!(parse("2(x + 1)").unwrap().to_string(), "2 * (x + 1)");
+        assert_eq!(parse("sin(2x + 3)").unwrap().to_string(), "sin(2 * x + 3)");
+        assert_eq!(parse("xy").unwrap().to_string(), "x * y");
+    }
+
+    #[test]
     fn errors_have_positions() {
-        for input in ["", "2 +", "(1", "2 x"] {
+        for input in ["", "2 +", "(1"] {
             let err = parse(input).unwrap_err();
             assert!(
                 matches!(err, CalcError::Parse { .. }),

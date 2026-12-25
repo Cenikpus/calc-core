@@ -232,6 +232,7 @@ impl CalcApp {
                 Ok(()) => self.status = "Swapped".to_string(),
                 Err(e) => self.status = format!("Error: {e}"),
             },
+            KeyAction::VarX => self.entry.push('x'),
             KeyAction::HistoryKey => self.tab = Tab::History,
             KeyAction::SaveKey => self.save(),
             KeyAction::LoadKey => self.load(),

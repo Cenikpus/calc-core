@@ -67,6 +67,7 @@ pub enum KeyAction {
     RunProg,
     Store,
     Recall,
+    VarX,
     SaveKey,
     LoadKey,
     SoftMenu(SoftMenu),
@@ -264,7 +265,7 @@ pub fn keypad() -> Vec<Vec<Key>> {
             ka("8", Digit('8'), Normal, 'H'),
             ka("9", Digit('9'), Normal, 'I'),
             ka("/", Op(BinOp::Div), Normal, 'V'),
-            k("PREV", AppNoop("PREV"), Normal, None, None),
+            k("x", VarX, Normal, None, None),
         ],
         vec![
             k("f", ShiftF, Purple, None, None),
