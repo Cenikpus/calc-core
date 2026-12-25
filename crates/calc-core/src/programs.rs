@@ -188,8 +188,7 @@ fn parse_simple_op(tok: &str) -> Result<ProgramOp, CalcError> {
             if let Ok(r) = Rational::from_decimal_str(tok) {
                 Ok(ProgramOp::Push(Value::Rational(r)))
             } else if tok.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                && (tok.chars().next().unwrap().is_ascii_alphabetic()
-                    || tok.chars().next().unwrap() == '_')
+                && (tok.chars().next().unwrap().is_ascii_alphabetic() || tok.starts_with('_'))
             {
                 Ok(ProgramOp::Variable(tok.to_string()))
             } else {
