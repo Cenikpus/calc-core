@@ -9,13 +9,13 @@ fn main() -> eframe::Result {
         // instead of restoring a stale layout from a previous run.
         persistence_path: None,
         viewport: egui::ViewportBuilder::default()
-            .with_title("HP-48GX Graphing Calculator")
+            .with_title("MagiCalc")
             .with_inner_size([1100.0, 780.0])
             .with_position([40.0, 30.0]),
         ..Default::default()
     };
     eframe::run_native(
-        "HP-48GX Graphing Calculator",
+        "MagiCalc",
         options,
         Box::new(|_cc| Ok(Box::new(app::CalcApp::default()))),
     )
