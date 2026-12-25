@@ -778,10 +778,15 @@ fn draw_legend(
         );
         return;
     }
-    // 1/x: draw a stacked fraction with a vinculum.
+    // 1/x: draw a stacked fraction with a vinculum. Both digits
+    // are centred on the line, the "1" sitting just above it and
+    // the "x" just below it, at the same horizontal centre.
     if text == "1/x" {
+        let box_w = legend_width(text, size);
+        let glyph_w = size * 0.85 * 0.55;
+        let cx = pos.x + box_w / 2.0;
         painter.text(
-            pos,
+            egui::pos2(cx - glyph_w / 2.0, pos.y),
             egui::Align2::LEFT_TOP,
             "1",
             egui::FontId::proportional(size * 0.85),
@@ -789,13 +794,13 @@ fn draw_legend(
         );
         painter.line_segment(
             [
-                egui::pos2(pos.x - size * 0.1, pos.y + size * 0.95),
-                egui::pos2(pos.x + size * 0.9, pos.y + size * 0.95),
+                egui::pos2(pos.x, pos.y + size * 0.9),
+                egui::pos2(pos.x + box_w, pos.y + size * 0.9),
             ],
             egui::Stroke::new(size * 0.1, color),
         );
         painter.text(
-            egui::pos2(pos.x + size * 0.15, pos.y + size * 1.05),
+            egui::pos2(cx - glyph_w / 2.0, pos.y + size * 1.0),
             egui::Align2::LEFT_TOP,
             "x",
             egui::FontId::proportional(size * 0.85),
