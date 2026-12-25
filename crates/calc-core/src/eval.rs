@@ -125,6 +125,109 @@ pub fn eval_str(input: &str, env: &Env, ctx: &Context) -> Result<Value, CalcErro
     eval(&parser::parse(input)?, env, ctx)
 }
 
+/// Fast `f64` evaluation for graphing preview sampling.
+///
+/// Numeric-only: numbers, constants, variables from `bindings`, binary
+/// operations, negation, and the built-ins `sin`/`cos`/`tan`/`exp`/`ln`/
+/// `log10`/`sqrt`/`abs` (trig honours `angle`). User functions and
+/// non-numeric expressions are rejected with `CalcError::DomainError`
+/// (or `UndefinedVariable` / `UndefinedFunction` / `DivisionByZero`
+/// where applicable). Depth-guarded to avoid stack overflow on deeply
+/// nested trees.
+pub fn eval_f64(
+    expr: &Expr,
+    bindings: &std::collections::HashMap<String, f64>,
+    angle: AngleMode,
+) -> Result<f64, CalcError> {
+    fn go(
+        expr: &Expr,
+        bindings: &std::collections::HashMap<String, f64>,
+        angle: AngleMode,
+        depth: usize,
+    ) -> Result<f64, CalcError> {
+        if depth > 256 {
+            return Err(CalcError::RecursionLimit);
+        }
+        match expr {
+            Expr::Number(r) => Ok(r.to_real(Precision::Double).to_f64_lossy()),
+            Expr::Constant(Constant::Pi) => Ok(std::f64::consts::PI),
+            Expr::Constant(Constant::E) => Ok(std::f64::consts::E),
+            Expr::Variable(name) => bindings
+                .get(name)
+                .copied()
+                .ok_or_else(|| CalcError::UndefinedVariable(name.clone())),
+            Expr::Neg(operand) => Ok(-go(operand, bindings, angle, depth + 1)?),
+            Expr::BinOp { op, lhs, rhs } => {
+                let a = go(lhs, bindings, angle, depth + 1)?;
+                let b = go(rhs, bindings, angle, depth + 1)?;
+                match op {
+                    BinOp::Add => Ok(a + b),
+                    BinOp::Sub => Ok(a - b),
+                    BinOp::Mul => Ok(a * b),
+                    BinOp::Div => {
+                        if b == 0.0 {
+                            Err(CalcError::DivisionByZero)
+                        } else {
+                            Ok(a / b)
+                        }
+                    }
+                    BinOp::Pow => Ok(a.powf(b)),
+                }
+            }
+            Expr::Call { name, args } => match name.as_str() {
+                "sin" | "cos" | "tan" | "exp" | "ln" | "log10" | "sqrt" | "abs" => {
+                    if args.len() != 1 {
+                        return Err(arity_error(name, 1, args.len()));
+                    }
+                    let arg = go(&args[0], bindings, angle, depth + 1)?;
+                    let arg = if matches!(name.as_str(), "sin" | "cos" | "tan")
+                        && angle == AngleMode::Degrees
+                    {
+                        arg.to_radians()
+                    } else {
+                        arg
+                    };
+                    let result = match name.as_str() {
+                        "sin" => arg.sin(),
+                        "cos" => arg.cos(),
+                        "tan" => arg.tan(),
+                        "exp" => arg.exp(),
+                        "ln" => {
+                            if arg <= 0.0 {
+                                return Err(CalcError::DomainError(
+                                    "ln of non-positive value".to_string(),
+                                ));
+                            }
+                            arg.ln()
+                        }
+                        "log10" => {
+                            if arg <= 0.0 {
+                                return Err(CalcError::DomainError(
+                                    "log10 of non-positive value".to_string(),
+                                ));
+                            }
+                            arg.log10()
+                        }
+                        "sqrt" => {
+                            if arg < 0.0 {
+                                return Err(CalcError::DomainError(
+                                    "sqrt of negative value".to_string(),
+                                ));
+                            }
+                            arg.sqrt()
+                        }
+                        "abs" => arg.abs(),
+                        _ => unreachable!(),
+                    };
+                    Ok(result)
+                }
+                _ => Err(CalcError::UndefinedFunction(name.clone())),
+            },
+        }
+    }
+    go(expr, bindings, angle, 0)
+}
+
 fn eval_inner(expr: &Expr, env: &Env, ctx: &Context, depth: usize) -> Result<Value, CalcError> {
     match expr {
         Expr::Number(r) => Ok(Value::Rational(r.clone())),
@@ -558,6 +661,81 @@ mod tests {
         assert!(matches!(
             eval_str("pi / 0", &Env::new(), &ctx()),
             Err(CalcError::DivisionByZero)
+        ));
+    }
+
+    #[test]
+    fn eval_f64_arithmetic_and_trig() {
+        let mut bindings = std::collections::HashMap::new();
+        bindings.insert("x".to_string(), 3.0);
+        assert_eq!(
+            eval_f64(
+                &parser::parse("2 + 3 * 4").unwrap(),
+                &bindings,
+                AngleMode::Radians
+            )
+            .unwrap(),
+            14.0
+        );
+        assert_eq!(
+            eval_f64(
+                &parser::parse("x ^ 2").unwrap(),
+                &bindings,
+                AngleMode::Radians
+            )
+            .unwrap(),
+            9.0
+        );
+        let v = eval_f64(
+            &parser::parse("sin(pi / 2)").unwrap(),
+            &bindings,
+            AngleMode::Radians,
+        )
+        .unwrap();
+        assert!((v - 1.0).abs() < 1e-12, "sin(pi/2) = {v}");
+        let v = eval_f64(
+            &parser::parse("sin(90)").unwrap(),
+            &bindings,
+            AngleMode::Degrees,
+        )
+        .unwrap();
+        assert!((v - 1.0).abs() < 1e-12, "sin(90 deg) = {v}");
+    }
+
+    #[test]
+    fn eval_f64_errors() {
+        let bindings = std::collections::HashMap::new();
+        assert!(matches!(
+            eval_f64(
+                &parser::parse("nosuch + 1").unwrap(),
+                &bindings,
+                AngleMode::Radians
+            ),
+            Err(CalcError::UndefinedVariable(_))
+        ));
+        assert!(matches!(
+            eval_f64(
+                &parser::parse("1 / 0").unwrap(),
+                &bindings,
+                AngleMode::Radians
+            ),
+            Err(CalcError::DivisionByZero)
+        ));
+        assert!(matches!(
+            eval_f64(
+                &parser::parse("ln(-1)").unwrap(),
+                &bindings,
+                AngleMode::Radians
+            ),
+            Err(CalcError::DomainError(_))
+        ));
+        assert!(matches!(
+            eval_f64(
+                &parser::parse("nosuchfn(1)").unwrap(),
+                &bindings,
+                AngleMode::Radians
+            ),
+            Err(CalcError::UndefinedFunction(_))
         ));
     }
 }
