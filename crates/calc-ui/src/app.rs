@@ -884,14 +884,13 @@ impl CalcApp {
         // legend sits at the bottom; the f legend (purple) at the
         // upper left and the g legend (green) at the upper right.
         // Arming f or g backlights the corresponding legends.
-        // Key width is derived per row from the panel width,
-        // accounting for the inter-key gaps and the wide ENTER key,
-        // so every row fits exactly without clipping.
+        // One key width for every row, derived once from the panel
+        // width with a fixed allowance of five 4px gaps (the wide
+        // ENTER key's internal split counts as one gap), so all rows
+        // are exactly the same total width.
         ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+        let key_w = ((ui.available_width() - 20.0) / 6.0).clamp(40.0, 68.0);
         for row in keypad() {
-            let slots: f32 = row.iter().map(|k| if k.wide { 2.0 } else { 1.0 }).sum();
-            let gaps = (row.len() - 1) as f32 * 4.0;
-            let key_w = ((ui.available_width() - gaps) / slots).clamp(40.0, 68.0);
             ui.horizontal(|ui| {
                 for key in &row {
                     let width = if key.wide { key_w * 2.0 + 4.0 } else { key_w };
