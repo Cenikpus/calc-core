@@ -192,6 +192,31 @@ impl Real {
         ensure_finite(value)
     }
 
+    pub fn asin(&self, prec: Precision) -> Result<Self, CalcError> {
+        if self.to_f64_lossy() < -1.0 || self.to_f64_lossy() > 1.0 {
+            return Err(CalcError::DomainError(
+                "asin argument out of range".to_string(),
+            ));
+        }
+        let (value, _) = self.0.asin_prec_ref(prec_bits(prec));
+        ensure_finite(value)
+    }
+
+    pub fn acos(&self, prec: Precision) -> Result<Self, CalcError> {
+        if self.to_f64_lossy() < -1.0 || self.to_f64_lossy() > 1.0 {
+            return Err(CalcError::DomainError(
+                "acos argument out of range".to_string(),
+            ));
+        }
+        let (value, _) = self.0.acos_prec_ref(prec_bits(prec));
+        ensure_finite(value)
+    }
+
+    pub fn atan(&self, prec: Precision) -> Result<Self, CalcError> {
+        let (value, _) = self.0.atan_prec_ref(prec_bits(prec));
+        ensure_finite(value)
+    }
+
     pub fn abs(&self) -> Self {
         Real(self.0.clone().abs())
     }

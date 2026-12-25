@@ -227,7 +227,8 @@ pub fn eval_f64(
                 }
             }
             Expr::Call { name, args } => match name.as_str() {
-                "sin" | "cos" | "tan" | "exp" | "ln" | "log10" | "sqrt" | "abs" => {
+                "sin" | "cos" | "tan" | "exp" | "ln" | "log10" | "sqrt" | "abs" | "asin"
+                | "acos" | "atan" => {
                     if args.len() != 1 {
                         return Err(arity_error(name, 1, args.len()));
                     }
@@ -269,9 +270,20 @@ pub fn eval_f64(
                             arg.sqrt()
                         }
                         "abs" => arg.abs(),
+                        "asin" => arg.asin(),
+                        "acos" => arg.acos(),
+                        "atan" => arg.atan(),
                         _ => unreachable!(),
                     };
-                    Ok(result)
+                    Ok(
+                        if matches!(name.as_str(), "asin" | "acos" | "atan")
+                            && angle == AngleMode::Degrees
+                        {
+                            result.to_degrees()
+                        } else {
+                            result
+                        },
+                    )
                 }
                 _ => Err(CalcError::UndefinedFunction(name.clone())),
             },
@@ -722,9 +734,26 @@ fn eval_call(
     depth: usize,
 ) -> Result<Value, CalcError> {
     match name {
-        "sin" | "cos" | "tan" | "exp" | "ln" | "log10" | "sqrt" | "abs" => {
+        "sin" | "cos" | "tan" | "exp" | "ln" | "log10" | "sqrt" | "abs" | "asin" | "acos"
+        | "atan" => {
             if args.len() != 1 {
                 return Err(arity_error(name, 1, args.len()));
+            }
+            if matches!(name, "asin" | "acos" | "atan") {
+                let arg = value_to_real(&eval_inner(&args[0], env, ctx, depth)?, ctx)?;
+                let result = match name {
+                    "asin" => arg.asin(ctx.precision)?,
+                    "acos" => arg.acos(ctx.precision)?,
+                    "atan" => arg.atan(ctx.precision)?,
+                    _ => unreachable!(),
+                };
+                return if ctx.angle_mode == AngleMode::Degrees {
+                    let factor = constant_real(Constant::Pi, ctx)?
+                        .div(&Real::from_integer(180, ctx.precision), ctx.precision)?;
+                    Ok(Value::Real(result.div(&factor, ctx.precision)?))
+                } else {
+                    Ok(Value::Real(result))
+                };
             }
             if name == "abs" {
                 if let Value::Complex(re, im) = eval_inner(&args[0], env, ctx, depth)? {

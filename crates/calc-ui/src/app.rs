@@ -13,7 +13,7 @@ use eframe::egui;
 use std::collections::BTreeMap;
 use std::time::Instant;
 
-use crate::keypad::{keypad, KeyAction, KeyKind, SoftMenu};
+use crate::keypad::{keypad, KeyAction, KeyKind, ShiftMode, SoftMenu};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tab {
@@ -32,7 +32,7 @@ pub struct PlotEntry {
 pub struct CalcApp {
     pub calc: Calculator,
     pub entry: String,
-    pub shift: bool,
+    pub shift: ShiftMode,
     pub soft_menu: SoftMenu,
     pub history: Vec<String>,
     pub tab: Tab,
@@ -54,7 +54,7 @@ impl Default for CalcApp {
         CalcApp {
             calc: Calculator::new(),
             entry: String::new(),
-            shift: false,
+            shift: ShiftMode::None,
             soft_menu: SoftMenu::default(),
             history: Vec::new(),
             tab: Tab::default(),
@@ -104,7 +104,51 @@ impl CalcApp {
                     self.entry.push('.');
                 }
             }
-            KeyAction::Shift => self.shift = !self.shift,
+            KeyAction::ShiftF => self.shift = ShiftMode::F,
+            KeyAction::ShiftG => self.shift = ShiftMode::G,
+            KeyAction::Cursor(dir) => {
+                let (dx, dy) = match dir {
+                    crate::keypad::CursorDir::Left => (-0.1, 0.0),
+                    crate::keypad::CursorDir::Right => (0.1, 0.0),
+                    crate::keypad::CursorDir::Up => (0.0, 0.1),
+                    crate::keypad::CursorDir::Down => (0.0, -0.1),
+                };
+                let w = self.viewport.xmax - self.viewport.xmin;
+                let h = self.viewport.ymax - self.viewport.ymin;
+                self.viewport.xmin += dx * w;
+                self.viewport.xmax += dx * w;
+                self.viewport.ymin += dy * h;
+                self.viewport.ymax += dy * h;
+            }
+            KeyAction::Asin => self.entry.push_str("asin("),
+            KeyAction::Acos => self.entry.push_str("acos("),
+            KeyAction::Atan => self.entry.push_str("atan("),
+            KeyAction::Pow10 => self.entry.push_str("10^("),
+            KeyAction::X3 => {
+                if !self.entry.trim().is_empty() {
+                    self.flush_entry();
+                }
+                self.calc.enter(Value::Rational(
+                    calc_core::number::Rational::from_i64(3, 1).unwrap(),
+                ));
+                match self.calc.binary(BinOp::Pow) {
+                    Ok(v) => self.status = format!("{v}"),
+                    Err(e) => self.status = format!("Error: {e}"),
+                }
+            }
+            KeyAction::Recip => {
+                if !self.entry.trim().is_empty() {
+                    self.flush_entry();
+                }
+                self.calc.enter(Value::Rational(
+                    calc_core::number::Rational::from_i64(1, 1).unwrap(),
+                ));
+                self.calc.swap().ok();
+                match self.calc.binary(BinOp::Div) {
+                    Ok(v) => self.status = format!("{v}"),
+                    Err(e) => self.status = format!("Error: {e}"),
+                }
+            }
             KeyAction::Enter => {
                 self.flush_entry();
             }
@@ -129,7 +173,6 @@ impl CalcApp {
             KeyAction::E => self.entry.push('e'),
             KeyAction::Sin => self.entry.push_str("sin("),
             KeyAction::Cos => self.entry.push_str("cos("),
-            KeyAction::Tan => self.entry.push_str("tan("),
             KeyAction::Ln => self.entry.push_str("ln("),
             KeyAction::Exp => self.entry.push_str("exp("),
             KeyAction::Abs => self.entry.push_str("abs("),
@@ -171,7 +214,6 @@ impl CalcApp {
                     }
                 }
             }
-            KeyAction::Soft(idx) => self.apply_soft(idx),
             KeyAction::DefineFn => {
                 let src = std::mem::take(&mut self.entry);
                 if !src.contains('=') {
@@ -447,7 +489,7 @@ impl eframe::App for CalcApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         egui::SidePanel::left("keypad")
             .resizable(true)
-            .default_width(340.0)
+            .default_width(380.0)
             .show(ctx, |ui| self.keypad_panel(ui));
         egui::CentralPanel::default().show(ctx, |ui| {
             self.apply_keyboard(ui);
@@ -471,7 +513,7 @@ impl CalcApp {
                     ui.label(format!("{}: {v}", top.len() - i));
                 }
                 if top.is_empty() {
-                    ui.label("—");
+                    ui.label("-");
                 }
                 ui.separator();
                 ui.label(if self.entry.is_empty() {
@@ -501,38 +543,92 @@ impl CalcApp {
                 }
             }
         });
-        // Keypad grid.
-        egui::Grid::new("keypad")
-            .num_columns(6)
-            .spacing(egui::vec2(4.0, 4.0))
-            .show(ui, |ui| {
-                for key in keypad() {
-                    let fill = match key.kind {
-                        KeyKind::Normal => egui::Color32::from_rgb(216, 216, 216),
-                        KeyKind::Blue => egui::Color32::from_rgb(157, 184, 216),
-                        KeyKind::Dark => egui::Color32::from_rgb(34, 34, 34),
-                        KeyKind::Red => egui::Color32::from_rgb(204, 51, 51),
+        // Keypad: explicit rows of six painted HP-style keys — a
+        // rounded key face with stacked g (blue, top), f (middle) and
+        // primary (large, bottom) legends, as on a real HP-48.
+        for row in keypad().chunks(6) {
+            ui.horizontal(|ui| {
+                for key in row {
+                    let (rect, response) =
+                        ui.allocate_exact_size(egui::vec2(54.0, 46.0), egui::Sense::click());
+                    if response.clicked() {
+                        let action = key.resolve(self.shift);
+                        self.shift = ShiftMode::None;
+                        self.apply_key(action);
+                    }
+                    let painter = ui.painter().clone();
+                    let (fill, stroke) = match key.kind {
+                        KeyKind::Normal => (
+                            egui::Color32::from_rgb(216, 216, 216),
+                            egui::Color32::from_rgb(120, 120, 120),
+                        ),
+                        KeyKind::Blue => (
+                            egui::Color32::from_rgb(157, 184, 216),
+                            egui::Color32::from_rgb(70, 110, 160),
+                        ),
+                        KeyKind::Dark => (
+                            egui::Color32::from_rgb(34, 34, 34),
+                            egui::Color32::from_rgb(10, 10, 10),
+                        ),
+                        KeyKind::Red => (
+                            egui::Color32::from_rgb(204, 51, 51),
+                            egui::Color32::from_rgb(130, 30, 30),
+                        ),
                     };
-                    let text_color = if matches!(key.kind, KeyKind::Dark | KeyKind::Red) {
+                    let armed = (self.shift == ShiftMode::F && key.f.is_some())
+                        || (self.shift == ShiftMode::G && key.g.is_some());
+                    painter.rect(
+                        rect,
+                        6.0,
+                        fill,
+                        if armed {
+                            egui::Stroke::new(2.5_f32, egui::Color32::from_rgb(30, 100, 200))
+                        } else {
+                            egui::Stroke::new(1.0_f32, stroke)
+                        },
+                        egui::StrokeKind::Inside,
+                    );
+                    let dark = matches!(key.kind, KeyKind::Dark | KeyKind::Red);
+                    let text_color = if dark {
                         egui::Color32::WHITE
                     } else {
                         egui::Color32::BLACK
                     };
-                    let label = if self.shift && key.shifted_label != key.label {
-                        key.shifted_label
-                    } else {
-                        key.label
-                    };
-                    let response = ui.add(
-                        egui::Button::new(egui::RichText::new(label).color(text_color))
-                            .min_size(egui::vec2(46.0, 34.0))
-                            .fill(fill),
-                    );
-                    if response.clicked() {
-                        self.apply_key(key.action.clone());
+                    let center_x = rect.center().x;
+                    // g legend (top, blue), f legend (middle), primary
+                    // legend (bottom, bold).
+                    if let Some((g_label, _)) = key.g {
+                        painter.text(
+                            egui::pos2(rect.left() + 4.0, rect.top() + 2.0),
+                            egui::Align2::LEFT_TOP,
+                            g_label,
+                            egui::FontId::proportional(9.0),
+                            egui::Color32::from_rgb(40, 90, 160),
+                        );
                     }
+                    if let Some((f_label, _)) = key.f {
+                        painter.text(
+                            egui::pos2(center_x, rect.top() + 8.0),
+                            egui::Align2::CENTER_TOP,
+                            f_label,
+                            egui::FontId::proportional(11.0),
+                            if dark {
+                                egui::Color32::from_rgb(180, 200, 230)
+                            } else {
+                                egui::Color32::from_rgb(70, 70, 70)
+                            },
+                        );
+                    }
+                    painter.text(
+                        egui::pos2(center_x, rect.bottom() - 4.0),
+                        egui::Align2::CENTER_BOTTOM,
+                        key.label,
+                        egui::FontId::proportional(15.0),
+                        text_color,
+                    );
                 }
             });
+        }
         ui.separator();
         ui.label(&self.status);
     }
@@ -696,7 +792,7 @@ impl CalcApp {
             if ui.button("d/dx").clicked() {
                 self.cas_op(0);
             }
-            if ui.button("∫").clicked() {
+            if ui.button("int").clicked() {
                 self.cas_op(1);
             }
             if ui.button("simplify").clicked() {
@@ -722,7 +818,7 @@ impl CalcApp {
                     Err(e) => self.cas_result = format!("Error: {e}"),
                 }
             }
-            if ui.button("limit x→0").clicked() {
+            if ui.button("limit x->0").clicked() {
                 match parser::parse(&self.cas_input).and_then(|e| cas::limit(&e, "x", 0.0)) {
                     Ok(v) => self.cas_result = v.to_string(),
                     Err(e) => self.cas_result = format!("Error: {e}"),
