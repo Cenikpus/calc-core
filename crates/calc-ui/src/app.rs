@@ -300,7 +300,18 @@ impl CalcApp {
                 }
             }
             KeyAction::Op(op) => {
-                if self.flush_entry() {
+                // While building an expression (it contains a letter,
+                // e.g. `x^3` or `sin(x)`), an operator continues the
+                // expression instead of flushing and applying it.
+                if self.entry.chars().any(|c| c.is_ascii_alphabetic()) {
+                    self.entry.push(match op {
+                        BinOp::Add => '+',
+                        BinOp::Sub => '-',
+                        BinOp::Mul => '*',
+                        BinOp::Div => '/',
+                        BinOp::Pow => '^',
+                    });
+                } else if self.flush_entry() {
                     match self.calc.binary(op) {
                         Ok(v) => self.status = format!("{v}"),
                         Err(e) => self.status = format!("Error: {e}"),
