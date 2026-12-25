@@ -1309,8 +1309,8 @@ pub fn eigenvalues(matrix: &[Vec<f64>]) -> Result<Vec<C64>, CalcError> {
     let mut coeffs: Vec<f64> = vec![1.0]; // c0
     for k in 1..=n {
         let mut m = b.clone();
-        for i in 0..n {
-            m[i][i] += coeffs[k - 1];
+        for (i, row) in m.iter_mut().enumerate() {
+            row[i] += coeffs[k - 1];
         }
         // b = A * m
         let mut new_b = vec![vec![0.0f64; n]; n];
@@ -1363,6 +1363,7 @@ pub fn eigenvalues(matrix: &[Vec<f64>]) -> Result<Vec<C64>, CalcError> {
 }
 
 /// Solve `dy/dx = expr(x, y)` numerically (RK4) from `(x0, y0)` to `x1`.
+#[allow(clippy::too_many_arguments)]
 pub fn solve_ode(
     dy_dx: &Expr,
     x_var: &str,
@@ -1371,7 +1372,6 @@ pub fn solve_ode(
     y0: f64,
     x1: f64,
     steps: usize,
-    env: &Env,
     ctx: &Context,
 ) -> Result<Vec<(f64, f64)>, CalcError> {
     if steps == 0 {
@@ -1524,32 +1524,10 @@ mod tests {
     #[test]
     fn ode_rk4() {
         // dy/dx = x, y(0)=0  =>  y(1) = 0.5
-        let pts = solve_ode(
-            &p("x"),
-            "x",
-            "y",
-            0.0,
-            0.0,
-            1.0,
-            100,
-            &Env::new(),
-            &Context::default(),
-        )
-        .unwrap();
+        let pts = solve_ode(&p("x"), "x", "y", 0.0, 0.0, 1.0, 100, &Context::default()).unwrap();
         assert!((pts.last().unwrap().1 - 0.5).abs() < 1e-9);
         // dy/dx = y, y(0)=1  =>  y(1) = e
-        let pts = solve_ode(
-            &p("y"),
-            "x",
-            "y",
-            0.0,
-            1.0,
-            1.0,
-            200,
-            &Env::new(),
-            &Context::default(),
-        )
-        .unwrap();
+        let pts = solve_ode(&p("y"), "x", "y", 0.0, 1.0, 1.0, 200, &Context::default()).unwrap();
         assert!((pts.last().unwrap().1 - std::f64::consts::E).abs() < 1e-6);
     }
 }
