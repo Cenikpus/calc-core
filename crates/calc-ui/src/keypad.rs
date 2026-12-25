@@ -183,23 +183,6 @@ pub fn keypad() -> Vec<Vec<Key>> {
             wide: false,
         }
     }
-    fn kaf(
-        label: &'static str,
-        action: KeyAction,
-        kind: KeyKind,
-        alpha: char,
-        f: Option<(&'static str, KeyAction)>,
-    ) -> Key {
-        Key {
-            label,
-            f,
-            g: None,
-            alpha: Some(alpha),
-            action,
-            kind,
-            wide: false,
-        }
-    }
     fn wide(label: &'static str, action: KeyAction, kind: KeyKind) -> Key {
         Key {
             label,
@@ -247,7 +230,7 @@ pub fn keypad() -> Vec<Vec<Key>> {
                 Some(("x^3", X3)),
                 Some(("cubrt", CubeRoot)),
             ),
-            k("y^x", Yx, Normal, Some(("x^2", X2)), None),
+            k("y^x", Yx, Normal, Some(("x^2", X2)), Some(("10^x", Pow10))),
             k("1/x", Recip, Normal, Some(("e^x", Exp)), None),
         ],
         vec![
@@ -259,10 +242,16 @@ pub fn keypad() -> Vec<Vec<Key>> {
             k("ABS", Abs, Normal, None, None),
         ],
         vec![
+            k("EEX", Eex, Normal, None, None),
+            k("e", E, Normal, Some(("e^x", Exp)), None),
+            k("π", Pi, Normal, None, None),
+            k("ABS", Abs, Normal, None, None),
+            k("C", ClearEntry, Normal, None, None),
+        ],
+        vec![
             wide("ENTER", Enter, Dark),
             k("+/-", Neg, Normal, None, None),
-            k("EEX", Eex, Normal, None, None),
-            k("DEL", Del, Normal, Some(("C", ClearEntry)), None),
+            k("DEL", Del, Normal, None, None),
             k("CLEAR", Clear, Normal, None, None),
             k("RCL", Recall, Normal, None, None),
         ],
@@ -276,17 +265,17 @@ pub fn keypad() -> Vec<Vec<Key>> {
         ],
         vec![
             k("f", ShiftF, Purple, None, None),
-            kaf("4", Digit('4'), Normal, 'J', Some(("ln", Ln))),
-            kaf("5", Digit('5'), Normal, 'K', Some(("e^x", Exp))),
-            kaf("6", Digit('6'), Normal, 'L', Some(("10^x", Pow10))),
+            ka("4", Digit('4'), Normal, 'J'),
+            ka("5", Digit('5'), Normal, 'K'),
+            ka("6", Digit('6'), Normal, 'L'),
             ka("*", Op(BinOp::Mul), Normal, 'U'),
             ka("LOG", Log, Normal, 'Z'),
         ],
         vec![
             k("g", ShiftG, Green, None, None),
-            kaf("1", Digit('1'), Normal, 'M', Some(("π", Pi))),
-            kaf("2", Digit('2'), Normal, 'O', Some(("e", E))),
-            kaf("3", Digit('3'), Normal, 'P', Some(("abs", Abs))),
+            ka("1", Digit('1'), Normal, 'M'),
+            ka("2", Digit('2'), Normal, 'O'),
+            ka("3", Digit('3'), Normal, 'P'),
             ka("-", Op(BinOp::Sub), Normal, 'W'),
             ka("π", Pi, Normal, 'X'),
         ],
