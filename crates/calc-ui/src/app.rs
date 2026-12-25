@@ -643,7 +643,8 @@ impl CalcApp {
                 (egui::Key::Num7, true) => self.apply_key(KeyAction::Op(BinOp::Div)),
                 (egui::Key::Num9, true) => self.entry.push('('),
                 (egui::Key::Num0, true) => self.entry.push(')'),
-                (egui::Key::Num6, true) => self.entry.push('^'),
+                // Shift+6 (`^`) arrives as Event::Text above; do not
+                // also handle it here or it is typed twice.
                 (egui::Key::Num0, _) => self.entry.push('0'),
                 (egui::Key::Num1, _) => self.entry.push('1'),
                 (egui::Key::Num2, _) => self.entry.push('2'),
@@ -1356,6 +1357,7 @@ impl CalcApp {
             Ok(e) => e,
             Err(e) => {
                 self.cas_result = format!("Error: {e}");
+                self.status = format!("Error: {e}");
                 return;
             }
         };
@@ -1370,6 +1372,7 @@ impl CalcApp {
         self.cas_result = result
             .map(|e| e.to_string())
             .unwrap_or_else(|e| format!("Error: {e}"));
+        self.status = self.cas_result.clone();
     }
 }
 
