@@ -223,7 +223,7 @@ pub fn keypad() -> Vec<Vec<Key>> {
             k("CST", SoftMenuAction::Cas.into(), Normal, None, None),
             k("VAR", SoftMenuAction::Calc.into(), Normal, None, None),
             k("^", Cursor(CursorDir::Up), Normal, None, None),
-            k(">", Cursor(CursorDir::Right), Normal, None, None),
+            k("NXT", AppNoop("NXT"), Normal, None, None),
         ],
         vec![
             k("UP", AppNoop("UP"), Normal, None, None),
@@ -276,7 +276,7 @@ pub fn keypad() -> Vec<Vec<Key>> {
                 Some(("C", ClearEntry)),
                 Some(("CLEAR", Clear)),
             ),
-            k("<", Cursor(CursorDir::Left), Normal, None, None),
+            k("CLEAR", Clear, Normal, None, None),
             k("RCL", Recall, Normal, None, None),
         ],
         vec![
