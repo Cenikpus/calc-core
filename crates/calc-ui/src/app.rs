@@ -376,11 +376,9 @@ impl CalcApp {
                 _ => {}
             },
             SoftMenu::Cas => {
-                let input = if self.cas_input.trim().is_empty() {
-                    self.entry.clone()
-                } else {
-                    self.cas_input.clone()
-                };
+                // The calculator entry line drives the CAS soft keys;
+                // never use a stale CAS-tab input instead.
+                let input = self.entry.clone();
                 if input.trim().is_empty() {
                     self.status = "Enter an expression for the CAS first".to_string();
                     return;
