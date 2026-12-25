@@ -474,7 +474,8 @@ mod tests {
         assert_eq!(parse("2x").unwrap().to_string(), "2 * x");
         assert_eq!(parse("2(x + 1)").unwrap().to_string(), "2 * (x + 1)");
         assert_eq!(parse("sin(2x + 3)").unwrap().to_string(), "sin(2 * x + 3)");
-        assert_eq!(parse("xy").unwrap().to_string(), "x * y");
+        // `xy` is a single identifier, not a product.
+        assert_eq!(parse("xy").unwrap().to_string(), "xy");
     }
 
     #[test]
@@ -552,8 +553,8 @@ mod tests {
     #[test]
     fn malformed_inputs_are_parse_errors() {
         for input in [
-            "2x", "2 3", "(1 + 2", "1 + 2)", "()", "+1", "sin(x,)", "sin(,x)", "sin(x", "1e",
-            "1e+", "2 $ 3", "f(x) = ", ".",
+            "2 3", "(1 + 2", "1 + 2)", "()", "+1", "sin(x,)", "sin(,x)", "sin(x", "1e", "1e+",
+            "2 $ 3", "f(x) = ", ".",
         ] {
             let err = parse(input).unwrap_err();
             assert!(
