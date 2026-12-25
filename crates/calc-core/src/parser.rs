@@ -1,0 +1,540 @@
+use crate::error::CalcError;
+use crate::expr::{BinOp, Constant, Expr, UserFunction};
+use crate::number::Rational;
+
+fn parse_error(pos: usize, message: impl Into<String>) -> CalcError {
+    CalcError::Parse {
+        pos,
+        message: message.into(),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Token {
+    Number(String),
+    Ident(String),
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    Caret,
+    LParen,
+    RParen,
+    Comma,
+    Eq,
+}
+
+fn tokenize(input: &str) -> Result<Vec<(Token, usize)>, CalcError> {
+    let chars: Vec<(usize, char)> = input.char_indices().collect();
+    let mut tokens = Vec::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let (pos, c) = chars[i];
+        match c {
+            _ if c.is_whitespace() => {
+                i += 1;
+            }
+            '+' => {
+                tokens.push((Token::Plus, pos));
+                i += 1;
+            }
+            '-' => {
+                tokens.push((Token::Minus, pos));
+                i += 1;
+            }
+            '*' => {
+                tokens.push((Token::Star, pos));
+                i += 1;
+            }
+            '/' => {
+                tokens.push((Token::Slash, pos));
+                i += 1;
+            }
+            '^' => {
+                tokens.push((Token::Caret, pos));
+                i += 1;
+            }
+            '(' => {
+                tokens.push((Token::LParen, pos));
+                i += 1;
+            }
+            ')' => {
+                tokens.push((Token::RParen, pos));
+                i += 1;
+            }
+            ',' => {
+                tokens.push((Token::Comma, pos));
+                i += 1;
+            }
+            '=' => {
+                tokens.push((Token::Eq, pos));
+                i += 1;
+            }
+            _ if c.is_ascii_digit()
+                || (c == '.' && i + 1 < chars.len() && chars[i + 1].1.is_ascii_digit()) =>
+            {
+                let start = pos;
+                let mut text = String::new();
+                while i < chars.len() && chars[i].1.is_ascii_digit() {
+                    text.push(chars[i].1);
+                    i += 1;
+                }
+                if i < chars.len() && chars[i].1 == '.' {
+                    text.push('.');
+                    i += 1;
+                    while i < chars.len() && chars[i].1.is_ascii_digit() {
+                        text.push(chars[i].1);
+                        i += 1;
+                    }
+                }
+                // Exponent: `e`/`E`, optional sign, then at least one digit.
+                // Consuming it here (rather than leaving `e` as an
+                // identifier) keeps `1e` an error instead of `1` followed
+                // by the constant `e`.
+                if i < chars.len() && (chars[i].1 == 'e' || chars[i].1 == 'E') {
+                    let exp_pos = chars[i].0;
+                    let mut j = i + 1;
+                    if j < chars.len() && (chars[j].1 == '+' || chars[j].1 == '-') {
+                        j += 1;
+                    }
+                    if j >= chars.len() || !chars[j].1.is_ascii_digit() {
+                        return Err(parse_error(
+                            exp_pos,
+                            "exponent must have at least one digit",
+                        ));
+                    }
+                    while i < j {
+                        text.push(chars[i].1);
+                        i += 1;
+                    }
+                    while i < chars.len() && chars[i].1.is_ascii_digit() {
+                        text.push(chars[i].1);
+                        i += 1;
+                    }
+                }
+                tokens.push((Token::Number(text), start));
+            }
+            _ if c.is_ascii_alphabetic() || c == '_' => {
+                let start = pos;
+                let mut name = String::new();
+                while i < chars.len() && (chars[i].1.is_ascii_alphanumeric() || chars[i].1 == '_') {
+                    name.push(chars[i].1);
+                    i += 1;
+                }
+                tokens.push((Token::Ident(name), start));
+            }
+            _ => {
+                return Err(parse_error(pos, format!("unexpected character {c:?}")));
+            }
+        }
+    }
+    Ok(tokens)
+}
+
+/// Bound on recursive descent depth (one increment per `parse_unary`
+/// entry). Every recursion cycle -- parentheses, call arguments, unary
+/// chains, and power exponents -- passes through `parse_unary`, so this
+/// caps all of them. Past the cap, parsing fails with a `Parse` error
+/// instead of overflowing the stack.
+// 64 (not 256): each nesting level uses five frames
+// (expr/term/unary/power/primary), and in a debug build that still
+// overflows the 1 MB main-thread stack at 256.
+const MAX_PARSE_DEPTH: usize = 64;
+
+struct Parser {
+    tokens: Vec<(Token, usize)>,
+    index: usize,
+    end_pos: usize,
+    depth: usize,
+}
+
+impl Parser {
+    fn new(tokens: Vec<(Token, usize)>, end_pos: usize) -> Self {
+        Parser {
+            tokens,
+            index: 0,
+            end_pos,
+            depth: 0,
+        }
+    }
+
+    fn peek(&self) -> Option<&(Token, usize)> {
+        self.tokens.get(self.index)
+    }
+
+    fn peek_token(&self) -> Option<&Token> {
+        self.tokens.get(self.index).map(|(token, _)| token)
+    }
+
+    fn peek_pos(&self) -> usize {
+        self.peek().map(|(_, pos)| *pos).unwrap_or(self.end_pos)
+    }
+
+    fn next(&mut self) -> Option<(Token, usize)> {
+        let token = self.tokens.get(self.index).cloned();
+        if token.is_some() {
+            self.index += 1;
+        }
+        token
+    }
+
+    fn expect(&mut self, wanted: &Token, what: &str) -> Result<(), CalcError> {
+        match self.peek() {
+            Some((token, _)) if token == wanted => {
+                self.next();
+                Ok(())
+            }
+            _ => Err(parse_error(self.peek_pos(), format!("expected {what}"))),
+        }
+    }
+
+    fn expect_eof(&self) -> Result<(), CalcError> {
+        match self.peek() {
+            Some((_, pos)) => Err(parse_error(*pos, "unexpected trailing token")),
+            None => Ok(()),
+        }
+    }
+
+    // expr := term (('+' | '-') term)*
+    fn parse_expr(&mut self) -> Result<Expr, CalcError> {
+        let mut lhs = self.parse_term()?;
+        while matches!(self.peek_token(), Some(Token::Plus) | Some(Token::Minus)) {
+            let op = if self.next().map(|(token, _)| token) == Some(Token::Plus) {
+                BinOp::Add
+            } else {
+                BinOp::Sub
+            };
+            let rhs = self.parse_term()?;
+            lhs = Expr::BinOp {
+                op,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            };
+        }
+        Ok(lhs)
+    }
+
+    // term := unary (('*' | '/') unary)*
+    fn parse_term(&mut self) -> Result<Expr, CalcError> {
+        let mut lhs = self.parse_unary()?;
+        while matches!(self.peek_token(), Some(Token::Star) | Some(Token::Slash)) {
+            let op = if self.next().map(|(token, _)| token) == Some(Token::Star) {
+                BinOp::Mul
+            } else {
+                BinOp::Div
+            };
+            let rhs = self.parse_unary()?;
+            lhs = Expr::BinOp {
+                op,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            };
+        }
+        Ok(lhs)
+    }
+
+    // unary := '-' unary | power
+    fn parse_unary(&mut self) -> Result<Expr, CalcError> {
+        if self.depth >= MAX_PARSE_DEPTH {
+            return Err(parse_error(self.peek_pos(), "expression too deeply nested"));
+        }
+        self.depth += 1;
+        let result = if matches!(self.peek_token(), Some(Token::Minus)) {
+            self.next();
+            self.parse_unary()
+                .map(|operand| Expr::Neg(Box::new(operand)))
+        } else {
+            self.parse_power()
+        };
+        self.depth -= 1;
+        result
+    }
+
+    // power := postfix ('^' unary)?   (right-associative; exponent may
+    // be unary, so `2 ^ -3` parses)
+    fn parse_power(&mut self) -> Result<Expr, CalcError> {
+        let base = self.parse_primary()?;
+        if matches!(self.peek_token(), Some(Token::Caret)) {
+            self.next();
+            let exponent = self.parse_unary()?;
+            Ok(Expr::BinOp {
+                op: BinOp::Pow,
+                lhs: Box::new(base),
+                rhs: Box::new(exponent),
+            })
+        } else {
+            Ok(base)
+        }
+    }
+
+    // postfix := primary (no implicit multiplication in Plan 1)
+    fn parse_primary(&mut self) -> Result<Expr, CalcError> {
+        match self.next() {
+            Some((Token::Number(text), pos)) => Rational::from_decimal_str(&text)
+                .map(Expr::Number)
+                .map_err(|_| parse_error(pos, format!("invalid number {text:?}"))),
+            Some((Token::Ident(name), _)) => {
+                if matches!(self.peek_token(), Some(Token::LParen)) {
+                    self.next(); // '('
+                    let mut args = Vec::new();
+                    if matches!(self.peek_token(), Some(Token::RParen)) {
+                        self.next();
+                    } else {
+                        loop {
+                            args.push(self.parse_expr()?);
+                            match self.next() {
+                                Some((Token::Comma, _)) => {}
+                                Some((Token::RParen, _)) => break,
+                                _ => {
+                                    return Err(parse_error(
+                                        self.peek_pos(),
+                                        "expected ',' or ')' in argument list",
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    Ok(Expr::Call { name, args })
+                } else {
+                    match name.as_str() {
+                        "pi" => Ok(Expr::Constant(Constant::Pi)),
+                        "e" => Ok(Expr::Constant(Constant::E)),
+                        _ => Ok(Expr::Variable(name)),
+                    }
+                }
+            }
+            Some((Token::LParen, _)) => {
+                let inner = self.parse_expr()?;
+                self.expect(&Token::RParen, "')'")?;
+                Ok(inner)
+            }
+            Some((_, pos)) => Err(parse_error(pos, "expected expression")),
+            None => Err(parse_error(self.end_pos, "expected expression")),
+        }
+    }
+}
+
+/// Parse an algebraic expression into an `Expr`.
+pub fn parse(input: &str) -> Result<Expr, CalcError> {
+    let mut parser = Parser::new(tokenize(input)?, input.len());
+    let expr = parser.parse_expr()?;
+    parser.expect_eof()?;
+    Ok(expr)
+}
+
+/// Parse `name(param, ...) = expr` into a `UserFunction` (1+ params).
+pub fn parse_function_definition(input: &str) -> Result<UserFunction, CalcError> {
+    let mut parser = Parser::new(tokenize(input)?, input.len());
+    let name = match parser.next() {
+        Some((Token::Ident(name), _)) => name,
+        _ => return Err(parse_error(parser.peek_pos(), "expected function name")),
+    };
+    parser.expect(&Token::LParen, "'(' after function name")?;
+    let mut params = Vec::new();
+    loop {
+        match parser.next() {
+            Some((Token::Ident(param), _)) => params.push(param),
+            _ => return Err(parse_error(parser.peek_pos(), "expected parameter name")),
+        }
+        match parser.next() {
+            Some((Token::Comma, _)) => {}
+            Some((Token::RParen, _)) => break,
+            _ => {
+                return Err(parse_error(
+                    parser.peek_pos(),
+                    "expected ',' or ')' in parameter list",
+                ));
+            }
+        }
+    }
+    parser.expect(&Token::Eq, "'='")?;
+    let body = parser.parse_expr()?;
+    parser.expect_eof()?;
+    Ok(UserFunction { name, params, body })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::CalcError;
+
+    #[test]
+    fn multiplication_binds_tighter() {
+        assert_eq!(parse("2 + 3 * 4").unwrap().to_string(), "2 + 3 * 4");
+    }
+
+    #[test]
+    fn pow_is_right_associative() {
+        assert_eq!(parse("2 ^ 3 ^ 2").unwrap().to_string(), "2 ^ 3 ^ 2");
+    }
+
+    #[test]
+    fn unary_minus() {
+        assert_eq!(parse("-x + 1").unwrap().to_string(), "-x + 1");
+    }
+
+    #[test]
+    fn function_call() {
+        assert_eq!(parse("sin(x + 1)").unwrap().to_string(), "sin(x + 1)");
+    }
+
+    #[test]
+    fn number_with_exponent() {
+        let expr = parse("1.5e3").unwrap();
+        assert!(matches!(expr, Expr::Number(_)));
+        assert_eq!(expr.to_string(), "1500");
+    }
+
+    #[test]
+    fn parse_function_definition_ok() {
+        let func = parse_function_definition("f(x, y) = x ^ 2 + y").unwrap();
+        assert_eq!(func.name, "f");
+        assert_eq!(func.params, vec!["x".to_string(), "y".to_string()]);
+        assert_eq!(func.body.to_string(), "x ^ 2 + y");
+    }
+
+    #[test]
+    fn errors_have_positions() {
+        for input in ["", "2 +", "(1", "2 x"] {
+            let err = parse(input).unwrap_err();
+            assert!(
+                matches!(err, CalcError::Parse { .. }),
+                "expected Parse error for {input:?}, got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn constants_are_case_sensitive() {
+        assert_eq!(parse("pi").unwrap(), Expr::Constant(Constant::Pi));
+        assert_eq!(parse("e").unwrap(), Expr::Constant(Constant::E));
+        assert_eq!(parse("Pi").unwrap(), Expr::Variable("Pi".to_string()));
+        assert_eq!(parse("PI").unwrap(), Expr::Variable("PI".to_string()));
+        assert_eq!(parse("E").unwrap(), Expr::Variable("E".to_string()));
+        // Identifiers merely starting with a constant name are variables.
+        assert_eq!(parse("e3").unwrap(), Expr::Variable("e3".to_string()));
+        assert_eq!(parse("pie").unwrap(), Expr::Variable("pie".to_string()));
+    }
+
+    #[test]
+    fn unary_exponent_parses() {
+        assert_eq!(parse("2 ^ -3").unwrap().to_string(), "2 ^ -3");
+        assert_eq!(parse("x ^ -1").unwrap().to_string(), "x ^ -1");
+        // The exponent is a full `unary`, so `-3 ^ 2` is `-(3 ^ 2)`.
+        assert_eq!(parse("2 ^ -3 ^ 2").unwrap().to_string(), "2 ^ -(3 ^ 2)");
+    }
+
+    #[test]
+    fn display_output_round_trips() {
+        for input in ["pi", "e", "2 ^ -3", "x ^ -1", "sin(x + 1)"] {
+            let expr = parse(input).unwrap();
+            let reparsed = parse(&expr.to_string()).unwrap();
+            assert_eq!(reparsed, expr, "round trip failed for {input:?}");
+        }
+    }
+
+    #[test]
+    fn unary_minus_binds_looser_than_pow() {
+        assert_eq!(parse("-x ^ 2").unwrap().to_string(), "-(x ^ 2)");
+    }
+
+    #[test]
+    fn subtraction_and_division_are_left_associative() {
+        assert_eq!(parse("1 - 2 - 3").unwrap().to_string(), "1 - 2 - 3");
+        assert_eq!(parse("8 / 4 / 2").unwrap().to_string(), "8 / 4 / 2");
+    }
+
+    #[test]
+    fn parentheses_override_precedence() {
+        assert_eq!(parse("(2 + 3) * 4").unwrap().to_string(), "(2 + 3) * 4");
+    }
+
+    #[test]
+    fn number_forms() {
+        assert_eq!(parse(".5").unwrap().to_string(), "1/2");
+        assert_eq!(parse("5.").unwrap().to_string(), "5");
+        assert_eq!(parse("1.5e-2").unwrap().to_string(), "3/200");
+        assert_eq!(parse("2E2").unwrap().to_string(), "200");
+        assert_eq!(parse("1.5e+3").unwrap().to_string(), "1500");
+    }
+
+    #[test]
+    fn function_call_with_no_args_and_whitespace_before_paren() {
+        assert_eq!(parse("f()").unwrap().to_string(), "f()");
+        assert_eq!(parse("sin (x)").unwrap().to_string(), "sin(x)");
+        assert_eq!(parse("max(1, 2, 3)").unwrap().to_string(), "max(1, 2, 3)");
+    }
+
+    #[test]
+    fn malformed_inputs_are_parse_errors() {
+        for input in [
+            "2x", "2 3", "(1 + 2", "1 + 2)", "()", "+1", "sin(x,)", "sin(,x)", "sin(x", "1e",
+            "1e+", "2 $ 3", "f(x) = ", ".",
+        ] {
+            let err = parse(input).unwrap_err();
+            assert!(
+                matches!(err, CalcError::Parse { .. }),
+                "expected Parse error for {input:?}, got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn deeply_nested_input_is_parse_error_not_stack_overflow() {
+        let nested_parens = format!("{}1{}", "(".repeat(1000), ")".repeat(1000));
+        assert!(
+            matches!(parse(&nested_parens), Err(CalcError::Parse { .. })),
+            "1000 nested parentheses must be a Parse error"
+        );
+        let minus_chain = format!("{}1", "-".repeat(1000));
+        assert!(
+            matches!(parse(&minus_chain), Err(CalcError::Parse { .. })),
+            "1000 unary minuses must be a Parse error"
+        );
+        let nested_calls = format!("{}1{}", "sin(".repeat(1000), ")".repeat(1000));
+        assert!(
+            matches!(parse(&nested_calls), Err(CalcError::Parse { .. })),
+            "1000 nested calls must be a Parse error"
+        );
+        // Moderately nested input still parses.
+        let shallow = format!("{}1{}", "(".repeat(20), ")".repeat(20));
+        assert!(parse(&shallow).is_ok());
+    }
+
+    #[test]
+    fn display_round_trips_equal_precedence_right_children() {
+        for input in ["1 + (2 - 3)", "1 * (2 / 3)", "1 + (2 + 3)"] {
+            let expr = parse(input).unwrap();
+            assert_eq!(expr.to_string(), input, "display changed {input:?}");
+            let reparsed = parse(&expr.to_string()).unwrap();
+            assert_eq!(reparsed, expr, "round trip changed AST for {input:?}");
+            assert_eq!(
+                reparsed.to_string(),
+                expr.to_string(),
+                "round trip changed display for {input:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn function_definition_rejects_bad_shapes() {
+        for input in [
+            "f() = x",
+            "f(x) x",
+            "f x = 1",
+            "f(x) = ",
+            "f(,x) = x",
+            "f(x,) = x",
+            "f(x) = x +",
+            "= x",
+            "f(x) == x",
+            "42(x) = x",
+        ] {
+            let err = parse_function_definition(input).unwrap_err();
+            assert!(
+                matches!(err, CalcError::Parse { .. }),
+                "expected Parse error for {input:?}, got {err:?}"
+            );
+        }
+    }
+}
