@@ -1351,7 +1351,14 @@ impl CalcApp {
     }
 
     fn cas_op(&mut self, idx: usize) {
-        let input = self.cas_input.clone();
+        // Fall back to the calculator entry line when the CAS-tab
+        // field is empty, so either input drives the CAS.
+        let input = if self.cas_input.trim().is_empty() {
+            self.entry.clone()
+        } else {
+            self.cas_input.clone()
+        };
+        self.cas_input = input.clone();
         let parsed = match parser::parse(&input) {
             Ok(e) => e,
             Err(e) => {
