@@ -205,6 +205,10 @@ impl CalcApp {
             KeyAction::Del => {
                 self.entry.pop();
             }
+            KeyAction::Drop => match self.calc.drop() {
+                Ok(()) => self.status = "Dropped".to_string(),
+                Err(e) => self.status = format!("Error: {e}"),
+            },
             KeyAction::Clear => {
                 self.entry.clear();
                 self.calc.clear();

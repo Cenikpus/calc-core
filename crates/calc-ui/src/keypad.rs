@@ -28,6 +28,7 @@ pub enum KeyAction {
     Op(BinOp),
     Enter,
     Del,
+    Drop,
     Clear,
     ClearEntry,
     Neg,
