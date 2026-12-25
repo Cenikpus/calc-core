@@ -159,12 +159,7 @@ mod tests {
     }
 
     fn display(value: &Value) -> String {
-        match value {
-            Value::Rational(r) => r.to_string(),
-            Value::Real(r) => r.to_string(),
-            Value::Text(text) => text.clone(),
-            Value::Bool(b) => b.to_string(),
-        }
+        value.to_string()
     }
 
     fn top(calc: &Calculator) -> String {

@@ -12,6 +12,8 @@ pub enum Value {
     Rational(Rational),
     Text(String),
     Bool(bool),
+    Matrix(Vec<Vec<Value>>),
+    Complex(Real, Real),
 }
 
 impl fmt::Display for Value {
@@ -21,6 +23,32 @@ impl fmt::Display for Value {
             Value::Rational(value) => fmt::Display::fmt(value, f),
             Value::Text(value) => fmt::Display::fmt(value, f),
             Value::Bool(value) => fmt::Display::fmt(value, f),
+            Value::Matrix(rows) => {
+                write!(f, "[")?;
+                for (i, row) in rows.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "[")?;
+                    for (j, cell) in row.iter().enumerate() {
+                        if j > 0 {
+                            write!(f, ", ")?;
+                        }
+                        fmt::Display::fmt(cell, f)?;
+                    }
+                    write!(f, "]")?;
+                }
+                write!(f, "]")
+            }
+            Value::Complex(re, im) => {
+                if re.to_f64_lossy() == 0.0 {
+                    write!(f, "{im}i")
+                } else if im.to_f64_lossy() < 0.0 {
+                    write!(f, "{re} - {}i", im.abs())
+                } else {
+                    write!(f, "{re} + {im}i")
+                }
+            }
         }
     }
 }
@@ -101,9 +129,9 @@ fn value_to_real(value: &Value, ctx: &Context) -> Result<Real, CalcError> {
     match value {
         Value::Rational(r) => Ok(Real::from_rational(r, ctx.precision)),
         Value::Real(r) => Ok(r.clone()),
-        Value::Text(_) | Value::Bool(_) => Err(CalcError::DomainError(
-            "non-numeric value in numeric operation".to_string(),
-        )),
+        Value::Text(_) | Value::Bool(_) | Value::Matrix(_) | Value::Complex(_, _) => Err(
+            CalcError::DomainError("non-numeric value in numeric operation".to_string()),
+        ),
     }
 }
 
@@ -223,6 +251,9 @@ pub fn eval_f64(
                 }
                 _ => Err(CalcError::UndefinedFunction(name.clone())),
             },
+            Expr::Text(_) | Expr::Matrix(_) => Err(CalcError::DomainError(
+                "non-numeric expression in f64 evaluation".to_string(),
+            )),
         }
     }
     go(expr, bindings, angle, 0)
@@ -236,6 +267,10 @@ fn eval_inner(expr: &Expr, env: &Env, ctx: &Context, depth: usize) -> Result<Val
         Expr::Neg(operand) => match eval_inner(operand, env, ctx, depth)? {
             Value::Rational(r) => Ok(Value::Rational(r.neg())),
             Value::Real(r) => Ok(Value::Real(r.neg(ctx.precision)?)),
+            Value::Complex(re, im) => Ok(Value::Complex(
+                re.neg(ctx.precision)?,
+                im.neg(ctx.precision)?,
+            )),
             _ => Err(CalcError::DomainError(
                 "negation of non-numeric value".to_string(),
             )),
@@ -246,10 +281,27 @@ fn eval_inner(expr: &Expr, env: &Env, ctx: &Context, depth: usize) -> Result<Val
             eval_binop(*op, lhs, rhs, ctx)
         }
         Expr::Call { name, args } => eval_call(name, args, env, ctx, depth),
+        Expr::Text(text) => Ok(Value::Text(text.clone())),
+        Expr::Matrix(rows) => {
+            let mut out = Vec::with_capacity(rows.len());
+            for row in rows {
+                let mut evaluated = Vec::with_capacity(row.len());
+                for cell in row {
+                    evaluated.push(eval_inner(cell, env, ctx, depth)?);
+                }
+                out.push(evaluated);
+            }
+            Ok(Value::Matrix(out))
+        }
     }
 }
 
 fn eval_binop(op: BinOp, lhs: Value, rhs: Value, ctx: &Context) -> Result<Value, CalcError> {
+    if matches!(lhs, Value::Matrix(_) | Value::Complex(_, _))
+        || matches!(rhs, Value::Matrix(_) | Value::Complex(_, _))
+    {
+        return eval_binop_matrix_complex(op, lhs, rhs, ctx);
+    }
     match op {
         BinOp::Pow => eval_pow(lhs, rhs, ctx),
         _ => {
@@ -299,6 +351,345 @@ fn eval_pow(lhs: Value, rhs: Value, ctx: &Context) -> Result<Value, CalcError> {
     Ok(Value::Real(base.pow(&exp, ctx.precision)?))
 }
 
+fn eval_binop_matrix_complex(
+    op: BinOp,
+    lhs: Value,
+    rhs: Value,
+    ctx: &Context,
+) -> Result<Value, CalcError> {
+    // Complex arithmetic.
+    if let (Value::Complex(a, b), Value::Complex(c, d)) = (&lhs, &rhs) {
+        let prec = ctx.precision;
+        return match op {
+            BinOp::Add => Ok(Value::Complex(a.add(c, prec)?, b.add(d, prec)?)),
+            BinOp::Sub => Ok(Value::Complex(a.sub(c, prec)?, b.sub(d, prec)?)),
+            BinOp::Mul => Ok(Value::Complex(
+                a.mul(b, prec)?.sub(&d.mul(d, prec)?, prec)?,
+                a.mul(d, prec)?.add(&b.mul(c, prec)?, prec)?,
+            )),
+            BinOp::Div => {
+                let denom = c.mul(c, prec)?.add(&d.mul(d, prec)?, prec)?;
+                if denom.to_f64_lossy() == 0.0 {
+                    return Err(CalcError::DivisionByZero);
+                }
+                Ok(Value::Complex(
+                    a.mul(c, prec)?
+                        .add(&b.mul(d, prec)?, prec)?
+                        .div(&denom, prec)?,
+                    b.mul(c, prec)?
+                        .sub(&a.mul(d, prec)?, prec)?
+                        .div(&denom, prec)?,
+                ))
+            }
+            BinOp::Pow => Err(CalcError::DomainError(
+                "complex power not supported".to_string(),
+            )),
+        };
+    }
+    // Complex with a real scalar.
+    let scalar = |v: &Value| -> Option<Real> {
+        match v {
+            Value::Real(r) => Some(r.clone()),
+            Value::Rational(r) => Some(Real::from_rational(r, ctx.precision)),
+            _ => None,
+        }
+    };
+    if let Value::Complex(re, im) = &lhs {
+        if let Some(s) = scalar(&rhs) {
+            return match op {
+                BinOp::Add | BinOp::Sub => {
+                    let re2 = if op == BinOp::Add {
+                        re.add(&s, ctx.precision)?
+                    } else {
+                        re.sub(&s, ctx.precision)?
+                    };
+                    Ok(Value::Complex(re2, im.clone()))
+                }
+                BinOp::Mul => Ok(Value::Complex(
+                    re.mul(&s, ctx.precision)?,
+                    im.mul(&s, ctx.precision)?,
+                )),
+                BinOp::Div => Ok(Value::Complex(
+                    re.div(&s, ctx.precision)?,
+                    im.div(&s, ctx.precision)?,
+                )),
+                BinOp::Pow => Err(CalcError::DomainError(
+                    "complex power not supported".to_string(),
+                )),
+            };
+        }
+    }
+    if let Value::Complex(re, im) = &rhs {
+        if let Some(s) = scalar(&lhs) {
+            return match op {
+                BinOp::Add => Ok(Value::Complex(s.add(re, ctx.precision)?, im.clone())),
+                BinOp::Sub => Ok(Value::Complex(
+                    s.sub(re, ctx.precision)?,
+                    im.neg(ctx.precision)?,
+                )),
+                BinOp::Mul => Ok(Value::Complex(
+                    re.mul(&s, ctx.precision)?,
+                    im.mul(&s, ctx.precision)?,
+                )),
+                BinOp::Div => Err(CalcError::DomainError(
+                    "division by complex number not supported".to_string(),
+                )),
+                BinOp::Pow => Err(CalcError::DomainError(
+                    "complex power not supported".to_string(),
+                )),
+            };
+        }
+    }
+    // Matrix arithmetic.
+    if let (Value::Matrix(a), Value::Matrix(b)) = (&lhs, &rhs) {
+        let a_real = matrix_to_reals(a, ctx)?;
+        let b_real = matrix_to_reals(b, ctx)?;
+        return match op {
+            BinOp::Add | BinOp::Sub => {
+                if a_real.len() != b_real.len()
+                    || a_real
+                        .iter()
+                        .zip(b_real.iter())
+                        .any(|(x, y)| x.len() != y.len())
+                {
+                    return Err(CalcError::DomainError(
+                        "matrix dimension mismatch".to_string(),
+                    ));
+                }
+                let mut out = Vec::new();
+                for (row_a, row_b) in a_real.iter().zip(b_real.iter()) {
+                    let mut row = Vec::new();
+                    for (x, y) in row_a.iter().zip(row_b.iter()) {
+                        row.push(if op == BinOp::Add {
+                            Value::Real(x.add(y, ctx.precision)?)
+                        } else {
+                            Value::Real(x.sub(y, ctx.precision)?)
+                        });
+                    }
+                    out.push(row);
+                }
+                Ok(Value::Matrix(out))
+            }
+            BinOp::Mul => {
+                if a_real.is_empty() || b_real.is_empty() || a_real[0].len() != b_real.len() {
+                    return Err(CalcError::DomainError(
+                        "matrix dimension mismatch for multiplication".to_string(),
+                    ));
+                }
+                let mut out = Vec::new();
+                for row_a in &a_real {
+                    let mut row = Vec::new();
+                    for j in 0..b_real[0].len() {
+                        let mut sum = Real::from_integer(0, ctx.precision);
+                        for (x, col) in row_a.iter().zip(b_real.iter()) {
+                            sum = sum.add(&x.mul(&col[j], ctx.precision)?, ctx.precision)?;
+                        }
+                        row.push(Value::Real(sum));
+                    }
+                    out.push(row);
+                }
+                Ok(Value::Matrix(out))
+            }
+            _ => Err(CalcError::DomainError(
+                "unsupported matrix operation".to_string(),
+            )),
+        };
+    }
+    // Scalar * matrix / matrix * scalar.
+    if let (Value::Matrix(m), s) = (&lhs, &rhs) {
+        if let Some(s) = scalar(s) {
+            if op == BinOp::Mul {
+                let reals = matrix_to_reals(m, ctx)?;
+                return Ok(Value::Matrix(
+                    reals
+                        .iter()
+                        .map(|row| {
+                            row.iter()
+                                .map(|x| {
+                                    Value::Real(
+                                        x.mul(&s, ctx.precision).unwrap_or_else(|_| x.clone()),
+                                    )
+                                })
+                                .collect()
+                        })
+                        .collect(),
+                ));
+            }
+        }
+    }
+    if let (s, Value::Matrix(m)) = (&lhs, &rhs) {
+        if let Some(s) = scalar(s) {
+            if op == BinOp::Mul {
+                let reals = matrix_to_reals(m, ctx)?;
+                return Ok(Value::Matrix(
+                    reals
+                        .iter()
+                        .map(|row| {
+                            row.iter()
+                                .map(|x| {
+                                    Value::Real(
+                                        x.mul(&s, ctx.precision).unwrap_or_else(|_| x.clone()),
+                                    )
+                                })
+                                .collect()
+                        })
+                        .collect(),
+                ));
+            }
+        }
+    }
+    Err(CalcError::DomainError(
+        "unsupported operation on matrix/complex value".to_string(),
+    ))
+}
+
+fn matrix_to_reals(m: &[Vec<Value>], ctx: &Context) -> Result<Vec<Vec<Real>>, CalcError> {
+    let mut out = Vec::with_capacity(m.len());
+    for row in m {
+        let mut r = Vec::with_capacity(row.len());
+        for cell in row {
+            match cell {
+                Value::Real(x) => r.push(x.clone()),
+                Value::Rational(x) => r.push(Real::from_rational(x, ctx.precision)),
+                _ => {
+                    return Err(CalcError::DomainError(
+                        "matrix contains non-numeric value".to_string(),
+                    ))
+                }
+            }
+        }
+        out.push(r);
+    }
+    Ok(out)
+}
+
+fn value_as_f64(v: &Value) -> Result<f64, CalcError> {
+    match v {
+        Value::Real(r) => Ok(r.to_f64_lossy()),
+        Value::Rational(r) => Ok(r.to_real(Precision::Double).to_f64_lossy()),
+        _ => Err(CalcError::DomainError("expected numeric value".to_string())),
+    }
+}
+
+fn value_as_integer(v: &Value) -> Result<i64, CalcError> {
+    match v {
+        Value::Rational(r) => {
+            if r.is_integer() {
+                r.to_string()
+                    .parse()
+                    .map_err(|_| CalcError::DomainError("integer out of range".to_string()))
+            } else {
+                Err(CalcError::DomainError("expected integer".to_string()))
+            }
+        }
+        Value::Real(r) => {
+            let f = r.to_f64_lossy();
+            if f.fract() == 0.0 && f.abs() < 9.0e15 {
+                Ok(f as i64)
+            } else {
+                Err(CalcError::DomainError("expected integer".to_string()))
+            }
+        }
+        _ => Err(CalcError::DomainError("expected integer".to_string())),
+    }
+}
+
+fn matrix_det(reals: &[Vec<Real>], ctx: &Context) -> Result<Real, CalcError> {
+    let n = reals.len();
+    if n == 0 || reals.iter().any(|r| r.len() != n) {
+        return Err(CalcError::DomainError(
+            "det requires a square matrix".to_string(),
+        ));
+    }
+    let mut a = reals.to_vec();
+    let mut det = Real::from_integer(1, ctx.precision);
+    for col in 0..n {
+        let pivot = (col..n)
+            .max_by(|&i, &j| {
+                a[i][col]
+                    .to_f64_lossy()
+                    .abs()
+                    .partial_cmp(&a[j][col].to_f64_lossy().abs())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .unwrap();
+        if a[pivot][col].to_f64_lossy() == 0.0 {
+            return Ok(Real::from_integer(0, ctx.precision));
+        }
+        if pivot != col {
+            a.swap(pivot, col);
+            det = det.neg(ctx.precision)?;
+        }
+        det = det.mul(&a[col][col], ctx.precision)?;
+        for row in (col + 1)..n {
+            if a[row][col].to_f64_lossy() == 0.0 {
+                continue;
+            }
+            let factor = a[row][col].div(&a[col][col], ctx.precision)?;
+            for j in col..n {
+                let sub = a[col][j].mul(&factor, ctx.precision)?;
+                a[row][j] = a[row][j].sub(&sub, ctx.precision)?;
+            }
+        }
+    }
+    Ok(det)
+}
+
+fn matrix_inv(reals: &[Vec<Real>], ctx: &Context) -> Result<Vec<Vec<Real>>, CalcError> {
+    let n = reals.len();
+    if n == 0 || reals.iter().any(|r| r.len() != n) {
+        return Err(CalcError::DomainError(
+            "inv requires a square matrix".to_string(),
+        ));
+    }
+    let mut a: Vec<Vec<Real>> = Vec::with_capacity(n);
+    for (i, row) in reals.iter().enumerate() {
+        let mut wide = row.clone();
+        for j in 0..n {
+            wide.push(Real::from_integer(
+                if i == j { 1 } else { 0 },
+                ctx.precision,
+            ));
+        }
+        a.push(wide);
+    }
+    for col in 0..n {
+        let pivot = (col..n)
+            .max_by(|&i, &j| {
+                a[i][col]
+                    .to_f64_lossy()
+                    .abs()
+                    .partial_cmp(&a[j][col].to_f64_lossy().abs())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .unwrap();
+        if a[pivot][col].to_f64_lossy() == 0.0 {
+            return Err(CalcError::DomainError("matrix is singular".to_string()));
+        }
+        if pivot != col {
+            a.swap(pivot, col);
+        }
+        let pv = a[col][col].clone();
+        for v in a[col].iter_mut() {
+            *v = v.div(&pv, ctx.precision)?;
+        }
+        for row in 0..n {
+            if row == col {
+                continue;
+            }
+            let factor = a[row][col].clone();
+            if factor.to_f64_lossy() == 0.0 {
+                continue;
+            }
+            for j in 0..2 * n {
+                let sub = a[col][j].mul(&factor, ctx.precision)?;
+                a[row][j] = a[row][j].sub(&sub, ctx.precision)?;
+            }
+        }
+    }
+    Ok(a.iter().map(|row| row[n..].to_vec()).collect())
+}
+
 fn eval_call(
     name: &str,
     args: &[Expr],
@@ -310,6 +701,15 @@ fn eval_call(
         "sin" | "cos" | "tan" | "exp" | "ln" | "log10" | "sqrt" | "abs" => {
             if args.len() != 1 {
                 return Err(arity_error(name, 1, args.len()));
+            }
+            if name == "abs" {
+                if let Value::Complex(re, im) = eval_inner(&args[0], env, ctx, depth)? {
+                    let modulus = re
+                        .mul(&re, ctx.precision)?
+                        .add(&im.mul(&im, ctx.precision)?, ctx.precision)?
+                        .sqrt(ctx.precision)?;
+                    return Ok(Value::Real(modulus));
+                }
             }
             let arg = value_to_real(&eval_inner(&args[0], env, ctx, depth)?, ctx)?;
             let result = match name {
@@ -324,6 +724,11 @@ fn eval_call(
                 _ => unreachable!("builtin names checked above"),
             };
             Ok(Value::Real(result))
+        }
+        "complex" | "re" | "im" | "conj" | "det" | "inv" | "transpose" | "trace" | "convert"
+        | "mean" | "variance" | "stddev" | "median" | "sum" | "product" | "normpdf" | "normcdf"
+        | "binompmf" | "poissonpmf" | "gcd" | "lcm" | "factorial" | "prime" => {
+            eval_extended_builtin(name, args, env, ctx, depth)
         }
         _ => {
             let func = match env.lookup_function(name) {
@@ -343,6 +748,372 @@ fn eval_call(
             eval_inner(&func.body, &child, ctx, depth + 1)
         }
     }
+}
+
+fn eval_extended_builtin(
+    name: &str,
+    args: &[Expr],
+    env: &Env,
+    ctx: &Context,
+    depth: usize,
+) -> Result<Value, CalcError> {
+    let eval_args = |n: usize| -> Result<Vec<Value>, CalcError> {
+        if args.len() != n {
+            return Err(arity_error(name, n, args.len()));
+        }
+        args.iter()
+            .map(|a| eval_inner(a, env, ctx, depth))
+            .collect()
+    };
+    let to_real_value = |v: &Value| -> Result<Real, CalcError> {
+        match v {
+            Value::Real(r) => Ok(r.clone()),
+            Value::Rational(r) => Ok(Real::from_rational(r, ctx.precision)),
+            _ => Err(CalcError::DomainError(format!(
+                "{name} expects a numeric argument"
+            ))),
+        }
+    };
+    match name {
+        "complex" => {
+            let v = eval_args(2)?;
+            Ok(Value::Complex(to_real_value(&v[0])?, to_real_value(&v[1])?))
+        }
+        "re" | "im" => {
+            let v = eval_args(1)?;
+            match &v[0] {
+                Value::Complex(re, im) => Ok(Value::Real(if name == "re" {
+                    re.clone()
+                } else {
+                    im.clone()
+                })),
+                _ => Err(CalcError::DomainError(format!(
+                    "{name} expects a complex argument"
+                ))),
+            }
+        }
+        "conj" => {
+            let v = eval_args(1)?;
+            match &v[0] {
+                Value::Complex(re, im) => Ok(Value::Complex(re.clone(), im.neg(ctx.precision)?)),
+                _ => Err(CalcError::DomainError(
+                    "conj expects a complex argument".to_string(),
+                )),
+            }
+        }
+        "det" | "inv" | "transpose" | "trace" => {
+            let v = eval_args(1)?;
+            let m = match &v[0] {
+                Value::Matrix(m) => m.clone(),
+                _ => {
+                    return Err(CalcError::DomainError(format!(
+                        "{name} expects a matrix argument"
+                    )))
+                }
+            };
+            let reals = matrix_to_reals(&m, ctx)?;
+            match name {
+                "det" => Ok(Value::Real(matrix_det(&reals, ctx)?)),
+                "inv" => Ok(Value::Matrix(
+                    matrix_inv(&reals, ctx)?
+                        .iter()
+                        .map(|row| row.iter().map(|x| Value::Real(x.clone())).collect())
+                        .collect(),
+                )),
+                "transpose" => {
+                    let cols = reals.first().map(Vec::len).unwrap_or(0);
+                    let mut out = Vec::with_capacity(cols);
+                    for j in 0..cols {
+                        out.push(
+                            reals
+                                .iter()
+                                .map(|row| Value::Real(row[j].clone()))
+                                .collect(),
+                        );
+                    }
+                    Ok(Value::Matrix(out))
+                }
+                "trace" => {
+                    let mut sum = Real::from_integer(0, ctx.precision);
+                    for (i, row) in reals
+                        .iter()
+                        .enumerate()
+                        .take(reals.len().min(row_len(&reals)))
+                    {
+                        sum = sum.add(&row[i], ctx.precision)?;
+                    }
+                    Ok(Value::Real(sum))
+                }
+                _ => unreachable!(),
+            }
+        }
+        "convert" => {
+            let v = eval_args(3)?;
+            let from = match &v[1] {
+                Value::Text(s) => s.clone(),
+                _ => {
+                    return Err(CalcError::DomainError(
+                        "convert expects unit names".to_string(),
+                    ))
+                }
+            };
+            let to = match &v[2] {
+                Value::Text(s) => s.clone(),
+                _ => {
+                    return Err(CalcError::DomainError(
+                        "convert expects unit names".to_string(),
+                    ))
+                }
+            };
+            let value = to_real_value(&v[0])?.to_f64_lossy();
+            let converted = convert_value(value, &from, &to).ok_or_else(|| {
+                CalcError::DomainError(format!("cannot convert from {from} to {to}"))
+            })?;
+            Ok(Value::Real(Real::from_f64(converted, ctx.precision)?))
+        }
+        "mean" | "variance" | "stddev" | "median" | "sum" | "product" => {
+            if args.is_empty() {
+                return Err(arity_error(name, 1, 0));
+            }
+            let v = eval_args(args.len())?;
+            let xs: Vec<f64> = v.iter().map(value_as_f64).collect::<Result<_, _>>()?;
+            let out = match name {
+                "sum" => xs.iter().sum(),
+                "product" => xs.iter().product(),
+                "mean" => xs.iter().sum::<f64>() / xs.len() as f64,
+                "median" => {
+                    let mut s = xs.clone();
+                    s.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                    let n = s.len();
+                    if n % 2 == 1 {
+                        s[n / 2]
+                    } else {
+                        0.5 * (s[n / 2 - 1] + s[n / 2])
+                    }
+                }
+                "variance" => {
+                    let mean = xs.iter().sum::<f64>() / xs.len() as f64;
+                    xs.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / xs.len() as f64
+                }
+                "stddev" => {
+                    let mean = xs.iter().sum::<f64>() / xs.len() as f64;
+                    (xs.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / xs.len() as f64).sqrt()
+                }
+                _ => unreachable!(),
+            };
+            Ok(Value::Real(Real::from_f64(out, ctx.precision)?))
+        }
+        "normpdf" => {
+            let v = eval_args(1)?;
+            let x = value_as_f64(&v[0])?;
+            Ok(Value::Real(Real::from_f64(
+                (-x * x / 2.0).exp() / (2.0 * std::f64::consts::PI).sqrt(),
+                ctx.precision,
+            )?))
+        }
+        "normcdf" => {
+            let v = eval_args(1)?;
+            let x = value_as_f64(&v[0])?;
+            Ok(Value::Real(Real::from_f64(
+                0.5 * (1.0 + erf(x / 2.0f64.sqrt())),
+                ctx.precision,
+            )?))
+        }
+        "binompmf" => {
+            let v = eval_args(3)?;
+            let k = value_as_integer(&v[0])?;
+            let n = value_as_integer(&v[1])?;
+            let p = value_as_f64(&v[2])?;
+            if k < 0 || k > n || n > 10000 || !(0.0..=1.0).contains(&p) {
+                return Err(CalcError::DomainError(
+                    "binompmf arguments out of range".to_string(),
+                ));
+            }
+            let mut coeff = 1.0f64;
+            for i in 1..=k.min(n - k) {
+                coeff = coeff * (n - i + 1) as f64 / i as f64;
+            }
+            Ok(Value::Real(Real::from_f64(
+                coeff * p.powi(k as i32) * (1.0 - p).powi((n - k) as i32),
+                ctx.precision,
+            )?))
+        }
+        "poissonpmf" => {
+            let v = eval_args(2)?;
+            let k = value_as_integer(&v[0])?;
+            let lambda = value_as_f64(&v[1])?;
+            if !(0..=10000).contains(&k) || lambda < 0.0 {
+                return Err(CalcError::DomainError(
+                    "poissonpmf arguments out of range".to_string(),
+                ));
+            }
+            let mut fact = 1.0f64;
+            for i in 1..=k {
+                fact *= i as f64;
+            }
+            Ok(Value::Real(Real::from_f64(
+                (-lambda).exp() * lambda.powi(k as i32) / fact,
+                ctx.precision,
+            )?))
+        }
+        "gcd" => {
+            let v = eval_args(2)?;
+            let a = value_as_integer(&v[0])?.unsigned_abs();
+            let b = value_as_integer(&v[1])?.unsigned_abs();
+            Ok(Value::Rational(
+                Rational::from_i64(gcd_u64(a, b) as i64, 1).unwrap(),
+            ))
+        }
+        "lcm" => {
+            let v = eval_args(2)?;
+            let a = value_as_integer(&v[0])?.unsigned_abs();
+            let b = value_as_integer(&v[1])?.unsigned_abs();
+            if a == 0 || b == 0 {
+                return Ok(Value::Rational(Rational::from_i64(0, 1).unwrap()));
+            }
+            Ok(Value::Rational(
+                Rational::from_i64((a / gcd_u64(a, b) * b) as i64, 1).unwrap(),
+            ))
+        }
+        "factorial" => {
+            let v = eval_args(1)?;
+            let n = value_as_integer(&v[0])?;
+            if !(0..=200).contains(&n) {
+                return Err(CalcError::DomainError("factorial out of range".to_string()));
+            }
+            let mut acc = Rational::from_i64(1, 1).unwrap();
+            for i in 2..=n {
+                acc = acc.mul(&Rational::from_i64(i, 1).unwrap()).unwrap();
+            }
+            Ok(Value::Rational(acc))
+        }
+        "prime" => {
+            let v = eval_args(1)?;
+            let n = value_as_integer(&v[0])?.unsigned_abs();
+            Ok(Value::Bool(is_prime_u64(n)))
+        }
+        _ => Err(CalcError::UndefinedFunction(name.to_string())),
+    }
+}
+
+fn row_len(reals: &[Vec<Real>]) -> usize {
+    reals.first().map(Vec::len).unwrap_or(0)
+}
+
+fn gcd_u64(mut a: u64, mut b: u64) -> u64 {
+    while b != 0 {
+        let t = b;
+        b = a % b;
+        a = t;
+    }
+    a
+}
+
+fn is_prime_u64(n: u64) -> bool {
+    if n < 2 {
+        return false;
+    }
+    for p in [2u64, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37] {
+        if n == p {
+            return true;
+        }
+        if n.is_multiple_of(p) {
+            return false;
+        }
+    }
+    let d = n - 1;
+    let s = d.trailing_zeros();
+    let d = d >> s;
+    for a in [2u64, 3, 5, 7, 11, 13] {
+        let mut x = mod_pow(a, d, n);
+        if x == 1 || x == n - 1 {
+            continue;
+        }
+        let mut composite = true;
+        for _ in 1..s {
+            x = (x as u128 * x as u128 % n as u128) as u64;
+            if x == n - 1 {
+                composite = false;
+                break;
+            }
+        }
+        if composite {
+            return false;
+        }
+    }
+    true
+}
+
+fn mod_pow(mut base: u64, mut exp: u64, modulus: u64) -> u64 {
+    let mut result: u128 = 1;
+    base %= modulus;
+    while exp > 0 {
+        if exp & 1 == 1 {
+            result = result * base as u128 % modulus as u128;
+        }
+        base = (base as u128 * base as u128 % modulus as u128) as u64;
+        exp >>= 1;
+    }
+    result as u64
+}
+
+fn erf(x: f64) -> f64 {
+    // Abramowitz & Stegun 7.1.26, |error| <= 1.5e-7.
+    let sign = if x < 0.0 { -1.0 } else { 1.0 };
+    let x = x.abs();
+    let t = 1.0 / (1.0 + 0.3275911 * x);
+    let y = 1.0
+        - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t
+            + 0.254829592)
+            * t
+            * (-x * x).exp();
+    sign * y
+}
+
+fn unit_base(unit: &str) -> Option<(&'static str, f64)> {
+    Some(match unit {
+        "m" => ("length", 1.0),
+        "km" => ("length", 1000.0),
+        "cm" => ("length", 0.01),
+        "mm" => ("length", 0.001),
+        "in" => ("length", 0.0254),
+        "ft" => ("length", 0.3048),
+        "mi" => ("length", 1609.344),
+        "kg" => ("mass", 1.0),
+        "g" => ("mass", 0.001),
+        "lb" => ("mass", 0.45359237),
+        "oz" => ("mass", 0.028349523125),
+        "s" => ("time", 1.0),
+        "min" => ("time", 60.0),
+        "h" => ("time", 3600.0),
+        _ => return None,
+    })
+}
+
+fn convert_value(value: f64, from: &str, to: &str) -> Option<f64> {
+    if from == "C" || from == "F" || from == "K" || to == "C" || to == "F" || to == "K" {
+        if !(matches!(from, "C" | "F" | "K") && matches!(to, "C" | "F" | "K")) {
+            return None;
+        }
+        let celsius = match from {
+            "C" => value,
+            "F" => (value - 32.0) * 5.0 / 9.0,
+            "K" => value - 273.15,
+            _ => unreachable!(),
+        };
+        return Some(match to {
+            "C" => celsius,
+            "F" => celsius * 9.0 / 5.0 + 32.0,
+            "K" => celsius + 273.15,
+            _ => unreachable!(),
+        });
+    }
+    let (dim_from, factor_from) = unit_base(from)?;
+    let (dim_to, factor_to) = unit_base(to)?;
+    if dim_from != dim_to {
+        return None;
+    }
+    Some(value * factor_from / factor_to)
 }
 
 fn to_radians(arg: Real, ctx: &Context) -> Result<Real, CalcError> {
@@ -737,5 +1508,88 @@ mod tests {
             ),
             Err(CalcError::UndefinedFunction(_))
         ));
+    }
+
+    fn rational_str_or_real(v: &Value) -> String {
+        match v {
+            Value::Rational(r) => r.to_string(),
+            Value::Real(r) => {
+                let s = r.to_string();
+                if let Ok(f) = s.parse::<f64>() {
+                    if f.fract() == 0.0 {
+                        return format!("{}", f as i64);
+                    }
+                }
+                s.trim_end_matches('0').trim_end_matches('.').to_string()
+            }
+            other => panic!("expected numeric, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn matrix_det_and_inv() {
+        let v = eval_str("det([[1, 2], [3, 4]])", &Env::new(), &ctx()).unwrap();
+        assert_eq!(rational_str_or_real(&v), "-2");
+        let v = eval_str("inv([[2, 0], [0, 4]])", &Env::new(), &ctx()).unwrap();
+        match v {
+            Value::Matrix(rows) => {
+                assert_eq!(rational_str_or_real(&rows[0][0]), "0.5");
+                assert_eq!(rational_str_or_real(&rows[1][1]), "0.25");
+            }
+            other => panic!("expected Matrix, got {other:?}"),
+        }
+        let v = eval_str("[[1, 2], [3, 4]] * [[1, 0], [0, 1]]", &Env::new(), &ctx()).unwrap();
+        match v {
+            Value::Matrix(rows) => assert_eq!(rational_str_or_real(&rows[0][1]), "2"),
+            other => panic!("expected Matrix, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn complex_arithmetic() {
+        let v = eval_str("complex(3, 4) + complex(1, 1)", &Env::new(), &ctx()).unwrap();
+        match v {
+            Value::Complex(re, im) => {
+                assert_eq!(rational_str_or_real(&Value::Real(re)), "4");
+                assert_eq!(rational_str_or_real(&Value::Real(im)), "5");
+            }
+            other => panic!("expected Complex, got {other:?}"),
+        }
+        let v = eval_str("abs(complex(3, 4))", &Env::new(), &ctx()).unwrap();
+        assert_eq!(rational_str_or_real(&v), "5");
+        let v = eval_str("re(complex(2, -3))", &Env::new(), &ctx()).unwrap();
+        assert_eq!(rational_str_or_real(&v), "2");
+    }
+
+    #[test]
+    fn convert_and_statistics() {
+        let v = eval_str(r#"convert(1, "km", "m")"#, &Env::new(), &ctx()).unwrap();
+        assert_eq!(rational_str_or_real(&v), "1000");
+        let v = eval_str(r#"convert(32, "F", "C")"#, &Env::new(), &ctx()).unwrap();
+        assert_eq!(rational_str_or_real(&v), "0");
+        let v = eval_str("mean(1, 2, 3, 4)", &Env::new(), &ctx()).unwrap();
+        assert_eq!(rational_str_or_real(&v), "2.5");
+        let v = eval_str("factorial(5)", &Env::new(), &ctx()).unwrap();
+        assert_eq!(rational_str(v), "120");
+    }
+
+    #[test]
+    fn number_theory_and_probability() {
+        assert_eq!(
+            rational_str(eval_str("gcd(12, 18)", &Env::new(), &ctx()).unwrap()),
+            "6"
+        );
+        assert!(matches!(
+            eval_str("prime(97)", &Env::new(), &ctx()).unwrap(),
+            Value::Bool(true)
+        ));
+        assert!(matches!(
+            eval_str("prime(91)", &Env::new(), &ctx()).unwrap(),
+            Value::Bool(false)
+        ));
+        let v = eval_str("normpdf(0)", &Env::new(), &ctx()).unwrap();
+        assert!(
+            (rational_str_or_real(&v).parse::<f64>().unwrap() - 0.3989422804014327).abs() < 1e-9
+        );
     }
 }
