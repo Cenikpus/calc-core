@@ -643,6 +643,7 @@ impl CalcApp {
                 (egui::Key::Num0, true) => self.entry.push(')'),
                 // Shift+6 (`^`) arrives as Event::Text above; do not
                 // also handle it here or it is typed twice.
+                (egui::Key::Num6, true) => {}
                 (egui::Key::Num0, _) => self.entry.push('0'),
                 (egui::Key::Num1, _) => self.entry.push('1'),
                 (egui::Key::Num2, _) => self.entry.push('2'),
