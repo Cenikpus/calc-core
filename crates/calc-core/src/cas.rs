@@ -836,6 +836,9 @@ fn differentiate_inner(expr: &Expr, var: &str) -> Result<Expr, CalcError> {
             }
             Ok(bin(BinOp::Mul, inner, du))
         }
+        Expr::Text(_) | Expr::Matrix(_) => Err(CalcError::Unsupported(
+            "differentiation of non-scalar expression".to_string(),
+        )),
     }
 }
 
@@ -997,6 +1000,9 @@ fn integrate_inner(expr: &Expr, var: &str) -> Result<Expr, CalcError> {
                 ))),
             }
         }
+        Expr::Text(_) | Expr::Matrix(_) => Err(CalcError::Unsupported(
+            "integration of non-scalar expression".to_string(),
+        )),
     }
 }
 
@@ -1175,6 +1181,226 @@ fn rat_coeff(e: &Expr) -> Rational {
     }
 }
 
+// ---------- advanced CAS: sums, eigenvalues, ODEs ----------
+
+fn value_to_real_local(v: &Value, ctx: &Context) -> Result<Real, CalcError> {
+    match v {
+        Value::Real(r) => Ok(r.clone()),
+        Value::Rational(r) => Ok(Real::from_rational(r, ctx.precision)),
+        _ => Err(CalcError::DomainError(
+            "non-numeric series term".to_string(),
+        )),
+    }
+}
+
+/// Evaluate `expr` with `var` bound to integer `n`, in a child of `env`.
+fn eval_with_int(
+    expr: &Expr,
+    var: &str,
+    n: i64,
+    env: &Env,
+    ctx: &Context,
+) -> Result<Value, CalcError> {
+    let mut child = env.clone();
+    child.define_variable(var, Value::Rational(Rational::from_i64(n, 1).unwrap()));
+    crate::eval::eval(expr, &child, ctx)
+}
+
+pub fn sum_series(
+    expr: &Expr,
+    var: &str,
+    lo: i64,
+    hi: i64,
+    env: &Env,
+    ctx: &Context,
+) -> Result<Value, CalcError> {
+    if lo > hi {
+        return Ok(Value::Rational(Rational::from_i64(0, 1).unwrap()));
+    }
+    let mut acc: Option<Value> = None;
+    for n in lo..=hi {
+        let term = eval_with_int(expr, var, n, env, ctx)?;
+        acc = Some(match (acc, term) {
+            (None, t) => t,
+            (Some(Value::Rational(a)), Value::Rational(b)) => Value::Rational(a.add(&b)?),
+            (Some(a), b) => Value::Real(
+                value_to_real_local(&a, ctx)?.add(&value_to_real_local(&b, ctx)?, ctx.precision)?,
+            ),
+        });
+    }
+    Ok(acc.unwrap())
+}
+
+pub fn product_series(
+    expr: &Expr,
+    var: &str,
+    lo: i64,
+    hi: i64,
+    env: &Env,
+    ctx: &Context,
+) -> Result<Value, CalcError> {
+    if lo > hi {
+        return Ok(Value::Rational(Rational::from_i64(1, 1).unwrap()));
+    }
+    let mut acc: Option<Value> = None;
+    for n in lo..=hi {
+        let term = eval_with_int(expr, var, n, env, ctx)?;
+        acc = Some(match (acc, term) {
+            (None, t) => t,
+            (Some(Value::Rational(a)), Value::Rational(b)) => Value::Rational(a.mul(&b)?),
+            (Some(a), b) => Value::Real(
+                value_to_real_local(&a, ctx)?.mul(&value_to_real_local(&b, ctx)?, ctx.precision)?,
+            ),
+        });
+    }
+    Ok(acc.unwrap())
+}
+
+/// Minimal complex number for eigenvalue computation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct C64 {
+    pub re: f64,
+    pub im: f64,
+}
+
+impl C64 {
+    fn new(re: f64, im: f64) -> Self {
+        C64 { re, im }
+    }
+    fn add(self, other: C64) -> C64 {
+        C64::new(self.re + other.re, self.im + other.im)
+    }
+    fn sub(self, other: C64) -> C64 {
+        C64::new(self.re - other.re, self.im - other.im)
+    }
+    fn mul(self, other: C64) -> C64 {
+        C64::new(
+            self.re * other.re - self.im * other.im,
+            self.re * other.im + self.im * other.re,
+        )
+    }
+    fn div(self, other: C64) -> C64 {
+        let d = other.re * other.re + other.im * other.im;
+        C64::new(
+            (self.re * other.re + self.im * other.im) / d,
+            (self.im * other.re - self.re * other.im) / d,
+        )
+    }
+    fn norm2(self) -> f64 {
+        self.re * self.re + self.im * self.im
+    }
+}
+
+/// Eigenvalues of a square matrix (numeric, via the characteristic
+/// polynomial and Durand–Kerner iteration). Works for any size, with
+/// the tests covering 2×2 real and complex cases.
+pub fn eigenvalues(matrix: &[Vec<f64>]) -> Result<Vec<C64>, CalcError> {
+    let n = matrix.len();
+    if n == 0 || matrix.iter().any(|r| r.len() != n) {
+        return Err(CalcError::DomainError(
+            "eigenvalues requires a non-empty square matrix".to_string(),
+        ));
+    }
+    if n == 1 {
+        return Ok(vec![C64::new(matrix[0][0], 0.0)]);
+    }
+    // Faddeev–LeVerrier: coefficients c1..cn of λ^n + c1 λ^(n-1) + ... + cn.
+    let mut b = vec![vec![0.0f64; n]; n];
+    let mut coeffs: Vec<f64> = vec![1.0]; // c0
+    for k in 1..=n {
+        let mut m = b.clone();
+        for i in 0..n {
+            m[i][i] += coeffs[k - 1];
+        }
+        // b = A * m
+        let mut new_b = vec![vec![0.0f64; n]; n];
+        for i in 0..n {
+            for j in 0..n {
+                new_b[i][j] = (0..n).map(|t| matrix[i][t] * m[t][j]).sum();
+            }
+        }
+        let trace: f64 = (0..n).map(|i| new_b[i][i]).sum();
+        let ck = -trace / k as f64;
+        coeffs.push(ck);
+        b = new_b;
+    }
+    // Polynomial coefficients descending: coeffs[0..=n]
+    let mut roots: Vec<C64> = Vec::with_capacity(n);
+    let seed = C64::new(0.4, 0.9);
+    let mut r = C64::new(1.0, 0.0);
+    for _ in 0..n {
+        r = r.mul(seed);
+        roots.push(r);
+    }
+    let eval_poly = |z: C64, coeffs: &[f64]| -> C64 {
+        let mut acc = C64::new(coeffs[0], 0.0);
+        for &c in &coeffs[1..] {
+            acc = acc.mul(z).add(C64::new(c, 0.0));
+        }
+        acc
+    };
+    for _ in 0..200 {
+        let mut max_delta = 0.0f64;
+        for i in 0..n {
+            let mut denom = C64::new(1.0, 0.0);
+            for j in 0..n {
+                if i != j {
+                    denom = denom.mul(roots[i].sub(roots[j]));
+                }
+            }
+            if denom.norm2() == 0.0 {
+                continue;
+            }
+            let delta = eval_poly(roots[i], &coeffs).div(denom);
+            roots[i] = roots[i].sub(delta);
+            max_delta = max_delta.max(delta.norm2().sqrt());
+        }
+        if max_delta < 1e-12 {
+            break;
+        }
+    }
+    Ok(roots)
+}
+
+/// Solve `dy/dx = expr(x, y)` numerically (RK4) from `(x0, y0)` to `x1`.
+pub fn solve_ode(
+    dy_dx: &Expr,
+    x_var: &str,
+    y_var: &str,
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    steps: usize,
+    env: &Env,
+    ctx: &Context,
+) -> Result<Vec<(f64, f64)>, CalcError> {
+    if steps == 0 {
+        return Err(CalcError::DomainError(
+            "solve_ode needs at least 1 step".to_string(),
+        ));
+    }
+    let f = |x: f64, y: f64| -> Result<f64, CalcError> {
+        let mut bindings = HashMap::new();
+        bindings.insert(x_var.to_string(), x);
+        bindings.insert(y_var.to_string(), y);
+        eval_f64(dy_dx, &bindings, ctx.angle_mode)
+    };
+    let h = (x1 - x0) / steps as f64;
+    let mut x = x0;
+    let mut y = y0;
+    let mut out = vec![(x, y)];
+    for _ in 0..steps {
+        let k1 = f(x, y)?;
+        let k2 = f(x + h / 2.0, y + h * k1 / 2.0)?;
+        let k3 = f(x + h / 2.0, y + h * k2 / 2.0)?;
+        let k4 = f(x + h, y + h * k3)?;
+        y += h * (k1 + 2.0 * k2 + 2.0 * k3 + k4) / 6.0;
+        x += h;
+        out.push((x, y));
+    }
+    Ok(out)
+}
+
 fn rat_coeff_str(e: &Expr) -> String {
     match e {
         Expr::Number(r) => r.to_string(),
@@ -1270,5 +1496,60 @@ mod tests {
     fn series_exp() {
         let s = series(&p("exp(x)"), "x", 0.0, 4).unwrap();
         assert_eq!(s.to_string(), "1 + x + 1/2 * x ^ 2 + 1/6 * x ^ 3");
+    }
+
+    #[test]
+    fn sums_and_products() {
+        let s = sum_series(&p("k"), "k", 1, 10, &Env::new(), &Context::default()).unwrap();
+        assert_eq!(s.to_string(), "55");
+        let pr = product_series(&p("k"), "k", 1, 5, &Env::new(), &Context::default()).unwrap();
+        assert_eq!(pr.to_string(), "120");
+    }
+
+    #[test]
+    fn eigenvalues_diagonal_and_rotation() {
+        let mut ev = eigenvalues(&vec![vec![2.0, 0.0], vec![0.0, 3.0]]).unwrap();
+        ev.sort_by(|a, b| a.re.partial_cmp(&b.re).unwrap());
+        assert!((ev[0].re - 2.0).abs() < 1e-8 && ev[0].im.abs() < 1e-8);
+        assert!((ev[1].re - 3.0).abs() < 1e-8 && ev[1].im.abs() < 1e-8);
+        let ev = eigenvalues(&vec![vec![0.0, -1.0], vec![1.0, 0.0]]).unwrap();
+        assert!(ev
+            .iter()
+            .any(|e| e.re.abs() < 1e-8 && (e.im - 1.0).abs() < 1e-8));
+        assert!(ev
+            .iter()
+            .any(|e| e.re.abs() < 1e-8 && (e.im + 1.0).abs() < 1e-8));
+    }
+
+    #[test]
+    fn ode_rk4() {
+        // dy/dx = x, y(0)=0  =>  y(1) = 0.5
+        let pts = solve_ode(
+            &p("x"),
+            "x",
+            "y",
+            0.0,
+            0.0,
+            1.0,
+            100,
+            &Env::new(),
+            &Context::default(),
+        )
+        .unwrap();
+        assert!((pts.last().unwrap().1 - 0.5).abs() < 1e-9);
+        // dy/dx = y, y(0)=1  =>  y(1) = e
+        let pts = solve_ode(
+            &p("y"),
+            "x",
+            "y",
+            0.0,
+            1.0,
+            1.0,
+            200,
+            &Env::new(),
+            &Context::default(),
+        )
+        .unwrap();
+        assert!((pts.last().unwrap().1 - std::f64::consts::E).abs() < 1e-6);
     }
 }
