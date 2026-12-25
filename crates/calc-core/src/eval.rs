@@ -82,6 +82,7 @@ impl Default for Context {
 pub struct Env {
     variables: HashMap<String, Value>,
     functions: HashMap<String, UserFunction>,
+    programs: HashMap<String, crate::programs::Program>,
 }
 
 impl Env {
@@ -95,6 +96,29 @@ impl Env {
 
     pub fn define_function(&mut self, func: UserFunction) {
         self.functions.insert(func.name.clone(), func);
+    }
+
+    pub fn define_program(&mut self, program: crate::programs::Program) {
+        self.programs.insert(program.name.clone(), program);
+    }
+
+    pub fn lookup_program(&self, name: &str) -> Option<&crate::programs::Program> {
+        self.programs.get(name)
+    }
+
+    /// All stored programs, for persistence.
+    pub fn programs(&self) -> &HashMap<String, crate::programs::Program> {
+        &self.programs
+    }
+
+    /// All stored variables, for persistence.
+    pub fn variables(&self) -> &HashMap<String, Value> {
+        &self.variables
+    }
+
+    /// All stored user functions, for persistence.
+    pub fn functions(&self) -> &HashMap<String, UserFunction> {
+        &self.functions
     }
 
     pub fn lookup_variable(&self, name: &str) -> Result<Value, CalcError> {

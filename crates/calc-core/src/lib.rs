@@ -10,6 +10,7 @@ pub mod expr;
 pub mod graph;
 pub mod number;
 pub mod parser;
+pub mod programs;
 pub mod stack;
 
 pub use eval::Value;
