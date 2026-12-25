@@ -1043,12 +1043,17 @@ impl CalcApp {
                         draw_arrow(&painter, rect.center(), dir, 13.0, text_color);
                     } else {
                         let primary_width = legend_width(key.label, 18.0);
+                        // The 1/x fraction is taller than a single
+                        // glyph, so raise it further to centre its
+                        // full height on the key, like y^x.
+                        let primary_y = if key.label == "1/x" {
+                            rect.center().y - 18.0
+                        } else {
+                            rect.center().y - 18.0 * 0.55
+                        };
                         draw_legend_bold(
                             &painter,
-                            egui::pos2(
-                                rect.center().x - primary_width / 2.0,
-                                rect.center().y - 18.0 * 0.55,
-                            ),
+                            egui::pos2(rect.center().x - primary_width / 2.0, primary_y),
                             key.label,
                             18.0,
                             text_color,
