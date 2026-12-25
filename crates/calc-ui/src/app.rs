@@ -549,7 +549,7 @@ impl eframe::App for CalcApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         egui::SidePanel::left("keypad")
             .resizable(true)
-            .default_width(380.0)
+            .default_width(420.0)
             .frame(
                 egui::Frame::new()
                     .fill(egui::Color32::from_rgb(28, 28, 28))
@@ -750,7 +750,7 @@ impl CalcApp {
             .fill(egui::Color32::from_rgb(185, 198, 166))
             .inner_margin(egui::Margin::symmetric(10, 10))
             .show(ui, |ui| {
-                ui.style_mut().override_font_id = Some(egui::FontId::monospace(18.0));
+                ui.style_mut().override_font_id = Some(egui::FontId::monospace(16.0));
                 let top: Vec<&Value> = self.calc.stack.iter().rev().take(4).collect();
                 for slot in 0..4 {
                     if let Some(v) = top.get(slot) {
@@ -791,12 +791,16 @@ impl CalcApp {
         // legend sits at the bottom; the f legend (purple) at the
         // upper left and the g legend (green) at the upper right.
         // Arming f or g backlights the corresponding legends.
+        // Key width is derived from the panel width (accounting for
+        // the five inter-key gaps) so rows always fit without clipping.
+        ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+        let key_w = ((ui.available_width() - 20.0) / 6.0).clamp(44.0, 68.0);
         for row in keypad() {
             ui.horizontal(|ui| {
                 for key in &row {
-                    let width = if key.wide { 128.0 } else { 64.0 };
+                    let width = if key.wide { key_w * 2.0 + 4.0 } else { key_w };
                     let (rect, response) =
-                        ui.allocate_exact_size(egui::vec2(width, 56.0), egui::Sense::click());
+                        ui.allocate_exact_size(egui::vec2(width, 48.0), egui::Sense::click());
                     if response.clicked() {
                         if self.alpha {
                             if let Some(letter) = key.alpha {
@@ -871,7 +875,7 @@ impl CalcApp {
                                 egui::Rect::from_min_max(
                                     egui::pos2(rect.left() + 1.0, rect.top() + 1.0),
                                     egui::pos2(
-                                        rect.left() + legend_width(f_label, 13.0) + 7.0,
+                                        rect.left() + legend_width(f_label, 11.0) + 7.0,
                                         rect.top() + 18.0,
                                     ),
                                 ),
@@ -885,13 +889,13 @@ impl CalcApp {
                             &painter,
                             egui::pos2(rect.left() + 3.0, rect.top() + 2.0),
                             f_label,
-                            13.0,
+                            11.0,
                             egui::Color32::from_rgb(200, 150, 250),
                         );
                     }
                     // g legend: upper right, green; backlit when g armed.
                     if let Some((g_label, _)) = key.g {
-                        let g_width = legend_width(g_label, 13.0);
+                        let g_width = legend_width(g_label, 11.0);
                         if self.shift == ShiftMode::G {
                             painter.rect(
                                 egui::Rect::from_min_max(
@@ -908,7 +912,7 @@ impl CalcApp {
                             &painter,
                             egui::pos2(rect.right() - 3.0 - g_width, rect.top() + 2.0),
                             g_label,
-                            13.0,
+                            11.0,
                             egui::Color32::from_rgb(120, 235, 140),
                         );
                     }
