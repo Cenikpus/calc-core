@@ -758,14 +758,14 @@ fn draw_legend(
         painter.line_segment(
             [
                 egui::pos2(pos.x + size * 0.45, pos.y + size * 0.85),
-                egui::pos2(pos.x + size * 0.65, pos.y + size * 0.15),
+                egui::pos2(pos.x + size * 0.65, pos.y + size * 0.15 + 2.0),
             ],
             stroke,
         );
         painter.line_segment(
             [
-                egui::pos2(pos.x + size * 0.65, pos.y + size * 0.15),
-                egui::pos2(pos.x + size * 1.35, pos.y + size * 0.15),
+                egui::pos2(pos.x + size * 0.65, pos.y + size * 0.15 + 2.0),
+                egui::pos2(pos.x + size * 1.35, pos.y + size * 0.15 + 2.0),
             ],
             stroke,
         );
