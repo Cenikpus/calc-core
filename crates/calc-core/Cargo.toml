@@ -1,0 +1,10 @@
+[package]
+name = "calc-core"
+version = "0.1.0"
+edition = "2021"
+description = "Headless expression, numeric, and stack engine for the HP-48GX-style graphing calculator"
+license = "GPL-3.0"
+
+[dependencies]
+malachite = "0.15"
+thiserror = "2"
