@@ -4,3 +4,11 @@
 //! stack machine, and (from later plans) CAS and graphing live here.
 
 pub mod error;
+pub mod eval;
+pub mod expr;
+pub mod number;
+pub mod parser;
+pub mod stack;
+
+pub use eval::Value;
+pub use stack::Calculator;
