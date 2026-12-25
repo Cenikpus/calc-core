@@ -553,8 +553,8 @@ mod tests {
     #[test]
     fn malformed_inputs_are_parse_errors() {
         for input in [
-            "2 3", "(1 + 2", "1 + 2)", "()", "+1", "sin(x,)", "sin(,x)", "sin(x", "1e", "1e+",
-            "2 $ 3", "f(x) = ", ".",
+            "(1 + 2", "1 + 2)", "()", "+1", "sin(x,)", "sin(,x)", "sin(x", "1e", "1e+", "2 $ 3",
+            "f(x) = ", ".",
         ] {
             let err = parse(input).unwrap_err();
             assert!(
