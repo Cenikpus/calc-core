@@ -849,10 +849,16 @@ impl CalcApp {
             .inner_margin(egui::Margin::symmetric(10, 10))
             .show(ui, |ui| {
                 ui.style_mut().override_font_id = Some(egui::FontId::monospace(16.0));
-                let top: Vec<&Value> = self.calc.stack.iter().rev().take(4).collect();
+                // HP-48 ordering: the newest entry sits at the
+                // bottom as level 1, older entries move up to 2,
+                // 3, 4 as new entries are pushed.
+                let stack = &self.calc.stack;
                 for slot in 0..4 {
-                    if let Some(v) = top.get(slot) {
-                        ui.label(format!("{}: {v}", 4 - slot));
+                    // slot 0 is the top line (level 4), slot 3 the
+                    // bottom line (level 1).
+                    let index = stack.len().saturating_sub(4 - slot);
+                    if index < stack.len() {
+                        ui.label(format!("{}: {}", 4 - slot, stack[index]));
                     } else {
                         ui.label(" ");
                     }
