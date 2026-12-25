@@ -721,6 +721,7 @@ fn draw_arrow(
 /// Approximate pixel width of a legend at `size`, for centering.
 fn legend_width(text: &str, size: f32) -> f32 {
     match text {
+        "π" => size * 0.9,
         "sqrt" => size * 1.4,
         "1/x" => size * 1.0,
         _ => match text.split_once('^') {
@@ -745,6 +746,33 @@ fn draw_legend(
     size: f32,
     color: egui::Color32,
 ) {
+    // Pi: draw the symbol as strokes (top bar + two legs) so it
+    // cannot be mistaken for the letter "n" at small sizes.
+    if text == "π" {
+        let stroke = egui::Stroke::new(size * 0.14, color);
+        painter.line_segment(
+            [
+                egui::pos2(pos.x, pos.y + size * 0.15),
+                egui::pos2(pos.x + size * 0.85, pos.y + size * 0.15),
+            ],
+            stroke,
+        );
+        painter.line_segment(
+            [
+                egui::pos2(pos.x + size * 0.1, pos.y + size * 0.1),
+                egui::pos2(pos.x + size * 0.1, pos.y + size * 0.95),
+            ],
+            stroke,
+        );
+        painter.line_segment(
+            [
+                egui::pos2(pos.x + size * 0.75, pos.y + size * 0.1),
+                egui::pos2(pos.x + size * 0.75, pos.y + size * 0.95),
+            ],
+            stroke,
+        );
+        return;
+    }
     // sqrt: draw the radical sign as strokes, then the radicand.
     if text == "sqrt" {
         let stroke = egui::Stroke::new(size * 0.12, color);
