@@ -228,7 +228,7 @@ pub fn eval_f64(
             }
             Expr::Call { name, args } => match name.as_str() {
                 "sin" | "cos" | "tan" | "exp" | "ln" | "log10" | "sqrt" | "abs" | "asin"
-                | "acos" | "atan" => {
+                | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh" => {
                     if args.len() != 1 {
                         return Err(arity_error(name, 1, args.len()));
                     }
@@ -273,6 +273,12 @@ pub fn eval_f64(
                         "asin" => arg.asin(),
                         "acos" => arg.acos(),
                         "atan" => arg.atan(),
+                        "sinh" => arg.sinh(),
+                        "cosh" => arg.cosh(),
+                        "tanh" => arg.tanh(),
+                        "asinh" => arg.asinh(),
+                        "acosh" => arg.acosh(),
+                        "atanh" => arg.atanh(),
                         _ => unreachable!(),
                     };
                     Ok(
@@ -735,25 +741,40 @@ fn eval_call(
 ) -> Result<Value, CalcError> {
     match name {
         "sin" | "cos" | "tan" | "exp" | "ln" | "log10" | "sqrt" | "abs" | "asin" | "acos"
-        | "atan" => {
+        | "atan" | "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh" => {
             if args.len() != 1 {
                 return Err(arity_error(name, 1, args.len()));
             }
-            if matches!(name, "asin" | "acos" | "atan") {
+            if matches!(name, "asin" | "acos" | "atan" | "asinh" | "acosh" | "atanh") {
                 let arg = value_to_real(&eval_inner(&args[0], env, ctx, depth)?, ctx)?;
                 let result = match name {
                     "asin" => arg.asin(ctx.precision)?,
                     "acos" => arg.acos(ctx.precision)?,
                     "atan" => arg.atan(ctx.precision)?,
+                    "asinh" => arg.asinh(ctx.precision)?,
+                    "acosh" => arg.acosh(ctx.precision)?,
+                    "atanh" => arg.atanh(ctx.precision)?,
                     _ => unreachable!(),
                 };
-                return if ctx.angle_mode == AngleMode::Degrees {
+                return if ctx.angle_mode == AngleMode::Degrees
+                    && matches!(name, "asin" | "acos" | "atan")
+                {
                     let factor = constant_real(Constant::Pi, ctx)?
                         .div(&Real::from_integer(180, ctx.precision), ctx.precision)?;
                     Ok(Value::Real(result.div(&factor, ctx.precision)?))
                 } else {
                     Ok(Value::Real(result))
                 };
+            }
+            if matches!(name, "sinh" | "cosh" | "tanh") {
+                let arg = value_to_real(&eval_inner(&args[0], env, ctx, depth)?, ctx)?;
+                let result = match name {
+                    "sinh" => arg.sinh(ctx.precision)?,
+                    "cosh" => arg.cosh(ctx.precision)?,
+                    "tanh" => arg.tanh(ctx.precision)?,
+                    _ => unreachable!(),
+                };
+                return Ok(Value::Real(result));
             }
             if name == "abs" {
                 if let Value::Complex(re, im) = eval_inner(&args[0], env, ctx, depth)? {

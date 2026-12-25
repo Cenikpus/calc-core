@@ -217,6 +217,44 @@ impl Real {
         ensure_finite(value)
     }
 
+    pub fn sinh(&self, prec: Precision) -> Result<Self, CalcError> {
+        let (value, _) = self.0.sinh_prec_ref(prec_bits(prec));
+        ensure_finite(value)
+    }
+
+    pub fn cosh(&self, prec: Precision) -> Result<Self, CalcError> {
+        let (value, _) = self.0.cosh_prec_ref(prec_bits(prec));
+        ensure_finite(value)
+    }
+
+    pub fn tanh(&self, prec: Precision) -> Result<Self, CalcError> {
+        let (value, _) = self.0.tanh_prec_ref(prec_bits(prec));
+        ensure_finite(value)
+    }
+
+    pub fn asinh(&self, prec: Precision) -> Result<Self, CalcError> {
+        let (value, _) = self.0.asinh_prec_ref(prec_bits(prec));
+        ensure_finite(value)
+    }
+
+    pub fn acosh(&self, prec: Precision) -> Result<Self, CalcError> {
+        if self.to_f64_lossy() < 1.0 {
+            return Err(CalcError::DomainError("acosh argument < 1".to_string()));
+        }
+        let (value, _) = self.0.acosh_prec_ref(prec_bits(prec));
+        ensure_finite(value)
+    }
+
+    pub fn atanh(&self, prec: Precision) -> Result<Self, CalcError> {
+        if self.to_f64_lossy() <= -1.0 || self.to_f64_lossy() >= 1.0 {
+            return Err(CalcError::DomainError(
+                "atanh argument out of range".to_string(),
+            ));
+        }
+        let (value, _) = self.0.atanh_prec_ref(prec_bits(prec));
+        ensure_finite(value)
+    }
+
     pub fn abs(&self) -> Self {
         Real(self.0.clone().abs())
     }

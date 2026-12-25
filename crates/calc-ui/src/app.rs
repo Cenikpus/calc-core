@@ -160,6 +160,10 @@ impl CalcApp {
                 self.calc.clear();
                 self.status = "Cleared".to_string();
             }
+            KeyAction::ClearEntry => {
+                self.entry.clear();
+                self.status = "Entry cleared".to_string();
+            }
             KeyAction::Neg => {
                 if self.entry.starts_with('-') {
                     self.entry.remove(0);
@@ -173,6 +177,37 @@ impl CalcApp {
             KeyAction::E => self.entry.push('e'),
             KeyAction::Sin => self.entry.push_str("sin("),
             KeyAction::Cos => self.entry.push_str("cos("),
+            KeyAction::Tan => self.entry.push_str("tan("),
+            KeyAction::Sinh => self.entry.push_str("sinh("),
+            KeyAction::Cosh => self.entry.push_str("cosh("),
+            KeyAction::Tanh => self.entry.push_str("tanh("),
+            KeyAction::CubeRoot => {
+                if !self.entry.trim().is_empty() {
+                    self.flush_entry();
+                }
+                self.calc.enter(Value::Rational(
+                    calc_core::number::Rational::from_i64(1, 3).unwrap(),
+                ));
+                match self.calc.binary(BinOp::Pow) {
+                    Ok(v) => self.status = format!("{v}"),
+                    Err(e) => self.status = format!("Error: {e}"),
+                }
+            }
+            KeyAction::Eex => self.entry.push('E'),
+            KeyAction::Space => self.entry.push(' '),
+            KeyAction::Log => self.entry.push_str("log10("),
+            KeyAction::Alpha => {
+                self.status = "Alpha mode is not implemented in this build".to_string()
+            }
+            KeyAction::SoftMenu(menu) => self.soft_menu = menu,
+            KeyAction::SwapKey => match self.calc.swap() {
+                Ok(()) => self.status = "Swapped".to_string(),
+                Err(e) => self.status = format!("Error: {e}"),
+            },
+            KeyAction::HistoryKey => self.tab = Tab::History,
+            KeyAction::AppNoop(label) => {
+                self.status = format!("{label} is not implemented in this build")
+            }
             KeyAction::Ln => self.entry.push_str("ln("),
             KeyAction::Exp => self.entry.push_str("exp("),
             KeyAction::Abs => self.entry.push_str("abs("),
@@ -282,9 +317,9 @@ impl CalcApp {
                 _ => {}
             },
             SoftMenu::Trig => match idx {
-                0 => self.entry.push_str("sin("),
-                1 => self.entry.push_str("cos("),
-                2 => self.entry.push_str("tan("),
+                0 => self.entry.push_str("sinh("),
+                1 => self.entry.push_str("cosh("),
+                2 => self.entry.push_str("tanh("),
                 3 => self.apply_key(KeyAction::X2),
                 4 => self.apply_key(KeyAction::Sqrt),
                 _ => {}
@@ -490,6 +525,11 @@ impl eframe::App for CalcApp {
         egui::SidePanel::left("keypad")
             .resizable(true)
             .default_width(380.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(egui::Color32::from_rgb(28, 28, 28))
+                    .inner_margin(egui::Margin::symmetric(8, 8)),
+            )
             .show(ctx, |ui| self.keypad_panel(ui));
         egui::CentralPanel::default().show(ctx, |ui| {
             self.apply_keyboard(ui);
@@ -501,11 +541,15 @@ impl eframe::App for CalcApp {
 
 /// Approximate pixel width of a legend at `size`, for centering.
 fn legend_width(text: &str, size: f32) -> f32 {
-    match text.split_once('^') {
-        Some((base, exp)) => {
-            base.len() as f32 * size * 0.55 + exp.len() as f32 * size * 0.62 * 0.55
-        }
-        None => text.len() as f32 * size * 0.55,
+    match text {
+        "sqrt" => size * 1.4,
+        "1/x" => size * 1.0,
+        _ => match text.split_once('^') {
+            Some((base, exp)) => {
+                base.len() as f32 * size * 0.55 + exp.len() as f32 * size * 0.62 * 0.55
+            }
+            None => text.len() as f32 * size * 0.55,
+        },
     }
 }
 
@@ -522,6 +566,64 @@ fn draw_legend(
     size: f32,
     color: egui::Color32,
 ) {
+    // sqrt: draw the radical sign as strokes, then the radicand.
+    if text == "sqrt" {
+        let stroke = egui::Stroke::new(size * 0.12, color);
+        painter.line_segment(
+            [
+                egui::pos2(pos.x, pos.y + size * 0.55),
+                egui::pos2(pos.x + size * 0.45, pos.y + size * 0.85),
+            ],
+            stroke,
+        );
+        painter.line_segment(
+            [
+                egui::pos2(pos.x + size * 0.45, pos.y + size * 0.85),
+                egui::pos2(pos.x + size * 0.65, pos.y + size * 0.15),
+            ],
+            stroke,
+        );
+        painter.line_segment(
+            [
+                egui::pos2(pos.x + size * 0.65, pos.y + size * 0.15),
+                egui::pos2(pos.x + size * 1.35, pos.y + size * 0.15),
+            ],
+            stroke,
+        );
+        painter.text(
+            egui::pos2(pos.x + size * 0.75, pos.y + size * 0.25),
+            egui::Align2::LEFT_TOP,
+            "x",
+            egui::FontId::proportional(size * 0.9),
+            color,
+        );
+        return;
+    }
+    // 1/x: draw a stacked fraction with a vinculum.
+    if text == "1/x" {
+        painter.text(
+            pos,
+            egui::Align2::LEFT_TOP,
+            "1",
+            egui::FontId::proportional(size * 0.85),
+            color,
+        );
+        painter.line_segment(
+            [
+                egui::pos2(pos.x - size * 0.1, pos.y + size * 0.55),
+                egui::pos2(pos.x + size * 0.9, pos.y + size * 0.55),
+            ],
+            egui::Stroke::new(size * 0.1, color),
+        );
+        painter.text(
+            egui::pos2(pos.x + size * 0.15, pos.y + size * 0.6),
+            egui::Align2::LEFT_TOP,
+            "x",
+            egui::FontId::proportional(size * 0.85),
+            color,
+        );
+        return;
+    }
     let Some((base, exp)) = text.split_once('^') else {
         painter.text(
             pos,
@@ -595,16 +697,16 @@ impl CalcApp {
                 }
             }
         });
-        // Keypad: explicit rows of six beveled HP-style keys. The
-        // primary legend sits at the bottom; the f legend (blue) at
-        // the upper left and the g legend (orange) at the upper
-        // right, as on a real HP-48. Arming f or g backlights the
-        // corresponding legends.
-        for row in keypad().chunks(6) {
+        // Keypad: HP-48SX rows of beveled dark keys. The primary
+        // legend sits at the bottom; the f legend (purple) at the
+        // upper left and the g legend (green) at the upper right.
+        // Arming f or g backlights the corresponding legends.
+        for row in keypad() {
             ui.horizontal(|ui| {
-                for key in row {
+                for key in &row {
+                    let width = if key.wide { 112.0 } else { 56.0 };
                     let (rect, response) =
-                        ui.allocate_exact_size(egui::vec2(56.0, 52.0), egui::Sense::click());
+                        ui.allocate_exact_size(egui::vec2(width, 52.0), egui::Sense::click());
                     if response.clicked() {
                         let action = key.resolve(self.shift);
                         self.shift = ShiftMode::None;
@@ -613,14 +715,9 @@ impl CalcApp {
                     let painter = ui.painter().clone();
                     let (fill, hi, lo) = match key.kind {
                         KeyKind::Normal => (
-                            egui::Color32::from_rgb(216, 216, 216),
-                            egui::Color32::WHITE,
-                            egui::Color32::from_rgb(110, 110, 110),
-                        ),
-                        KeyKind::Blue => (
-                            egui::Color32::from_rgb(157, 184, 216),
-                            egui::Color32::from_rgb(220, 235, 250),
-                            egui::Color32::from_rgb(70, 110, 160),
+                            egui::Color32::from_rgb(52, 52, 52),
+                            egui::Color32::from_rgb(120, 120, 120),
+                            egui::Color32::from_rgb(12, 12, 12),
                         ),
                         KeyKind::Dark => (
                             egui::Color32::from_rgb(40, 40, 40),
@@ -628,9 +725,19 @@ impl CalcApp {
                             egui::Color32::from_rgb(8, 8, 8),
                         ),
                         KeyKind::Red => (
-                            egui::Color32::from_rgb(204, 51, 51),
-                            egui::Color32::from_rgb(240, 130, 130),
-                            egui::Color32::from_rgb(130, 30, 30),
+                            egui::Color32::from_rgb(170, 45, 45),
+                            egui::Color32::from_rgb(230, 110, 110),
+                            egui::Color32::from_rgb(100, 20, 20),
+                        ),
+                        KeyKind::Orange => (
+                            egui::Color32::from_rgb(190, 110, 40),
+                            egui::Color32::from_rgb(240, 180, 110),
+                            egui::Color32::from_rgb(110, 60, 15),
+                        ),
+                        KeyKind::Green => (
+                            egui::Color32::from_rgb(60, 140, 90),
+                            egui::Color32::from_rgb(140, 220, 160),
+                            egui::Color32::from_rgb(25, 80, 45),
                         ),
                     };
                     // Beveled key face: base fill, then a light edge
@@ -659,23 +766,20 @@ impl CalcApp {
                         [rect.right_top(), rect.right_bottom()],
                         egui::Stroke::new(1.5_f32, lo),
                     );
-                    let dark = matches!(key.kind, KeyKind::Dark | KeyKind::Red);
-                    let text_color = if dark {
-                        egui::Color32::WHITE
-                    } else {
-                        egui::Color32::BLACK
-                    };
-                    // f legend: upper left, blue; backlit when f armed.
+                    let text_color = egui::Color32::WHITE;
+                    // f legend: upper left, purple; backlit when f armed.
                     if let Some((f_label, _)) = key.f {
-                        let armed = self.shift == ShiftMode::F;
-                        if armed {
+                        if self.shift == ShiftMode::F {
                             painter.rect(
                                 egui::Rect::from_min_max(
                                     egui::pos2(rect.left() + 1.0, rect.top() + 1.0),
-                                    egui::pos2(rect.left() + 27.0, rect.top() + 16.0),
+                                    egui::pos2(
+                                        rect.left() + legend_width(f_label, 11.0) + 7.0,
+                                        rect.top() + 16.0,
+                                    ),
                                 ),
                                 3.0,
-                                egui::Color32::from_rgb(120, 170, 255),
+                                egui::Color32::from_rgb(120, 60, 200),
                                 egui::Stroke::NONE,
                                 egui::StrokeKind::Inside,
                             );
@@ -685,30 +789,30 @@ impl CalcApp {
                             egui::pos2(rect.left() + 3.0, rect.top() + 2.0),
                             f_label,
                             11.0,
-                            egui::Color32::from_rgb(30, 80, 200),
+                            egui::Color32::from_rgb(190, 130, 245),
                         );
                     }
-                    // g legend: upper right, orange; backlit when g armed.
+                    // g legend: upper right, green; backlit when g armed.
                     if let Some((g_label, _)) = key.g {
-                        let armed = self.shift == ShiftMode::G;
-                        if armed {
+                        let g_width = legend_width(g_label, 11.0);
+                        if self.shift == ShiftMode::G {
                             painter.rect(
                                 egui::Rect::from_min_max(
-                                    egui::pos2(rect.right() - 27.0, rect.top() + 1.0),
+                                    egui::pos2(rect.right() - g_width - 7.0, rect.top() + 1.0),
                                     egui::pos2(rect.right() - 1.0, rect.top() + 16.0),
                                 ),
                                 3.0,
-                                egui::Color32::from_rgb(255, 190, 120),
+                                egui::Color32::from_rgb(50, 180, 80),
                                 egui::Stroke::NONE,
                                 egui::StrokeKind::Inside,
                             );
                         }
                         draw_legend(
                             &painter,
-                            egui::pos2(rect.right() - 3.0, rect.top() + 2.0),
+                            egui::pos2(rect.right() - 3.0 - g_width, rect.top() + 2.0),
                             g_label,
                             11.0,
-                            egui::Color32::from_rgb(160, 80, 10),
+                            egui::Color32::from_rgb(110, 230, 130),
                         );
                     }
                     // Primary legend, bottom centre, with superscripts
