@@ -92,6 +92,23 @@ impl CalcApp {
                 true
             }
             Err(e) => {
+                // An expression in x cannot be evaluated without a
+                // value for x: plot it instead of losing it.
+                if matches!(e, calc_core::error::CalcError::UndefinedVariable(_)) {
+                    if let Ok(expr) = parser::parse(&text) {
+                        if contains_var(&expr, "x") {
+                            self.plots.push(PlotEntry {
+                                label: text.clone(),
+                                expr: text.clone(),
+                            });
+                            self.tab = Tab::Graph;
+                            self.status = format!("Plotted {text}");
+                            return true;
+                        }
+                    }
+                }
+                // Never destroy the entry on an error.
+                self.entry = text;
                 self.status = format!("Error: {e}");
                 false
             }
@@ -836,6 +853,18 @@ fn draw_legend(
     );
 }
 
+/// Does `expr` reference variable `name`?
+fn contains_var(expr: &calc_core::expr::Expr, name: &str) -> bool {
+    use calc_core::expr::Expr;
+    match expr {
+        Expr::Variable(n) => n == name,
+        Expr::Neg(inner) => contains_var(inner, name),
+        Expr::BinOp { lhs, rhs, .. } => contains_var(lhs, name) || contains_var(rhs, name),
+        Expr::Call { args, .. } => args.iter().any(|a| contains_var(a, name)),
+        _ => false,
+    }
+}
+
 impl CalcApp {
     fn keypad_panel(&mut self, ui: &mut egui::Ui) {
         ui.heading(
@@ -1310,6 +1339,28 @@ mod tests {
         };
         app.apply_key(KeyAction::Enter);
         assert_eq!(app.history.last().unwrap(), "2 + 3 * 4 = 14");
+    }
+
+    #[test]
+    fn enter_plots_expression_in_x() {
+        let mut app = CalcApp {
+            entry: "sin(2x + 3)".to_string(),
+            ..Default::default()
+        };
+        app.apply_key(KeyAction::Enter);
+        assert_eq!(app.plots.len(), 1);
+        assert_eq!(app.plots[0].expr, "sin(2x + 3)");
+        assert!(app.entry.is_empty());
+    }
+
+    #[test]
+    fn enter_preserves_entry_on_error() {
+        let mut app = CalcApp {
+            entry: "1 / 0".to_string(),
+            ..Default::default()
+        };
+        app.apply_key(KeyAction::Enter);
+        assert_eq!(app.entry, "1 / 0");
     }
 
     #[test]
