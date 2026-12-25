@@ -93,7 +93,8 @@ impl CalcApp {
             }
             Err(e) => {
                 // An expression in x cannot be evaluated without a
-                // value for x: plot it instead of losing it.
+                // value for x: plot it instead of losing it. Keep
+                // the function in the entry line so it stays visible.
                 if matches!(e, calc_core::error::CalcError::UndefinedVariable(_)) {
                     let balanced = balance_parens(&text);
                     if let Ok(expr) = parser::parse(&balanced) {
@@ -104,6 +105,7 @@ impl CalcApp {
                             });
                             self.tab = Tab::Graph;
                             self.status = format!("Plotted {balanced}");
+                            self.entry = text;
                             return true;
                         }
                     }
@@ -206,6 +208,7 @@ impl CalcApp {
             KeyAction::Clear => {
                 self.entry.clear();
                 self.calc.clear();
+                self.plots.clear();
                 self.status = "Cleared".to_string();
             }
             KeyAction::ClearEntry => {
@@ -396,7 +399,7 @@ impl CalcApp {
                                 label: balanced.clone(),
                                 expr: balanced,
                             });
-                            self.entry.clear();
+                            // Keep the function in the entry line.
                             self.status = "Plot added".to_string();
                         } else {
                             self.status = format!("Error: could not parse {}", self.entry);
@@ -1206,6 +1209,17 @@ impl CalcApp {
     }
 
     fn graph_panel(&mut self, ui: &mut egui::Ui) {
+        // Show what is currently being graphed.
+        if self.plots.is_empty() {
+            ui.label("No plots yet — type a function of x and press ENTER.");
+        } else {
+            for plot in &self.plots {
+                ui.colored_label(
+                    egui::Color32::from_rgb(21, 101, 192),
+                    format!("y = {}", plot.expr),
+                );
+            }
+        }
         ui.horizontal(|ui| {
             ui.label("x:");
             ui.add(egui::DragValue::new(&mut self.viewport.xmin));
