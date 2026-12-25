@@ -636,9 +636,9 @@ impl eframe::App for CalcApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         egui::SidePanel::left("keypad")
             .resizable(true)
-            .default_width(420.0)
-            .min_width(420.0)
-            .max_width(420.0)
+            .default_width(500.0)
+            .min_width(500.0)
+            .max_width(500.0)
             .frame(
                 egui::Frame::new()
                     .fill(egui::Color32::from_rgb(28, 28, 28))
@@ -889,13 +889,13 @@ impl CalcApp {
         // ENTER key's internal split counts as one gap), so all rows
         // are exactly the same total width.
         ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-        let key_w = ((ui.available_width() - 20.0) / 6.0).clamp(40.0, 68.0);
+        let key_w = ((ui.available_width() - 20.0) / 6.0).clamp(40.0, 77.0);
         for row in keypad() {
             ui.horizontal(|ui| {
                 for key in &row {
                     let width = if key.wide { key_w * 2.0 + 4.0 } else { key_w };
                     let (rect, response) =
-                        ui.allocate_exact_size(egui::vec2(width, 48.0), egui::Sense::click());
+                        ui.allocate_exact_size(egui::vec2(width, 57.6), egui::Sense::click());
                     if response.clicked() {
                         if self.alpha {
                             if let Some(letter) = key.alpha {
@@ -977,8 +977,8 @@ impl CalcApp {
                                 egui::Rect::from_min_max(
                                     egui::pos2(rect.left() + 1.0, rect.top() + 1.0),
                                     egui::pos2(
-                                        rect.left() + legend_width(f_label, 11.0) + 7.0,
-                                        rect.top() + 18.0,
+                                        rect.left() + legend_width(f_label, 14.0) + 7.0,
+                                        rect.top() + 20.0,
                                     ),
                                 ),
                                 3.0,
@@ -991,18 +991,18 @@ impl CalcApp {
                             &painter,
                             egui::pos2(rect.left() + 3.0, rect.top() + 2.0),
                             f_label,
-                            11.0,
+                            14.0,
                             egui::Color32::from_rgb(200, 150, 250),
                         );
                     }
                     // g legend: upper right, green; backlit when g armed.
                     if let Some((g_label, _)) = key.g {
-                        let g_width = legend_width(g_label, 11.0);
+                        let g_width = legend_width(g_label, 14.0);
                         if self.shift == ShiftMode::G {
                             painter.rect(
                                 egui::Rect::from_min_max(
                                     egui::pos2(rect.right() - g_width - 7.0, rect.top() + 1.0),
-                                    egui::pos2(rect.right() - 1.0, rect.top() + 18.0),
+                                    egui::pos2(rect.right() - 1.0, rect.top() + 20.0),
                                 ),
                                 3.0,
                                 lighten(fill, 45),
@@ -1014,7 +1014,7 @@ impl CalcApp {
                             &painter,
                             egui::pos2(rect.right() - 3.0 - g_width, rect.top() + 2.0),
                             g_label,
-                            11.0,
+                            14.0,
                             egui::Color32::from_rgb(120, 235, 140),
                         );
                     }

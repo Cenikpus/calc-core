@@ -10,7 +10,7 @@ fn main() -> eframe::Result {
         persistence_path: None,
         viewport: egui::ViewportBuilder::default()
             .with_title("MagiCalc")
-            .with_inner_size([1100.0, 780.0])
+            .with_inner_size([1100.0, 920.0])
             .with_position([40.0, 30.0]),
         ..Default::default()
     };
