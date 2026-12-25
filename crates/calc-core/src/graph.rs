@@ -441,10 +441,8 @@ pub fn find_roots(
                 if !roots.iter().any(|r: &f64| (r - root).abs() < 1e-9) {
                     roots.push(root);
                 }
-            } else if b == 0.0 {
-                if !roots.iter().any(|r: &f64| (r - x).abs() < 1e-9) {
-                    roots.push(x);
-                }
+            } else if b == 0.0 && !roots.iter().any(|r: &f64| (r - x).abs() < 1e-9) {
+                roots.push(x);
             }
         }
         prev_x = x;

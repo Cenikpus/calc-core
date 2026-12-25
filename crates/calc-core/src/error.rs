@@ -28,4 +28,10 @@ pub enum CalcError {
     RecursionLimit,
     #[error("stack underflow")]
     StackUnderflow,
+    #[error("unsupported CAS operation: {0}")]
+    Unsupported(String),
+    #[error("io error: {0}")]
+    Io(String),
+    #[error("step limit exceeded")]
+    StepLimit,
 }

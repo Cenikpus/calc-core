@@ -3,6 +3,7 @@
 //! No UI dependency: parsing, selectable-precision numerics, the RPN
 //! stack machine, and (from later plans) CAS and graphing live here.
 
+pub mod cas;
 pub mod error;
 pub mod eval;
 pub mod expr;
