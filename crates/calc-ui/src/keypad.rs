@@ -248,7 +248,7 @@ pub fn keypad() -> Vec<Vec<Key>> {
                 Some(("cubrt", CubeRoot)),
             ),
             k("y^x", Yx, Normal, Some(("x^2", X2)), None),
-            k("1/x", Recip, Normal, Some(("e^x", Exp)), Some(("LN", Ln))),
+            k("1/x", Recip, Normal, Some(("e^x", Exp)), None),
         ],
         vec![
             k("sinh", Sinh, Normal, Some(("sinh-1", Asinh)), None),
@@ -262,13 +262,7 @@ pub fn keypad() -> Vec<Vec<Key>> {
             wide("ENTER", Enter, Dark),
             k("+/-", Neg, Normal, None, None),
             k("EEX", Eex, Normal, None, None),
-            k(
-                "DEL",
-                Del,
-                Normal,
-                Some(("C", ClearEntry)),
-                Some(("CLEAR", Clear)),
-            ),
+            k("DEL", Del, Normal, Some(("C", ClearEntry)), None),
             k("CLEAR", Clear, Normal, None, None),
             k("RCL", Recall, Normal, None, None),
         ],

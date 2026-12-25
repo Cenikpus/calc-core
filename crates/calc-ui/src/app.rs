@@ -488,59 +488,141 @@ impl CalcApp {
     }
 
     fn apply_keyboard(&mut self, ui: &mut egui::Ui) {
-        let pressed: Vec<egui::Key> = ui.input(|i| {
-            [
-                egui::Key::Num0,
-                egui::Key::Num1,
-                egui::Key::Num2,
-                egui::Key::Num3,
-                egui::Key::Num4,
-                egui::Key::Num5,
-                egui::Key::Num6,
-                egui::Key::Num7,
-                egui::Key::Num8,
-                egui::Key::Num9,
-                egui::Key::Period,
-                egui::Key::Enter,
-                egui::Key::Backspace,
-                egui::Key::Escape,
-                egui::Key::Plus,
-                egui::Key::Minus,
-                egui::Key::Slash,
-            ]
-            .into_iter()
-            .filter(|k| i.key_pressed(*k))
-            .collect()
+        fn key_letter(key: egui::Key) -> Option<char> {
+            Some(match key {
+                egui::Key::A => 'A',
+                egui::Key::B => 'B',
+                egui::Key::C => 'C',
+                egui::Key::D => 'D',
+                egui::Key::E => 'E',
+                egui::Key::F => 'F',
+                egui::Key::G => 'G',
+                egui::Key::H => 'H',
+                egui::Key::I => 'I',
+                egui::Key::J => 'J',
+                egui::Key::K => 'K',
+                egui::Key::L => 'L',
+                egui::Key::M => 'M',
+                egui::Key::N => 'N',
+                egui::Key::O => 'O',
+                egui::Key::P => 'P',
+                egui::Key::Q => 'Q',
+                egui::Key::R => 'R',
+                egui::Key::S => 'S',
+                egui::Key::T => 'T',
+                egui::Key::U => 'U',
+                egui::Key::V => 'V',
+                egui::Key::W => 'W',
+                egui::Key::X => 'X',
+                egui::Key::Y => 'Y',
+                egui::Key::Z => 'Z',
+                _ => return None,
+            })
+        }
+        // Collect (key, shift-held) pairs pressed this frame.
+        let mut keys: Vec<egui::Key> = vec![
+            egui::Key::Num0,
+            egui::Key::Num1,
+            egui::Key::Num2,
+            egui::Key::Num3,
+            egui::Key::Num4,
+            egui::Key::Num5,
+            egui::Key::Num6,
+            egui::Key::Num7,
+            egui::Key::Num8,
+            egui::Key::Num9,
+            egui::Key::Period,
+            egui::Key::Enter,
+            egui::Key::Backspace,
+            egui::Key::Delete,
+            egui::Key::Escape,
+            egui::Key::Plus,
+            egui::Key::Minus,
+            egui::Key::Slash,
+            egui::Key::Space,
+        ];
+        for letter in [
+            egui::Key::A,
+            egui::Key::B,
+            egui::Key::C,
+            egui::Key::D,
+            egui::Key::E,
+            egui::Key::F,
+            egui::Key::G,
+            egui::Key::H,
+            egui::Key::I,
+            egui::Key::J,
+            egui::Key::K,
+            egui::Key::L,
+            egui::Key::M,
+            egui::Key::N,
+            egui::Key::O,
+            egui::Key::P,
+            egui::Key::Q,
+            egui::Key::R,
+            egui::Key::S,
+            egui::Key::T,
+            egui::Key::U,
+            egui::Key::V,
+            egui::Key::W,
+            egui::Key::X,
+            egui::Key::Y,
+            egui::Key::Z,
+        ] {
+            keys.push(letter);
+        }
+        let pressed: Vec<(egui::Key, bool)> = ui.input(|i| {
+            let shift = i.modifiers.shift;
+            keys.into_iter()
+                .filter(|k| i.key_pressed(*k))
+                .map(|k| (k, shift))
+                .collect()
         });
-        for key in pressed {
-            match key {
-                egui::Key::Num0 => self.entry.push('0'),
-                egui::Key::Num1 => self.entry.push('1'),
-                egui::Key::Num2 => self.entry.push('2'),
-                egui::Key::Num3 => self.entry.push('3'),
-                egui::Key::Num4 => self.entry.push('4'),
-                egui::Key::Num5 => self.entry.push('5'),
-                egui::Key::Num6 => self.entry.push('6'),
-                egui::Key::Num7 => self.entry.push('7'),
-                egui::Key::Num8 => self.entry.push('8'),
-                egui::Key::Num9 => self.entry.push('9'),
-                egui::Key::Period => {
+        for (key, shift) in pressed {
+            // Alpha mode: letter keys type the letter into the entry.
+            if self.alpha {
+                if let Some(ch) = key_letter(key) {
+                    self.entry.push(ch);
+                    continue;
+                }
+            }
+            match (key, shift) {
+                // Shifted number keys act as math symbols (numpad
+                // style): Shift+8 = *, Shift+7 = /, Shift+9 = (,
+                // Shift+0 = ), Shift+6 = ^.
+                (egui::Key::Num8, true) => self.apply_key(KeyAction::Op(BinOp::Mul)),
+                (egui::Key::Num7, true) => self.apply_key(KeyAction::Op(BinOp::Div)),
+                (egui::Key::Num9, true) => self.entry.push('('),
+                (egui::Key::Num0, true) => self.entry.push(')'),
+                (egui::Key::Num6, true) => self.entry.push('^'),
+                (egui::Key::Num0, _) => self.entry.push('0'),
+                (egui::Key::Num1, _) => self.entry.push('1'),
+                (egui::Key::Num2, _) => self.entry.push('2'),
+                (egui::Key::Num3, _) => self.entry.push('3'),
+                (egui::Key::Num4, _) => self.entry.push('4'),
+                (egui::Key::Num5, _) => self.entry.push('5'),
+                (egui::Key::Num6, _) => self.entry.push('6'),
+                (egui::Key::Num7, _) => self.entry.push('7'),
+                (egui::Key::Num8, _) => self.entry.push('8'),
+                (egui::Key::Num9, _) => self.entry.push('9'),
+                (egui::Key::Period, _) => {
                     if !self.entry.contains('.') {
                         self.entry.push('.');
                     }
                 }
-                egui::Key::Enter => {
+                (egui::Key::Enter, _) => {
                     self.flush_entry();
                 }
-                egui::Key::Backspace => {
-                    self.entry.pop();
+                (egui::Key::Backspace, _) | (egui::Key::Delete, _) => {
+                    self.apply_key(KeyAction::Del);
                 }
-                egui::Key::Escape => {
+                (egui::Key::Escape, _) => {
                     self.entry.clear();
                 }
-                egui::Key::Plus => self.apply_key(KeyAction::Op(BinOp::Add)),
-                egui::Key::Minus => self.apply_key(KeyAction::Op(BinOp::Sub)),
-                egui::Key::Slash => self.apply_key(KeyAction::Op(BinOp::Div)),
+                (egui::Key::Plus, _) => self.apply_key(KeyAction::Op(BinOp::Add)),
+                (egui::Key::Minus, _) => self.apply_key(KeyAction::Op(BinOp::Sub)),
+                (egui::Key::Slash, _) => self.apply_key(KeyAction::Op(BinOp::Div)),
+                (egui::Key::Space, _) => self.apply_key(KeyAction::Space),
                 _ => {}
             }
         }
