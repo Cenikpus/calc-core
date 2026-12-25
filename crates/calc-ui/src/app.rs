@@ -1419,7 +1419,8 @@ mod tests {
         app.apply_key(KeyAction::Enter);
         assert_eq!(app.plots.len(), 1);
         assert_eq!(app.plots[0].expr, "sin(2x + 3)");
-        assert!(app.entry.is_empty());
+        // Plotting keeps the function in the entry line.
+        assert_eq!(app.entry, "sin(2x + 3)");
     }
 
     #[test]
