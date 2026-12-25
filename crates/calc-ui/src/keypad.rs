@@ -258,7 +258,7 @@ pub fn keypad() -> Vec<Vec<Key>> {
             wide("ENTER", Enter, Dark),
             k("+/-", Neg, Normal, None, None),
             k("DEL", Del, Normal, None, None),
-            k("CLEAR", Clear, Normal, None, None),
+            k("CLEAR", Clear, Normal, Some(("C", ClearEntry)), None),
             k("C", ClearEntry, Normal, None, None),
         ],
         vec![
