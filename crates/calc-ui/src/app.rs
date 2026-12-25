@@ -499,21 +499,73 @@ impl eframe::App for CalcApp {
     }
 }
 
+/// Approximate pixel width of a legend at `size`, for centering.
+fn legend_width(text: &str, size: f32) -> f32 {
+    match text.split_once('^') {
+        Some((base, exp)) => {
+            base.len() as f32 * size * 0.55 + exp.len() as f32 * size * 0.62 * 0.55
+        }
+        None => text.len() as f32 * size * 0.55,
+    }
+}
+
+/// Draw a key legend, raising any `^` part as a superscript:
+/// `x^2` renders as x with a small raised 2, `y^x` as y with a
+/// raised x. The anchor is the bottom-left for f/g legends (drawn
+/// top-aligned by the caller with `pos` at the top-left corner) —
+/// handled here by drawing the base at `pos` and the exponent
+/// raised and shifted right by the base width.
+fn draw_legend(
+    painter: &egui::Painter,
+    pos: egui::Pos2,
+    text: &str,
+    size: f32,
+    color: egui::Color32,
+) {
+    let Some((base, exp)) = text.split_once('^') else {
+        painter.text(
+            pos,
+            egui::Align2::LEFT_TOP,
+            text,
+            egui::FontId::proportional(size),
+            color,
+        );
+        return;
+    };
+    painter.text(
+        pos,
+        egui::Align2::LEFT_TOP,
+        base,
+        egui::FontId::proportional(size),
+        color,
+    );
+    let base_width = base.len() as f32 * size * 0.55;
+    painter.text(
+        egui::pos2(pos.x + base_width, pos.y - size * 0.45),
+        egui::Align2::LEFT_TOP,
+        exp,
+        egui::FontId::proportional(size * 0.62),
+        color,
+    );
+}
+
 impl CalcApp {
     fn keypad_panel(&mut self, ui: &mut egui::Ui) {
         ui.heading("HP-48GX");
-        // LCD stack display.
+        // LCD stack display: always four stack lines plus an entry
+        // line, at a readable size.
         egui::Frame::new()
             .fill(egui::Color32::from_rgb(185, 198, 166))
-            .inner_margin(egui::Margin::symmetric(8, 6))
+            .inner_margin(egui::Margin::symmetric(10, 10))
             .show(ui, |ui| {
-                ui.style_mut().override_font_id = Some(egui::FontId::monospace(14.0));
+                ui.style_mut().override_font_id = Some(egui::FontId::monospace(18.0));
                 let top: Vec<&Value> = self.calc.stack.iter().rev().take(4).collect();
-                for (i, v) in top.iter().enumerate() {
-                    ui.label(format!("{}: {v}", top.len() - i));
-                }
-                if top.is_empty() {
-                    ui.label("-");
+                for slot in 0..4 {
+                    if let Some(v) = top.get(slot) {
+                        ui.label(format!("{}: {v}", 4 - slot));
+                    } else {
+                        ui.label(" ");
+                    }
                 }
                 ui.separator();
                 ui.label(if self.entry.is_empty() {
@@ -543,50 +595,69 @@ impl CalcApp {
                 }
             }
         });
-        // Keypad: explicit rows of six painted HP-style keys — a
-        // rounded key face with stacked g (blue, top), f (middle) and
-        // primary (large, bottom) legends, as on a real HP-48.
+        // Keypad: explicit rows of six beveled HP-style keys. The
+        // primary legend sits at the bottom; the f legend (blue) at
+        // the upper left and the g legend (orange) at the upper
+        // right, as on a real HP-48. Arming f or g backlights the
+        // corresponding legends.
         for row in keypad().chunks(6) {
             ui.horizontal(|ui| {
                 for key in row {
                     let (rect, response) =
-                        ui.allocate_exact_size(egui::vec2(54.0, 46.0), egui::Sense::click());
+                        ui.allocate_exact_size(egui::vec2(56.0, 52.0), egui::Sense::click());
                     if response.clicked() {
                         let action = key.resolve(self.shift);
                         self.shift = ShiftMode::None;
                         self.apply_key(action);
                     }
                     let painter = ui.painter().clone();
-                    let (fill, stroke) = match key.kind {
+                    let (fill, hi, lo) = match key.kind {
                         KeyKind::Normal => (
                             egui::Color32::from_rgb(216, 216, 216),
-                            egui::Color32::from_rgb(120, 120, 120),
+                            egui::Color32::WHITE,
+                            egui::Color32::from_rgb(110, 110, 110),
                         ),
                         KeyKind::Blue => (
                             egui::Color32::from_rgb(157, 184, 216),
+                            egui::Color32::from_rgb(220, 235, 250),
                             egui::Color32::from_rgb(70, 110, 160),
                         ),
                         KeyKind::Dark => (
-                            egui::Color32::from_rgb(34, 34, 34),
-                            egui::Color32::from_rgb(10, 10, 10),
+                            egui::Color32::from_rgb(40, 40, 40),
+                            egui::Color32::from_rgb(110, 110, 110),
+                            egui::Color32::from_rgb(8, 8, 8),
                         ),
                         KeyKind::Red => (
                             egui::Color32::from_rgb(204, 51, 51),
+                            egui::Color32::from_rgb(240, 130, 130),
                             egui::Color32::from_rgb(130, 30, 30),
                         ),
                     };
-                    let armed = (self.shift == ShiftMode::F && key.f.is_some())
-                        || (self.shift == ShiftMode::G && key.g.is_some());
+                    // Beveled key face: base fill, then a light edge
+                    // along the top/left and a dark edge along the
+                    // bottom/right, giving a raised plastic look.
                     painter.rect(
                         rect,
                         6.0,
                         fill,
-                        if armed {
-                            egui::Stroke::new(2.5_f32, egui::Color32::from_rgb(30, 100, 200))
-                        } else {
-                            egui::Stroke::new(1.0_f32, stroke)
-                        },
+                        egui::Stroke::new(1.0_f32, lo),
                         egui::StrokeKind::Inside,
+                    );
+                    painter.line_segment(
+                        [rect.left_top(), rect.right_top()],
+                        egui::Stroke::new(1.5_f32, hi),
+                    );
+                    painter.line_segment(
+                        [rect.left_top(), rect.left_bottom()],
+                        egui::Stroke::new(1.5_f32, hi),
+                    );
+                    painter.line_segment(
+                        [rect.right_bottom(), rect.left_bottom()],
+                        egui::Stroke::new(1.5_f32, lo),
+                    );
+                    painter.line_segment(
+                        [rect.right_top(), rect.right_bottom()],
+                        egui::Stroke::new(1.5_f32, lo),
                     );
                     let dark = matches!(key.kind, KeyKind::Dark | KeyKind::Red);
                     let text_color = if dark {
@@ -594,36 +665,63 @@ impl CalcApp {
                     } else {
                         egui::Color32::BLACK
                     };
-                    let center_x = rect.center().x;
-                    // g legend (top, blue), f legend (middle), primary
-                    // legend (bottom, bold).
-                    if let Some((g_label, _)) = key.g {
-                        painter.text(
-                            egui::pos2(rect.left() + 4.0, rect.top() + 2.0),
-                            egui::Align2::LEFT_TOP,
-                            g_label,
-                            egui::FontId::proportional(9.0),
-                            egui::Color32::from_rgb(40, 90, 160),
-                        );
-                    }
+                    // f legend: upper left, blue; backlit when f armed.
                     if let Some((f_label, _)) = key.f {
-                        painter.text(
-                            egui::pos2(center_x, rect.top() + 8.0),
-                            egui::Align2::CENTER_TOP,
+                        let armed = self.shift == ShiftMode::F;
+                        if armed {
+                            painter.rect(
+                                egui::Rect::from_min_max(
+                                    egui::pos2(rect.left() + 1.0, rect.top() + 1.0),
+                                    egui::pos2(rect.left() + 27.0, rect.top() + 16.0),
+                                ),
+                                3.0,
+                                egui::Color32::from_rgb(120, 170, 255),
+                                egui::Stroke::NONE,
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                        draw_legend(
+                            &painter,
+                            egui::pos2(rect.left() + 3.0, rect.top() + 2.0),
                             f_label,
-                            egui::FontId::proportional(11.0),
-                            if dark {
-                                egui::Color32::from_rgb(180, 200, 230)
-                            } else {
-                                egui::Color32::from_rgb(70, 70, 70)
-                            },
+                            11.0,
+                            egui::Color32::from_rgb(30, 80, 200),
                         );
                     }
-                    painter.text(
-                        egui::pos2(center_x, rect.bottom() - 4.0),
-                        egui::Align2::CENTER_BOTTOM,
+                    // g legend: upper right, orange; backlit when g armed.
+                    if let Some((g_label, _)) = key.g {
+                        let armed = self.shift == ShiftMode::G;
+                        if armed {
+                            painter.rect(
+                                egui::Rect::from_min_max(
+                                    egui::pos2(rect.right() - 27.0, rect.top() + 1.0),
+                                    egui::pos2(rect.right() - 1.0, rect.top() + 16.0),
+                                ),
+                                3.0,
+                                egui::Color32::from_rgb(255, 190, 120),
+                                egui::Stroke::NONE,
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                        draw_legend(
+                            &painter,
+                            egui::pos2(rect.right() - 3.0, rect.top() + 2.0),
+                            g_label,
+                            11.0,
+                            egui::Color32::from_rgb(160, 80, 10),
+                        );
+                    }
+                    // Primary legend, bottom centre, with superscripts
+                    // drawn raised (x^2, y^x) instead of ASCII carets.
+                    let primary_width = legend_width(key.label, 17.0);
+                    draw_legend(
+                        &painter,
+                        egui::pos2(
+                            rect.center().x - primary_width / 2.0,
+                            rect.bottom() - 4.0 - 17.0,
+                        ),
                         key.label,
-                        egui::FontId::proportional(15.0),
+                        17.0,
                         text_color,
                     );
                 }
