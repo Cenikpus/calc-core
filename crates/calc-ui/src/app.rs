@@ -855,10 +855,11 @@ impl CalcApp {
                 let stack = &self.calc.stack;
                 for slot in 0..4 {
                     // slot 0 is the top line (level 4), slot 3 the
-                    // bottom line (level 1).
-                    let index = stack.len().saturating_sub(4 - slot);
-                    if index < stack.len() {
-                        ui.label(format!("{}: {}", 4 - slot, stack[index]));
+                    // bottom line (level 1). Only show slots that
+                    // correspond to a real stack entry.
+                    let index = stack.len() as i64 - 4 + slot as i64;
+                    if index >= 0 && (index as usize) < stack.len() {
+                        ui.label(format!("{}: {}", 4 - slot, stack[index as usize]));
                     } else {
                         ui.label(" ");
                     }
