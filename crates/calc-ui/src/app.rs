@@ -567,6 +567,8 @@ impl CalcApp {
             egui::Key::Minus,
             egui::Key::Slash,
             egui::Key::Space,
+            egui::Key::OpenBracket,
+            egui::Key::CloseBracket,
         ];
         for letter in [
             egui::Key::A,
@@ -605,13 +607,33 @@ impl CalcApp {
                 .map(|k| (k, shift))
                 .collect()
         });
+        // `^` has no Key variant; it arrives as text input.
+        let caret_pressed = ui.input(|i| {
+            i.events
+                .iter()
+                .any(|e| matches!(e, egui::Event::Text(t) if t == "^"))
+        });
+        if caret_pressed {
+            self.entry.push('^');
+        }
         for (key, shift) in pressed {
-            // Alpha mode: letter keys type the letter into the entry.
-            if self.alpha {
-                if let Some(ch) = key_letter(key) {
-                    self.entry.push(ch);
-                    continue;
-                }
+            // Letter keys type into the entry: uppercase in alpha
+            // mode, lowercase otherwise (so `x` works for functions).
+            if let Some(ch) = key_letter(key) {
+                self.entry.push(if self.alpha {
+                    ch
+                } else {
+                    ch.to_ascii_lowercase()
+                });
+                continue;
+            }
+            if matches!(key, egui::Key::OpenBracket) {
+                self.entry.push('(');
+                continue;
+            }
+            if matches!(key, egui::Key::CloseBracket) {
+                self.entry.push(')');
+                continue;
             }
             match (key, shift) {
                 // Shifted number keys act as math symbols (numpad
@@ -925,9 +947,9 @@ impl CalcApp {
                     self.entry.clone()
                 });
             });
-        // Soft menu.
+        // Soft menu: labels follow the selected page.
         ui.horizontal(|ui| {
-            for (i, label) in SoftMenu::Calc.labels().iter().enumerate() {
+            for (i, label) in self.soft_menu.labels().iter().enumerate() {
                 if ui.button(*label).clicked() {
                     self.apply_soft(i);
                 }
@@ -1393,6 +1415,21 @@ mod tests {
         };
         app.apply_key(KeyAction::Enter);
         assert_eq!(app.entry, "1 / 0");
+    }
+
+    #[test]
+    fn cas_soft_key_differentiates() {
+        let mut app = CalcApp {
+            entry: "5x^3".to_string(),
+            soft_menu: SoftMenu::Cas,
+            ..Default::default()
+        };
+        app.apply_soft(0);
+        assert_eq!(
+            app.cas_result, "15 * x ^ 2",
+            "cas_result was {:?}",
+            app.cas_result
+        );
     }
 
     #[test]
