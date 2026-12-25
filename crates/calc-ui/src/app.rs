@@ -748,7 +748,11 @@ fn draw_legend(
 
 impl CalcApp {
     fn keypad_panel(&mut self, ui: &mut egui::Ui) {
-        ui.heading("MagiCalc");
+        ui.heading(
+            egui::RichText::new("MagiCalc")
+                .color(egui::Color32::WHITE)
+                .strong(),
+        );
         // LCD stack display: always four stack lines plus an entry
         // line, at a readable size.
         egui::Frame::new()
