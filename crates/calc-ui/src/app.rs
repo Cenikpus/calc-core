@@ -549,7 +549,7 @@ impl eframe::App for CalcApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         egui::SidePanel::left("keypad")
             .resizable(true)
-            .default_width(420.0)
+            .width(420.0)
             .frame(
                 egui::Frame::new()
                     .fill(egui::Color32::from_rgb(28, 28, 28))
