@@ -8,3 +8,5 @@ license = "GPL-3.0"
 [dependencies]
 malachite = "0.15"
 thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

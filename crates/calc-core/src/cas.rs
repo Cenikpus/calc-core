@@ -1,0 +1,1533 @@
+//! Computer algebra system: symbolic simplification, differentiation,
+//! integration, solving, limits, series, and polynomial factorization.
+//!
+//! Works on the shared `Expr` AST. Polynomial arithmetic is exact over
+//! `Rational`. Operations outside the supported table return
+//! `CalcError::Unsupported` rather than a silently wrong answer.
+
+use crate::error::CalcError;
+use crate::eval::{eval_f64, AngleMode, Context, Env, Value};
+use crate::expr::{BinOp, Expr};
+use crate::graph::{find_roots, Viewport};
+use crate::number::{Precision, Rational, Real};
+use std::collections::HashMap;
+
+// ---------- small expression constructors ----------
+
+fn num(n: i64) -> Expr {
+    Expr::Number(Rational::from_i64(n, 1).unwrap())
+}
+
+fn rat(r: Rational) -> Expr {
+    Expr::Number(r)
+}
+
+fn vexpr(name: &str) -> Expr {
+    Expr::Variable(name.to_string())
+}
+
+fn bin(op: BinOp, lhs: Expr, rhs: Expr) -> Expr {
+    Expr::BinOp {
+        op,
+        lhs: Box::new(lhs),
+        rhs: Box::new(rhs),
+    }
+}
+
+fn call(name: &str, args: Vec<Expr>) -> Expr {
+    Expr::Call {
+        name: name.to_string(),
+        args,
+    }
+}
+
+fn neg(e: Expr) -> Expr {
+    Expr::Neg(Box::new(e))
+}
+
+fn is_number(e: &Expr) -> Option<Rational> {
+    match e {
+        Expr::Number(r) => Some(r.clone()),
+        _ => None,
+    }
+}
+
+fn is_zero(e: &Expr) -> bool {
+    is_number(e).map(|r| r.to_string() == "0").unwrap_or(false)
+}
+
+fn is_one(e: &Expr) -> bool {
+    is_number(e).map(|r| r.to_string() == "1").unwrap_or(false)
+}
+
+/// Parse a `Rational`'s Display ("n" or "n/d") back into integer parts.
+fn rational_parts(r: &Rational) -> Option<(i64, i64)> {
+    let s = r.to_string();
+    match s.split_once('/') {
+        Some((n, d)) => Some((n.parse().ok()?, d.parse().ok()?)),
+        None => Some((s.parse().ok()?, 1)),
+    }
+}
+
+fn rational_is_zero(r: &Rational) -> bool {
+    r.to_string() == "0"
+}
+
+fn rational_is_one(r: &Rational) -> bool {
+    r.to_string() == "1"
+}
+
+fn rational_from_f64(v: f64) -> Option<Rational> {
+    // Only for exact small integers in tests / coefficient construction.
+    if v.fract() == 0.0 && v.abs() < 1e15 {
+        Rational::from_i64(v as i64, 1).ok()
+    } else {
+        None
+    }
+}
+
+/// Rationalize a float via continued fractions (denominator <= 1000).
+/// Returns `None` when no convergent is within 1e-12.
+fn rationalize(v: f64) -> Option<Rational> {
+    if !v.is_finite() {
+        return None;
+    }
+    let sign = if v < 0.0 { -1 } else { 1 };
+    let mut x = v.abs();
+    let mut p_prev: i64 = 0;
+    let mut p_cur: i64 = 1;
+    let mut q_prev: i64 = 1;
+    let mut q_cur: i64 = 0;
+    for _ in 0..20 {
+        let a = x.trunc() as i64;
+        let p_next = a * p_cur + p_prev;
+        let q_next = a * q_cur + q_prev;
+        if q_next > 1000 {
+            break;
+        }
+        if (p_next as f64 / q_next as f64 - v.abs()).abs() < 1e-12 {
+            return Rational::from_i64(sign * p_next, q_next).ok();
+        }
+        p_prev = p_cur;
+        p_cur = p_next;
+        q_prev = q_cur;
+        q_cur = q_next;
+        let frac = x - a as f64;
+        if frac < 1e-15 {
+            break;
+        }
+        x = 1.0 / frac;
+    }
+    None
+}
+
+// ---------- polynomials ----------
+
+/// Single-variable polynomial with exact rational coefficients,
+/// ascending powers: `coeffs[i]` multiplies `var^i`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Poly {
+    pub var: String,
+    pub coeffs: Vec<Rational>,
+}
+
+impl Poly {
+    fn degree(&self) -> usize {
+        let mut d = self.coeffs.len().saturating_sub(1);
+        while d > 0 && rational_is_zero(&self.coeffs[d]) {
+            d -= 1;
+        }
+        d
+    }
+
+    fn trim(&mut self) {
+        while self.coeffs.len() > 1 && rational_is_zero(self.coeffs.last().unwrap()) {
+            self.coeffs.pop();
+        }
+        if self.coeffs.is_empty() {
+            self.coeffs.push(Rational::from_i64(0, 1).unwrap());
+        }
+    }
+
+    fn eval_at(&self, x: &Rational) -> Rational {
+        // Horner.
+        let mut acc = Rational::from_i64(0, 1).unwrap();
+        for c in self.coeffs.iter().rev() {
+            acc = acc.mul(x).unwrap().add(c).unwrap();
+        }
+        acc
+    }
+
+    fn mul(&self, other: &Poly) -> Poly {
+        assert_eq!(self.var, other.var);
+        let mut coeffs =
+            vec![Rational::from_i64(0, 1).unwrap(); self.coeffs.len() + other.coeffs.len() - 1];
+        for (i, a) in self.coeffs.iter().enumerate() {
+            for (j, b) in other.coeffs.iter().enumerate() {
+                coeffs[i + j] = coeffs[i + j].add(&a.mul(b).unwrap()).unwrap();
+            }
+        }
+        let mut p = Poly {
+            var: self.var.clone(),
+            coeffs,
+        };
+        p.trim();
+        p
+    }
+
+    fn add(&self, other: &Poly) -> Poly {
+        assert_eq!(self.var, other.var);
+        let n = self.coeffs.len().max(other.coeffs.len());
+        let mut coeffs = Vec::with_capacity(n);
+        for i in 0..n {
+            let a = self
+                .coeffs
+                .get(i)
+                .cloned()
+                .unwrap_or_else(|| Rational::from_i64(0, 1).unwrap());
+            let b = other
+                .coeffs
+                .get(i)
+                .cloned()
+                .unwrap_or_else(|| Rational::from_i64(0, 1).unwrap());
+            coeffs.push(a.add(&b).unwrap());
+        }
+        let mut p = Poly {
+            var: self.var.clone(),
+            coeffs,
+        };
+        p.trim();
+        p
+    }
+
+    /// Divide by `(var - root)`; returns the quotient when `root` is a
+    /// root, otherwise `None`.
+    fn divide_by_root(&self, root: &Rational) -> Option<Poly> {
+        let d = self.degree();
+        if d == 0 {
+            return None;
+        }
+        if !rational_is_zero(&self.eval_at(root)) {
+            return None;
+        }
+        let mut quotient = vec![Rational::from_i64(0, 1).unwrap(); d];
+        let mut remainder = self.coeffs[d].clone();
+        for i in (0..d).rev() {
+            quotient[i] = remainder.clone();
+            remainder = self.coeffs[i]
+                .clone()
+                .add(&remainder.mul(root).unwrap())
+                .unwrap();
+        }
+        let mut p = Poly {
+            var: self.var.clone(),
+            coeffs: quotient,
+        };
+        p.trim();
+        Some(p)
+    }
+}
+
+/// Convert an expression to a single-variable polynomial, or `None` if
+/// it is not one.
+pub fn poly_from_expr(expr: &Expr) -> Result<Option<Poly>, CalcError> {
+    match expr {
+        Expr::Number(r) => Ok(Some(Poly {
+            var: String::new(),
+            coeffs: vec![r.clone()],
+        })),
+        Expr::Variable(name) => {
+            // A bare variable: caller fixes the var name; mark with its own.
+            Ok(Some(Poly {
+                var: name.clone(),
+                coeffs: vec![
+                    Rational::from_i64(0, 1).unwrap(),
+                    Rational::from_i64(1, 1).unwrap(),
+                ],
+            }))
+        }
+        Expr::Neg(inner) => Ok(poly_from_expr(inner)?.map(|mut p| {
+            for c in p.coeffs.iter_mut() {
+                *c = c.neg();
+            }
+            p
+        })),
+        Expr::BinOp { op, lhs, rhs } => {
+            let a = poly_from_expr(lhs)?;
+            let b = poly_from_expr(rhs)?;
+            match (op, a, b) {
+                (BinOp::Add, Some(a), Some(b)) => {
+                    if !a.var.is_empty() && !b.var.is_empty() && a.var != b.var {
+                        return Ok(None);
+                    }
+                    let v = if a.var.is_empty() {
+                        b.var.clone()
+                    } else {
+                        a.var.clone()
+                    };
+                    let mut a = a;
+                    let mut b = b;
+                    if a.var.is_empty() {
+                        a.var = v.clone();
+                    }
+                    if b.var.is_empty() {
+                        b.var = v.clone();
+                    }
+                    Ok(Some(a.add(&b)))
+                }
+                (BinOp::Sub, Some(a), Some(b)) => {
+                    let neg_b = Poly {
+                        coeffs: b.coeffs.iter().map(|c| c.neg()).collect(),
+                        var: b.var,
+                    };
+                    poly_from_expr(&Expr::BinOp {
+                        op: BinOp::Add,
+                        lhs: Box::new(poly_to_expr(&a)),
+                        rhs: Box::new(poly_to_expr(&neg_b)),
+                    })
+                }
+                (BinOp::Mul, Some(a), Some(b)) => {
+                    if !a.var.is_empty() && !b.var.is_empty() && a.var != b.var {
+                        return Ok(None);
+                    }
+                    let v = if a.var.is_empty() {
+                        b.var.clone()
+                    } else {
+                        a.var.clone()
+                    };
+                    let mut a = a;
+                    let mut b = b;
+                    if a.var.is_empty() {
+                        a.var = v.clone();
+                    }
+                    if b.var.is_empty() {
+                        b.var = v.clone();
+                    }
+                    Ok(Some(a.mul(&b)))
+                }
+                (BinOp::Pow, Some(base), Some(exp)) => {
+                    if exp.coeffs.len() > 1 || !exp.coeffs[0].is_integer() {
+                        return Ok(None);
+                    }
+                    let (e, den) = match rational_parts(&exp.coeffs[0]) {
+                        Some(v) => v,
+                        None => return Ok(None),
+                    };
+                    if den != 1 || !(0..=64).contains(&e) {
+                        return Ok(None);
+                    }
+                    let mut result = Poly {
+                        var: base.var.clone(),
+                        coeffs: vec![Rational::from_i64(1, 1).unwrap()],
+                    };
+                    for _ in 0..e {
+                        result = result.mul(&base);
+                    }
+                    Ok(Some(result))
+                }
+                _ => Ok(None),
+            }
+        }
+        _ => Ok(None),
+    }
+}
+
+fn poly_term(coeff: &Rational, var_name: &str, power: usize) -> Option<Expr> {
+    if rational_is_zero(coeff) {
+        return None;
+    }
+    let var_pow: Expr = match power {
+        0 => return Some(rat(coeff.clone())),
+        1 => vexpr(var_name),
+        _ => bin(BinOp::Pow, vexpr(var_name), num(power as i64)),
+    };
+    if rational_is_one(coeff) {
+        Some(var_pow)
+    } else {
+        Some(bin(BinOp::Mul, rat(coeff.clone()), var_pow))
+    }
+}
+
+pub fn poly_to_expr(p: &Poly) -> Expr {
+    let mut terms: Vec<Expr> = Vec::new();
+    for (power, coeff) in p.coeffs.iter().enumerate() {
+        if let Some(t) = poly_term(coeff, &p.var, power) {
+            terms.push(t);
+        }
+    }
+    if terms.is_empty() {
+        return num(0);
+    }
+    // Descending powers for readability.
+    terms.reverse();
+    let mut result = terms.remove(0);
+    for t in terms {
+        result = bin(BinOp::Add, result, t);
+    }
+    result
+}
+
+fn divisors(n: i64) -> Vec<i64> {
+    let mut out = Vec::new();
+    if n == 0 {
+        return out;
+    }
+    let mut d = 1i64;
+    while d * d <= n.abs() {
+        if n.abs() % d == 0 {
+            out.push(d);
+            if d * d != n.abs() {
+                out.push(n.abs() / d);
+            }
+        }
+        d += 1;
+    }
+    out
+}
+
+fn rational_root_candidates(p: &Poly) -> Vec<Rational> {
+    let d = p.degree();
+    if d == 0 {
+        return Vec::new();
+    }
+    let (c_num, _) = match rational_parts(&p.coeffs[0]) {
+        Some(v) => v,
+        None => return Vec::new(),
+    };
+    let (a_num, _) = match rational_parts(&p.coeffs[d]) {
+        Some(v) => v,
+        None => return Vec::new(),
+    };
+    if c_num == 0 || a_num == 0 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for nd in divisors(c_num) {
+        for dd in divisors(a_num) {
+            for sign in [1i64, -1] {
+                if let Ok(r) = Rational::from_i64(sign * nd, dd) {
+                    if !out.contains(&r) {
+                        out.push(r);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn find_rational_roots(p: &Poly) -> (Vec<Rational>, Poly) {
+    let mut roots = Vec::new();
+    let mut current = p.clone();
+    while current.degree() >= 1 {
+        let mut found: Option<Rational> = None;
+        for cand in rational_root_candidates(&current) {
+            if rational_is_zero(&current.eval_at(&cand)) {
+                found = Some(cand);
+                break;
+            }
+        }
+        match found {
+            Some(r) => {
+                if let Some(q) = current.divide_by_root(&r) {
+                    roots.push(r);
+                    current = q;
+                } else {
+                    break;
+                }
+            }
+            None => break,
+        }
+    }
+    (roots, current)
+}
+
+/// Expand products of sums and powers of polynomials.
+pub fn expand(expr: &Expr) -> Result<Expr, CalcError> {
+    if let Some(p) = poly_from_expr(expr)? {
+        if !p.var.is_empty() || p.degree() <= 1 {
+            return Ok(poly_to_expr(&p));
+        }
+        return Ok(poly_to_expr(&p));
+    }
+    match expr {
+        Expr::BinOp {
+            op: BinOp::Mul,
+            lhs,
+            rhs,
+        } => {
+            let l = expand(lhs)?;
+            let r = expand(rhs)?;
+            expand_mul(&l, &r)
+        }
+        Expr::BinOp {
+            op: BinOp::Pow,
+            lhs,
+            rhs,
+        } => {
+            if let Some(e) = is_number(rhs) {
+                if e.is_integer() {
+                    if let Some((exp, _)) = rational_parts(&e) {
+                        if (0..=32).contains(&exp) {
+                            let mut result = num(1);
+                            let base = expand(lhs)?;
+                            for _ in 0..exp {
+                                result = expand_mul(&result, &base)?;
+                            }
+                            return Ok(result);
+                        }
+                    }
+                }
+            }
+            Ok(bin(BinOp::Pow, expand(lhs)?, expand(rhs)?))
+        }
+        Expr::BinOp { op, lhs, rhs } => Ok(bin(*op, expand(lhs)?, expand(rhs)?)),
+        Expr::Neg(inner) => Ok(neg(expand(inner)?)),
+        Expr::Call { name, args } => Ok(call(
+            name,
+            args.iter().map(expand).collect::<Result<_, _>>()?,
+        )),
+        other => Ok(other.clone()),
+    }
+}
+
+fn expand_mul(a: &Expr, b: &Expr) -> Result<Expr, CalcError> {
+    if let (Some(pa), Some(pb)) = (poly_from_expr(a)?, poly_from_expr(b)?) {
+        if pa.var.is_empty() || pb.var.is_empty() || pa.var == pb.var {
+            let mut pa = pa;
+            let mut pb = pb;
+            if pa.var.is_empty() {
+                pa.var = pb.var.clone();
+            }
+            if pb.var.is_empty() {
+                pb.var = pa.var.clone();
+            }
+            return Ok(poly_to_expr(&pa.mul(&pb)));
+        }
+    }
+    fn sum_terms(e: &Expr) -> Vec<Expr> {
+        match e {
+            Expr::BinOp {
+                op: BinOp::Add,
+                lhs,
+                rhs,
+            } => {
+                let mut t = sum_terms(lhs);
+                t.extend(sum_terms(rhs));
+                t
+            }
+            Expr::BinOp {
+                op: BinOp::Sub,
+                lhs,
+                rhs,
+            } => {
+                let mut t = sum_terms(lhs);
+                t.push(neg((**rhs).clone()));
+                t
+            }
+            other => vec![other.clone()],
+        }
+    }
+    let mut total: Option<Expr> = None;
+    for ta in sum_terms(a) {
+        for tb in sum_terms(b) {
+            let prod = bin(BinOp::Mul, ta.clone(), tb);
+            total = Some(match total {
+                None => prod,
+                Some(acc) => bin(BinOp::Add, acc, prod),
+            });
+        }
+    }
+    let result = total.unwrap_or(num(1));
+    simplify(&result)
+}
+
+/// Factor a polynomial over the rationals.
+pub fn factor(expr: &Expr) -> Result<Expr, CalcError> {
+    let p = match poly_from_expr(expr)? {
+        Some(p) if !p.var.is_empty() && p.degree() >= 1 => p,
+        _ => {
+            return Err(CalcError::Unsupported(format!(
+                "factoring non-polynomial expression: {expr}"
+            )))
+        }
+    };
+    let (roots, remainder) = find_rational_roots(&p);
+    let mut factors: Vec<Expr> = roots
+        .iter()
+        .map(|r| {
+            // (x - r), or (x + |r|) when r is negative.
+            if r.to_string().starts_with('-') {
+                bin(BinOp::Add, vexpr(&p.var), rat(r.neg()))
+            } else {
+                bin(BinOp::Sub, vexpr(&p.var), rat(r.clone()))
+            }
+        })
+        .collect();
+    if remainder.degree() >= 1 {
+        factors.push(poly_to_expr(&remainder));
+    }
+    let mut result = factors.remove(0);
+    for f in factors {
+        result = bin(BinOp::Mul, result, f);
+    }
+    Ok(result)
+}
+
+// ---------- simplify ----------
+
+fn split_add(e: &Expr) -> Vec<Expr> {
+    match e {
+        Expr::BinOp {
+            op: BinOp::Add,
+            lhs,
+            rhs,
+        } => {
+            let mut t = split_add(lhs);
+            t.extend(split_add(rhs));
+            t
+        }
+        Expr::BinOp {
+            op: BinOp::Sub,
+            lhs,
+            rhs,
+        } => {
+            let mut t = split_add(lhs);
+            t.push(neg((**rhs).clone()));
+            t
+        }
+        other => vec![other.clone()],
+    }
+}
+
+/// Decompose a term into (coefficient, base) where base is `None` for a
+/// pure constant.
+fn split_term(e: &Expr) -> (Rational, Option<Expr>) {
+    match e {
+        Expr::Number(r) => (r.clone(), None),
+        Expr::Neg(inner) => {
+            let (c, base) = split_term(inner);
+            (c.neg(), base)
+        }
+        Expr::BinOp {
+            op: BinOp::Mul,
+            lhs,
+            rhs,
+        } => {
+            let (cl, bl) = split_term(lhs);
+            let (cr, br) = split_term(rhs);
+            match (bl, br) {
+                (None, None) => (cl.mul(&cr).unwrap(), None),
+                (None, Some(b)) => (cl.mul(&cr).unwrap(), Some(b)),
+                (Some(b), None) => (cl.mul(&cr).unwrap(), Some(b)),
+                (Some(_), Some(_)) => (Rational::from_i64(1, 1).unwrap(), Some(e.clone())),
+            }
+        }
+        other => (Rational::from_i64(1, 1).unwrap(), Some(other.clone())),
+    }
+}
+
+pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
+    match expr {
+        Expr::BinOp {
+            op: BinOp::Add | BinOp::Sub,
+            ..
+        } => {
+            let mut terms = split_add(expr);
+            terms = terms.iter().map(simplify).collect::<Result<_, _>>()?;
+            // Combine like terms by base display.
+            let mut groups: Vec<(Rational, Option<Expr>)> = Vec::new();
+            for t in &terms {
+                let (c, base) = split_term(t);
+                if let Some((gc, _gb)) = groups.iter_mut().find(|(_, gb)| gb == &base) {
+                    *gc = gc.add(&c).unwrap();
+                } else {
+                    groups.push((c, base));
+                }
+            }
+            let mut parts: Vec<Expr> = Vec::new();
+            for (c, base) in groups {
+                if rational_is_zero(&c) {
+                    continue;
+                }
+                parts.push(match base {
+                    None => rat(c),
+                    Some(b) if rational_is_one(&c) => b,
+                    Some(b) => bin(BinOp::Mul, rat(c), b),
+                });
+            }
+            if parts.is_empty() {
+                return Ok(num(0));
+            }
+            let mut result = parts.remove(0);
+            for p in parts {
+                result = bin(BinOp::Add, result, p);
+            }
+            Ok(result)
+        }
+        Expr::BinOp { op, lhs, rhs } => {
+            let l = simplify(lhs)?;
+            let r = simplify(rhs)?;
+            // Constant folding.
+            if let (Some(a), Some(b)) = (is_number(&l), is_number(&r)) {
+                if *op == BinOp::Pow {
+                    if b.is_integer() {
+                        if let Some((e, _)) = rational_parts(&b) {
+                            if (-32..=32).contains(&e) {
+                                return a.pow_int(e as i32).map(rat);
+                            }
+                        }
+                    }
+                } else {
+                    let folded = match op {
+                        BinOp::Add => a.add(&b),
+                        BinOp::Sub => a.sub(&b),
+                        BinOp::Mul => a.mul(&b),
+                        BinOp::Div => a.div(&b),
+                        BinOp::Pow => unreachable!(),
+                    };
+                    return Ok(rat(folded?));
+                }
+            }
+            match op {
+                BinOp::Mul if is_zero(&l) || is_zero(&r) => Ok(num(0)),
+                BinOp::Mul if is_one(&l) => Ok(r),
+                BinOp::Mul if is_one(&r) => Ok(l),
+                BinOp::Add if is_zero(&l) => Ok(r),
+                BinOp::Add if is_zero(&r) => Ok(l),
+                BinOp::Sub if is_zero(&r) => Ok(l),
+                BinOp::Sub if is_zero(&l) => Ok(neg(r)),
+                BinOp::Pow if is_one(&r) => Ok(l),
+                BinOp::Pow if is_zero(&r) => Ok(num(1)),
+                _ => Ok(bin(*op, l, r)),
+            }
+        }
+        Expr::Neg(inner) => {
+            let inner = simplify(inner)?;
+            if let Some(r) = is_number(&inner) {
+                return Ok(rat(r.neg()));
+            }
+            if let Expr::Neg(inner2) = inner {
+                return Ok(*inner2);
+            }
+            Ok(neg(inner))
+        }
+        Expr::Call { name, args } => Ok(call(
+            name,
+            args.iter().map(simplify).collect::<Result<_, _>>()?,
+        )),
+        other => Ok(other.clone()),
+    }
+}
+
+// ---------- differentiation ----------
+
+pub fn differentiate(expr: &Expr, var: &str) -> Result<Expr, CalcError> {
+    simplify(&differentiate_inner(expr, var)?)
+}
+
+fn differentiate_inner(expr: &Expr, var: &str) -> Result<Expr, CalcError> {
+    match expr {
+        Expr::Variable(name) => Ok(num(if name == var { 1 } else { 0 })),
+        Expr::Number(_) | Expr::Constant(_) => Ok(num(0)),
+        Expr::Neg(inner) => Ok(neg(differentiate(inner, var)?)),
+        Expr::BinOp { op, lhs, rhs } => match op {
+            BinOp::Add => Ok(bin(
+                BinOp::Add,
+                differentiate(lhs, var)?,
+                differentiate(rhs, var)?,
+            )),
+            BinOp::Sub => Ok(bin(
+                BinOp::Sub,
+                differentiate(lhs, var)?,
+                differentiate(rhs, var)?,
+            )),
+            BinOp::Mul => {
+                let dl = differentiate(lhs, var)?;
+                let dr = differentiate(rhs, var)?;
+                Ok(bin(
+                    BinOp::Add,
+                    bin(BinOp::Mul, dl, (**rhs).clone()),
+                    bin(BinOp::Mul, (**lhs).clone(), dr),
+                ))
+            }
+            BinOp::Div => {
+                let dl = differentiate(lhs, var)?;
+                let dr = differentiate(rhs, var)?;
+                let numerator = bin(
+                    BinOp::Sub,
+                    bin(BinOp::Mul, dl, (**rhs).clone()),
+                    bin(BinOp::Mul, (**lhs).clone(), dr),
+                );
+                Ok(bin(
+                    BinOp::Div,
+                    numerator,
+                    bin(BinOp::Pow, (**rhs).clone(), num(2)),
+                ))
+            }
+            BinOp::Pow => {
+                // Constant exponent: n * x^(n-1) * dx
+                if let Some(n) = is_number(rhs) {
+                    if let Some((ni, _)) = rational_parts(&n) {
+                        if (-64..=64).contains(&ni) {
+                            let dbase = differentiate(lhs, var)?;
+                            let term = bin(
+                                BinOp::Mul,
+                                num(ni),
+                                bin(BinOp::Pow, (**lhs).clone(), num(ni - 1)),
+                            );
+                            return Ok(bin(BinOp::Mul, term, dbase));
+                        }
+                    }
+                }
+                // Constant base a^x: a^x * ln(a) * dx
+                if let Some(a) = is_number(lhs) {
+                    let _ = a;
+                    let dexp = differentiate(rhs, var)?;
+                    let term = bin(
+                        BinOp::Mul,
+                        bin(BinOp::Pow, (**lhs).clone(), (**rhs).clone()),
+                        call("ln", vec![(**lhs).clone()]),
+                    );
+                    return Ok(bin(BinOp::Mul, term, dexp));
+                }
+                Err(CalcError::Unsupported(format!(
+                    "differentiation of general power: {expr}"
+                )))
+            }
+        },
+        Expr::Call { name, args } => {
+            if args.len() != 1 {
+                return Err(CalcError::Unsupported(format!(
+                    "differentiation of {name} with {} arguments",
+                    args.len()
+                )));
+            }
+            let u = &args[0];
+            let du = differentiate(u, var)?;
+            let inner: Expr = match name.as_str() {
+                "sin" => call("cos", vec![u.clone()]),
+                "cos" => neg(call("sin", vec![u.clone()])),
+                "tan" => bin(BinOp::Pow, call("tan", vec![u.clone()]), num(2)),
+                "exp" => call("exp", vec![u.clone()]),
+                "ln" => bin(BinOp::Div, num(1), u.clone()),
+                "log10" => bin(
+                    BinOp::Div,
+                    num(1),
+                    bin(BinOp::Mul, u.clone(), call("ln", vec![num(10)])),
+                ),
+                "sqrt" => bin(
+                    BinOp::Div,
+                    num(1),
+                    bin(BinOp::Mul, num(2), call("sqrt", vec![u.clone()])),
+                ),
+                "abs" => return Err(CalcError::Unsupported("differentiating abs".to_string())),
+                _ => {
+                    return Err(CalcError::Unsupported(format!(
+                        "differentiation of unknown function {name}"
+                    )))
+                }
+            };
+            // tan derivative: (1 + tan(u)^2) * du  (the Pow form above is
+            // tan^2, so use 1 + tan^2 instead)
+            if name == "tan" {
+                let one_plus = bin(BinOp::Add, num(1), inner);
+                return Ok(bin(BinOp::Mul, one_plus, du));
+            }
+            Ok(bin(BinOp::Mul, inner, du))
+        }
+        Expr::Text(_) | Expr::Matrix(_) => Err(CalcError::Unsupported(
+            "differentiation of non-scalar expression".to_string(),
+        )),
+    }
+}
+
+// ---------- integration ----------
+
+pub fn integrate(expr: &Expr, var: &str) -> Result<Expr, CalcError> {
+    let result = integrate_inner(expr, var)?;
+    simplify(&result)
+}
+
+fn integrate_inner(expr: &Expr, var: &str) -> Result<Expr, CalcError> {
+    match expr {
+        Expr::Number(_) => Ok(bin(BinOp::Mul, expr.clone(), vexpr(var))),
+        Expr::Variable(name) => {
+            if name == var {
+                Ok(bin(BinOp::Div, bin(BinOp::Pow, vexpr(var), num(2)), num(2)))
+            } else {
+                Ok(bin(BinOp::Mul, expr.clone(), vexpr(var)))
+            }
+        }
+        Expr::Constant(_) => Ok(bin(BinOp::Mul, expr.clone(), vexpr(var))),
+        Expr::Neg(inner) => Ok(neg(integrate_inner(inner, var)?)),
+        Expr::BinOp {
+            op: BinOp::Add,
+            lhs,
+            rhs,
+        } => Ok(bin(
+            BinOp::Add,
+            integrate_inner(lhs, var)?,
+            integrate_inner(rhs, var)?,
+        )),
+        Expr::BinOp {
+            op: BinOp::Sub,
+            lhs,
+            rhs,
+        } => Ok(bin(
+            BinOp::Sub,
+            integrate_inner(lhs, var)?,
+            integrate_inner(rhs, var)?,
+        )),
+        Expr::BinOp {
+            op: BinOp::Mul,
+            lhs,
+            rhs,
+        } => {
+            // Constant multiple: integrate one side, keep the constant.
+            if let Some(c) = is_number(lhs) {
+                let _ = c;
+                return Ok(bin(BinOp::Mul, (**lhs).clone(), integrate_inner(rhs, var)?));
+            }
+            if let Some(c) = is_number(rhs) {
+                let _ = c;
+                return Ok(bin(BinOp::Mul, (**rhs).clone(), integrate_inner(lhs, var)?));
+            }
+            Err(CalcError::Unsupported(format!(
+                "integration of product: {expr}"
+            )))
+        }
+        Expr::BinOp {
+            op: BinOp::Pow,
+            lhs,
+            rhs,
+        } => {
+            // x^n
+            if matches!(lhs.as_ref(), Expr::Variable(n) if n == var) {
+                if let Some(n_rat) = is_number(rhs) {
+                    if let Some((n, _)) = rational_parts(&n_rat) {
+                        if n == -1 {
+                            return Ok(call("ln", vec![vexpr(var)]));
+                        }
+                        if (-64..=64).contains(&n) {
+                            return Ok(bin(
+                                BinOp::Div,
+                                bin(BinOp::Pow, vexpr(var), num(n + 1)),
+                                num(n + 1),
+                            ));
+                        }
+                    }
+                }
+            }
+            // a^x
+            if is_number(lhs).is_some() && matches!(rhs.as_ref(), Expr::Variable(n) if n == var) {
+                return Ok(bin(
+                    BinOp::Div,
+                    bin(BinOp::Pow, (**lhs).clone(), vexpr(var)),
+                    call("ln", vec![(**lhs).clone()]),
+                ));
+            }
+            // sqrt(x) = x^(1/2)
+            if matches!(lhs.as_ref(), Expr::Variable(n) if n == var)
+                && matches!(rhs.as_ref(), Expr::Number(r) if r.to_string() == "1/2")
+            {
+                return Ok(bin(
+                    BinOp::Mul,
+                    rat(Rational::from_i64(2, 3).unwrap()),
+                    bin(
+                        BinOp::Pow,
+                        vexpr(var),
+                        rat(Rational::from_i64(3, 2).unwrap()),
+                    ),
+                ));
+            }
+            Err(CalcError::Unsupported(format!(
+                "integration of power: {expr}"
+            )))
+        }
+        Expr::BinOp {
+            op: BinOp::Div,
+            lhs,
+            rhs,
+        } => {
+            // 1 / x
+            if is_one(lhs) && matches!(rhs.as_ref(), Expr::Variable(n) if n == var) {
+                return Ok(call("ln", vec![vexpr(var)]));
+            }
+            // const / (1 + x^2)
+            if is_number(lhs).is_some()
+                && matches!(rhs.as_ref(), Expr::BinOp { op: BinOp::Add, lhs: l, rhs: r }
+                    if is_one(l) && matches!(r.as_ref(), Expr::BinOp { op: BinOp::Pow, lhs: v, rhs: p }
+                        if matches!(v.as_ref(), Expr::Variable(n) if n == var)
+                            && matches!(p.as_ref(), Expr::Number(n2) if n2.to_string() == "2")))
+            {
+                return Ok(bin(
+                    BinOp::Mul,
+                    (**lhs).clone(),
+                    call("atan", vec![vexpr(var)]),
+                ));
+            }
+            Err(CalcError::Unsupported(format!(
+                "integration of quotient: {expr}"
+            )))
+        }
+        Expr::Call { name, args } => {
+            if args.len() != 1 || !matches!(args[0], Expr::Variable(ref n) if n == var) {
+                return Err(CalcError::Unsupported(format!(
+                    "integration of {name}: {expr}"
+                )));
+            }
+            match name.as_str() {
+                "sin" => Ok(neg(call("cos", vec![vexpr(var)]))),
+                "cos" => Ok(call("sin", vec![vexpr(var)])),
+                "exp" => Ok(call("exp", vec![vexpr(var)])),
+                "ln" => Ok(bin(
+                    BinOp::Sub,
+                    bin(BinOp::Mul, vexpr(var), call("ln", vec![vexpr(var)])),
+                    vexpr(var),
+                )),
+                "sqrt" => Ok(bin(
+                    BinOp::Mul,
+                    rat(Rational::from_i64(2, 3).unwrap()),
+                    bin(
+                        BinOp::Pow,
+                        vexpr(var),
+                        rat(Rational::from_i64(3, 2).unwrap()),
+                    ),
+                )),
+                _ => Err(CalcError::Unsupported(format!(
+                    "integration of {name}: {expr}"
+                ))),
+            }
+        }
+        Expr::Text(_) | Expr::Matrix(_) => Err(CalcError::Unsupported(
+            "integration of non-scalar expression".to_string(),
+        )),
+    }
+}
+
+// ---------- solving ----------
+
+fn poly_value_to_value(r: &Rational) -> Value {
+    Value::Rational(r.clone())
+}
+
+pub fn solve(expr: &Expr, _var: &str) -> Result<Vec<Value>, CalcError> {
+    if let Some(p) = poly_from_expr(expr)? {
+        if !p.var.is_empty() && p.degree() >= 1 {
+            let (roots, remainder) = find_rational_roots(&p);
+            let mut out: Vec<Value> = roots.iter().map(poly_value_to_value).collect();
+            if remainder.degree() >= 1 {
+                let rem_expr = poly_to_expr(&remainder);
+                let vp = Viewport {
+                    xmin: -10.0,
+                    xmax: 10.0,
+                    ymin: -10.0,
+                    ymax: 10.0,
+                };
+                for r in find_roots(&rem_expr, &vp, &Env::new(), &Context::default())? {
+                    if let Ok(v) = Real::from_f64(r, Precision::DEFAULT) {
+                        out.push(Value::Real(v));
+                    }
+                }
+            }
+            // Sort by numeric value.
+            out.sort_by(|a, b| {
+                let fa = value_to_f64(a);
+                let fb = value_to_f64(b);
+                fa.partial_cmp(&fb).unwrap_or(std::cmp::Ordering::Equal)
+            });
+            return Ok(out);
+        }
+    }
+    let vp = Viewport {
+        xmin: -10.0,
+        xmax: 10.0,
+        ymin: -10.0,
+        ymax: 10.0,
+    };
+    let mut out = Vec::new();
+    for r in find_roots(expr, &vp, &Env::new(), &Context::default())? {
+        if let Ok(v) = Real::from_f64(r, Precision::DEFAULT) {
+            out.push(Value::Real(v));
+        }
+    }
+    Ok(out)
+}
+
+fn value_to_f64(v: &Value) -> f64 {
+    match v {
+        Value::Real(r) => r.to_f64_lossy(),
+        Value::Rational(r) => r.to_real(Precision::Double).to_f64_lossy(),
+        _ => f64::NAN,
+    }
+}
+
+// ---------- limits and series ----------
+
+pub fn limit(expr: &Expr, var: &str, point: f64) -> Result<Value, CalcError> {
+    let mut bindings = HashMap::new();
+    bindings.insert(var.to_string(), point);
+    if let Ok(v) = eval_f64(expr, &bindings, AngleMode::Radians) {
+        if v.is_finite() {
+            return Ok(Value::Real(Real::from_f64(v, Precision::DEFAULT)?));
+        }
+    }
+    // L'Hopital for 0/0 quotients.
+    if let Expr::BinOp {
+        op: BinOp::Div,
+        lhs,
+        rhs,
+    } = expr
+    {
+        let dnum = differentiate(lhs, var)?;
+        let dden = differentiate(rhs, var)?;
+        let ratio = bin(BinOp::Div, dnum, dden);
+        if let Ok(v) = eval_f64(&ratio, &bindings, AngleMode::Radians) {
+            if v.is_finite() {
+                return Ok(Value::Real(Real::from_f64(v, Precision::DEFAULT)?));
+            }
+        }
+    }
+    // Numeric approach from both sides.
+    let mut prev: Option<f64> = None;
+    for delta in [1e-4, 1e-6, 1e-8, 1e-10] {
+        let mut b = bindings.clone();
+        b.insert(var.to_string(), point + delta);
+        let right = eval_f64(expr, &b, AngleMode::Radians).ok();
+        b.insert(var.to_string(), point - delta);
+        let left = eval_f64(expr, &b, AngleMode::Radians).ok();
+        if let (Some(l), Some(r)) = (left, right) {
+            if l.is_finite() && r.is_finite() && (l - r).abs() < 1e-5 {
+                if let Some(p) = prev {
+                    if (0.5 * (l + r) - p).abs() < 1e-5 {
+                        return Ok(Value::Real(Real::from_f64(
+                            0.5 * (l + r),
+                            Precision::DEFAULT,
+                        )?));
+                    }
+                }
+                prev = Some(0.5 * (l + r));
+            }
+        }
+    }
+    Err(CalcError::DomainError(format!(
+        "limit of {expr} as {var} -> {point} diverges or is undefined"
+    )))
+}
+
+pub fn series(expr: &Expr, var: &str, center: f64, terms: usize) -> Result<Expr, CalcError> {
+    if terms == 0 {
+        return Err(CalcError::DomainError(
+            "series needs at least 1 term".to_string(),
+        ));
+    }
+    let mut current = expr.clone();
+    let mut parts: Vec<Expr> = Vec::new();
+    let mut bindings = HashMap::new();
+    bindings.insert(var.to_string(), center);
+    for k in 0..terms {
+        let coeff = eval_f64(&current, &bindings, AngleMode::Radians).map_err(|_| {
+            CalcError::Unsupported(format!("series term {k} not evaluable at {center}"))
+        })?;
+        // Divide by k!.
+        let mut fact = 1.0f64;
+        for i in 2..=k {
+            fact *= i as f64;
+        }
+        let coeff = coeff / fact;
+        let mut term = if let Some(r) = rationalize(coeff) {
+            rat(r)
+        } else {
+            // Irrational coefficient: fall back to a 15-digit decimal.
+            let s = format!("{coeff:.15}");
+            rat(Rational::from_decimal_str(&s)?)
+        };
+        if k > 0 {
+            let offset = if center == 0.0 {
+                vexpr(var)
+            } else if let Some(r) = rational_from_f64(center) {
+                bin(BinOp::Sub, vexpr(var), rat(r))
+            } else {
+                return Err(CalcError::Unsupported(
+                    "series center must be a rational number".to_string(),
+                ));
+            };
+            let power = if k == 1 {
+                offset
+            } else {
+                bin(BinOp::Pow, offset, num(k as i64))
+            };
+            term = if rational_is_one(&rat_coeff(&term)) || rat_coeff_str(&term) == "1" {
+                power
+            } else {
+                bin(BinOp::Mul, term, power)
+            };
+        }
+        parts.push(term);
+        current = differentiate(&current, var)?;
+    }
+    let mut result = parts.remove(0);
+    for p in parts {
+        result = bin(BinOp::Add, result, p);
+    }
+    Ok(result)
+}
+
+fn rat_coeff(e: &Expr) -> Rational {
+    match e {
+        Expr::Number(r) => r.clone(),
+        _ => Rational::from_i64(1, 1).unwrap(),
+    }
+}
+
+// ---------- advanced CAS: sums, eigenvalues, ODEs ----------
+
+fn value_to_real_local(v: &Value, ctx: &Context) -> Result<Real, CalcError> {
+    match v {
+        Value::Real(r) => Ok(r.clone()),
+        Value::Rational(r) => Ok(Real::from_rational(r, ctx.precision)),
+        _ => Err(CalcError::DomainError(
+            "non-numeric series term".to_string(),
+        )),
+    }
+}
+
+/// Evaluate `expr` with `var` bound to integer `n`, in a child of `env`.
+fn eval_with_int(
+    expr: &Expr,
+    var: &str,
+    n: i64,
+    env: &Env,
+    ctx: &Context,
+) -> Result<Value, CalcError> {
+    let mut child = env.clone();
+    child.define_variable(var, Value::Rational(Rational::from_i64(n, 1).unwrap()));
+    crate::eval::eval(expr, &child, ctx)
+}
+
+pub fn sum_series(
+    expr: &Expr,
+    var: &str,
+    lo: i64,
+    hi: i64,
+    env: &Env,
+    ctx: &Context,
+) -> Result<Value, CalcError> {
+    if lo > hi {
+        return Ok(Value::Rational(Rational::from_i64(0, 1).unwrap()));
+    }
+    let mut acc: Option<Value> = None;
+    for n in lo..=hi {
+        let term = eval_with_int(expr, var, n, env, ctx)?;
+        acc = Some(match (acc, term) {
+            (None, t) => t,
+            (Some(Value::Rational(a)), Value::Rational(b)) => Value::Rational(a.add(&b)?),
+            (Some(a), b) => Value::Real(
+                value_to_real_local(&a, ctx)?.add(&value_to_real_local(&b, ctx)?, ctx.precision)?,
+            ),
+        });
+    }
+    Ok(acc.unwrap())
+}
+
+pub fn product_series(
+    expr: &Expr,
+    var: &str,
+    lo: i64,
+    hi: i64,
+    env: &Env,
+    ctx: &Context,
+) -> Result<Value, CalcError> {
+    if lo > hi {
+        return Ok(Value::Rational(Rational::from_i64(1, 1).unwrap()));
+    }
+    let mut acc: Option<Value> = None;
+    for n in lo..=hi {
+        let term = eval_with_int(expr, var, n, env, ctx)?;
+        acc = Some(match (acc, term) {
+            (None, t) => t,
+            (Some(Value::Rational(a)), Value::Rational(b)) => Value::Rational(a.mul(&b)?),
+            (Some(a), b) => Value::Real(
+                value_to_real_local(&a, ctx)?.mul(&value_to_real_local(&b, ctx)?, ctx.precision)?,
+            ),
+        });
+    }
+    Ok(acc.unwrap())
+}
+
+/// Minimal complex number for eigenvalue computation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct C64 {
+    pub re: f64,
+    pub im: f64,
+}
+
+impl C64 {
+    fn new(re: f64, im: f64) -> Self {
+        C64 { re, im }
+    }
+    fn add(self, other: C64) -> C64 {
+        C64::new(self.re + other.re, self.im + other.im)
+    }
+    fn sub(self, other: C64) -> C64 {
+        C64::new(self.re - other.re, self.im - other.im)
+    }
+    fn mul(self, other: C64) -> C64 {
+        C64::new(
+            self.re * other.re - self.im * other.im,
+            self.re * other.im + self.im * other.re,
+        )
+    }
+    fn div(self, other: C64) -> C64 {
+        let d = other.re * other.re + other.im * other.im;
+        C64::new(
+            (self.re * other.re + self.im * other.im) / d,
+            (self.im * other.re - self.re * other.im) / d,
+        )
+    }
+    fn norm2(self) -> f64 {
+        self.re * self.re + self.im * self.im
+    }
+}
+
+/// Eigenvalues of a square matrix (numeric, via the characteristic
+/// polynomial and Durand–Kerner iteration). Works for any size, with
+/// the tests covering 2×2 real and complex cases.
+pub fn eigenvalues(matrix: &[Vec<f64>]) -> Result<Vec<C64>, CalcError> {
+    let n = matrix.len();
+    if n == 0 || matrix.iter().any(|r| r.len() != n) {
+        return Err(CalcError::DomainError(
+            "eigenvalues requires a non-empty square matrix".to_string(),
+        ));
+    }
+    if n == 1 {
+        return Ok(vec![C64::new(matrix[0][0], 0.0)]);
+    }
+    // Faddeev–LeVerrier: coefficients c1..cn of λ^n + c1 λ^(n-1) + ... + cn.
+    let mut b = vec![vec![0.0f64; n]; n];
+    let mut coeffs: Vec<f64> = vec![1.0]; // c0
+    for k in 1..=n {
+        let mut m = b.clone();
+        for (i, row) in m.iter_mut().enumerate() {
+            row[i] += coeffs[k - 1];
+        }
+        // b = A * m
+        let mut new_b = vec![vec![0.0f64; n]; n];
+        for i in 0..n {
+            for j in 0..n {
+                new_b[i][j] = (0..n).map(|t| matrix[i][t] * m[t][j]).sum();
+            }
+        }
+        let trace: f64 = (0..n).map(|i| new_b[i][i]).sum();
+        let ck = -trace / k as f64;
+        coeffs.push(ck);
+        b = new_b;
+    }
+    // Polynomial coefficients descending: coeffs[0..=n]
+    let mut roots: Vec<C64> = Vec::with_capacity(n);
+    let seed = C64::new(0.4, 0.9);
+    let mut r = C64::new(1.0, 0.0);
+    for _ in 0..n {
+        r = r.mul(seed);
+        roots.push(r);
+    }
+    let eval_poly = |z: C64, coeffs: &[f64]| -> C64 {
+        let mut acc = C64::new(coeffs[0], 0.0);
+        for &c in &coeffs[1..] {
+            acc = acc.mul(z).add(C64::new(c, 0.0));
+        }
+        acc
+    };
+    for _ in 0..200 {
+        let mut max_delta = 0.0f64;
+        for i in 0..n {
+            let mut denom = C64::new(1.0, 0.0);
+            for j in 0..n {
+                if i != j {
+                    denom = denom.mul(roots[i].sub(roots[j]));
+                }
+            }
+            if denom.norm2() == 0.0 {
+                continue;
+            }
+            let delta = eval_poly(roots[i], &coeffs).div(denom);
+            roots[i] = roots[i].sub(delta);
+            max_delta = max_delta.max(delta.norm2().sqrt());
+        }
+        if max_delta < 1e-12 {
+            break;
+        }
+    }
+    Ok(roots)
+}
+
+/// Solve `dy/dx = expr(x, y)` numerically (RK4) from `(x0, y0)` to `x1`.
+#[allow(clippy::too_many_arguments)]
+pub fn solve_ode(
+    dy_dx: &Expr,
+    x_var: &str,
+    y_var: &str,
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    steps: usize,
+    ctx: &Context,
+) -> Result<Vec<(f64, f64)>, CalcError> {
+    if steps == 0 {
+        return Err(CalcError::DomainError(
+            "solve_ode needs at least 1 step".to_string(),
+        ));
+    }
+    let f = |x: f64, y: f64| -> Result<f64, CalcError> {
+        let mut bindings = HashMap::new();
+        bindings.insert(x_var.to_string(), x);
+        bindings.insert(y_var.to_string(), y);
+        eval_f64(dy_dx, &bindings, ctx.angle_mode)
+    };
+    let h = (x1 - x0) / steps as f64;
+    let mut x = x0;
+    let mut y = y0;
+    let mut out = vec![(x, y)];
+    for _ in 0..steps {
+        let k1 = f(x, y)?;
+        let k2 = f(x + h / 2.0, y + h * k1 / 2.0)?;
+        let k3 = f(x + h / 2.0, y + h * k2 / 2.0)?;
+        let k4 = f(x + h, y + h * k3)?;
+        y += h * (k1 + 2.0 * k2 + 2.0 * k3 + k4) / 6.0;
+        x += h;
+        out.push((x, y));
+    }
+    Ok(out)
+}
+
+fn rat_coeff_str(e: &Expr) -> String {
+    match e {
+        Expr::Number(r) => r.to_string(),
+        _ => "1".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parser::parse;
+
+    fn p(s: &str) -> Expr {
+        parse(s).unwrap()
+    }
+
+    fn eval_num(e: &Expr, var: &str, x: f64) -> f64 {
+        let mut b = HashMap::new();
+        b.insert(var.to_string(), x);
+        eval_f64(e, &b, AngleMode::Radians).unwrap()
+    }
+
+    #[test]
+    fn expand_product_of_sums() {
+        let e = expand(&p("(x + 1) * (x + 2)")).unwrap();
+        assert_eq!(e.to_string(), "x ^ 2 + 3 * x + 2");
+    }
+
+    #[test]
+    fn factor_difference_of_squares() {
+        let f = factor(&p("x ^ 2 - 4")).unwrap();
+        assert_eq!(f.to_string(), "(x - 2) * (x + 2)");
+        // Round-trip: expanding the factorization gives the original.
+        assert_eq!(expand(&f).unwrap().to_string(), "x ^ 2 + -4");
+    }
+
+    #[test]
+    fn factor_irreducible_unchanged() {
+        let f = factor(&p("x ^ 2 + 1")).unwrap();
+        assert_eq!(f.to_string(), "x ^ 2 + 1");
+    }
+
+    #[test]
+    fn simplify_combines_like_terms() {
+        assert_eq!(simplify(&p("2 * x + 3 * x")).unwrap().to_string(), "5 * x");
+        assert_eq!(simplify(&p("(1 + 2) * x")).unwrap().to_string(), "3 * x");
+        assert_eq!(simplify(&p("x + 0")).unwrap().to_string(), "x");
+    }
+
+    #[test]
+    fn differentiate_power_and_product() {
+        assert_eq!(
+            differentiate(&p("x ^ 3"), "x").unwrap().to_string(),
+            "3 * x ^ 2"
+        );
+        let d = differentiate(&p("sin(x) * x"), "x").unwrap();
+        assert!((eval_num(&d, "x", 0.7) - (0.7f64.cos() * 0.7 + 0.7f64.sin())).abs() < 1e-12);
+        assert_eq!(
+            differentiate(&p("ln(x)"), "x").unwrap().to_string(),
+            "1 / x"
+        );
+        assert_eq!(differentiate(&p("5"), "x").unwrap().to_string(), "0");
+    }
+
+    #[test]
+    fn integrate_table() {
+        let i = integrate(&p("x ^ 2"), "x").unwrap();
+        assert!((eval_num(&i, "x", 2.0) - 8.0 / 3.0).abs() < 1e-12);
+        let i = integrate(&p("sin(x)"), "x").unwrap();
+        assert!((eval_num(&i, "x", 1.0) - (-1.0f64.cos())).abs() < 1e-12);
+        let i = integrate(&p("1 / x"), "x").unwrap();
+        assert_eq!(i.to_string(), "ln(x)");
+        assert!(integrate(&p("x * sin(x)"), "x").is_err());
+    }
+
+    #[test]
+    fn solve_polynomial_and_trig() {
+        let roots = solve(&p("x ^ 2 - 4"), "x").unwrap();
+        assert_eq!(roots.len(), 2);
+        assert!(matches!(&roots[0], Value::Rational(r) if r.to_string() == "-2"));
+        assert!(matches!(&roots[1], Value::Rational(r) if r.to_string() == "2"));
+        let roots = solve(&p("sin(x)"), "x").unwrap();
+        assert!(roots.iter().any(|r| value_to_f64(r).abs() < 1e-9));
+    }
+
+    #[test]
+    fn limit_sin_over_x() {
+        let v = limit(&p("sin(x) / x"), "x", 0.0).unwrap();
+        assert!((value_to_f64(&v) - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn series_exp() {
+        let s = series(&p("exp(x)"), "x", 0.0, 4).unwrap();
+        assert_eq!(s.to_string(), "1 + x + 1/2 * x ^ 2 + 1/6 * x ^ 3");
+    }
+
+    #[test]
+    fn sums_and_products() {
+        let s = sum_series(&p("k"), "k", 1, 10, &Env::new(), &Context::default()).unwrap();
+        assert_eq!(s.to_string(), "55");
+        let pr = product_series(&p("k"), "k", 1, 5, &Env::new(), &Context::default()).unwrap();
+        assert_eq!(pr.to_string(), "120");
+    }
+
+    #[test]
+    fn eigenvalues_diagonal_and_rotation() {
+        let mut ev = eigenvalues(&[vec![2.0, 0.0], vec![0.0, 3.0]]).unwrap();
+        ev.sort_by(|a, b| a.re.partial_cmp(&b.re).unwrap());
+        assert!((ev[0].re - 2.0).abs() < 1e-8 && ev[0].im.abs() < 1e-8);
+        assert!((ev[1].re - 3.0).abs() < 1e-8 && ev[1].im.abs() < 1e-8);
+        let ev = eigenvalues(&[vec![0.0, -1.0], vec![1.0, 0.0]]).unwrap();
+        assert!(ev
+            .iter()
+            .any(|e| e.re.abs() < 1e-8 && (e.im - 1.0).abs() < 1e-8));
+        assert!(ev
+            .iter()
+            .any(|e| e.re.abs() < 1e-8 && (e.im + 1.0).abs() < 1e-8));
+    }
+
+    #[test]
+    fn ode_rk4() {
+        // dy/dx = x, y(0)=0  =>  y(1) = 0.5
+        let pts = solve_ode(&p("x"), "x", "y", 0.0, 0.0, 1.0, 100, &Context::default()).unwrap();
+        assert!((pts.last().unwrap().1 - 0.5).abs() < 1e-9);
+        // dy/dx = y, y(0)=1  =>  y(1) = e
+        let pts = solve_ode(&p("y"), "x", "y", 0.0, 1.0, 1.0, 200, &Context::default()).unwrap();
+        assert!((pts.last().unwrap().1 - std::f64::consts::E).abs() < 1e-6);
+    }
+}

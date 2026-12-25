@@ -126,6 +126,24 @@ impl Calculator {
         Ok(())
     }
 
+    /// Parse `input` as `name: <RPN tokens>` and store it as a program.
+    /// On a parse error nothing is stored.
+    pub fn define_program_from_str(&mut self, input: &str) -> Result<(), CalcError> {
+        let program = crate::programs::parse_program(input)?;
+        self.env.define_program(program);
+        Ok(())
+    }
+
+    /// Run a stored program on this calculator's stack.
+    pub fn run_program(&mut self, name: &str) -> Result<(), CalcError> {
+        let program = self
+            .env
+            .lookup_program(name)
+            .cloned()
+            .ok_or_else(|| CalcError::UndefinedFunction(format!("program {name}")))?;
+        crate::programs::execute_program(&program, self)
+    }
+
     /// Pop the top of the stack and store it as variable `name`. On
     /// underflow nothing is defined.
     pub fn store(&mut self, name: &str) -> Result<(), CalcError> {
@@ -159,12 +177,7 @@ mod tests {
     }
 
     fn display(value: &Value) -> String {
-        match value {
-            Value::Rational(r) => r.to_string(),
-            Value::Real(r) => r.to_string(),
-            Value::Text(text) => text.clone(),
-            Value::Bool(b) => b.to_string(),
-        }
+        value.to_string()
     }
 
     fn top(calc: &Calculator) -> String {

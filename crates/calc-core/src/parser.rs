@@ -13,6 +13,7 @@ fn parse_error(pos: usize, message: impl Into<String>) -> CalcError {
 enum Token {
     Number(String),
     Ident(String),
+    Text(String),
     Plus,
     Minus,
     Star,
@@ -20,6 +21,8 @@ enum Token {
     Caret,
     LParen,
     RParen,
+    LBracket,
+    RBracket,
     Comma,
     Eq,
 }
@@ -69,6 +72,33 @@ fn tokenize(input: &str) -> Result<Vec<(Token, usize)>, CalcError> {
             '=' => {
                 tokens.push((Token::Eq, pos));
                 i += 1;
+            }
+            '[' => {
+                tokens.push((Token::LBracket, pos));
+                i += 1;
+            }
+            ']' => {
+                tokens.push((Token::RBracket, pos));
+                i += 1;
+            }
+            '"' => {
+                let start = pos;
+                let mut text = String::new();
+                i += 1;
+                let mut closed = false;
+                while i < chars.len() {
+                    if chars[i].1 == '"' {
+                        closed = true;
+                        i += 1;
+                        break;
+                    }
+                    text.push(chars[i].1);
+                    i += 1;
+                }
+                if !closed {
+                    return Err(parse_error(start, "unterminated string literal"));
+                }
+                tokens.push((Token::Text(text), start));
             }
             _ if c.is_ascii_digit()
                 || (c == '.' && i + 1 < chars.len() && chars[i + 1].1.is_ascii_digit()) =>
@@ -302,6 +332,40 @@ impl Parser {
                         _ => Ok(Expr::Variable(name)),
                     }
                 }
+            }
+            Some((Token::Text(text), _)) => Ok(Expr::Text(text)),
+            Some((Token::LBracket, _)) => {
+                // Matrix literal: [[expr, ...], [expr, ...]]
+                let mut rows: Vec<Vec<Expr>> = Vec::new();
+                loop {
+                    self.expect(&Token::LBracket, "'[' starting matrix row")?;
+                    let mut row = Vec::new();
+                    loop {
+                        row.push(self.parse_expr()?);
+                        match self.next() {
+                            Some((Token::Comma, _)) => {}
+                            Some((Token::RBracket, _)) => break,
+                            _ => {
+                                return Err(parse_error(
+                                    self.peek_pos(),
+                                    "expected ',' or ']' in matrix row",
+                                ));
+                            }
+                        }
+                    }
+                    rows.push(row);
+                    match self.next() {
+                        Some((Token::Comma, _)) => {}
+                        Some((Token::RBracket, _)) => break,
+                        _ => {
+                            return Err(parse_error(
+                                self.peek_pos(),
+                                "expected ',' or ']' after matrix row",
+                            ));
+                        }
+                    }
+                }
+                Ok(Expr::Matrix(rows))
             }
             Some((Token::LParen, _)) => {
                 let inner = self.parse_expr()?;

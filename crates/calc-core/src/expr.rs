@@ -54,6 +54,10 @@ pub enum Expr {
         name: String,
         args: Vec<Expr>,
     },
+    /// String literal, e.g. `"km"`.
+    Text(String),
+    /// Matrix literal, e.g. `[[1, 2], [3, 4]]`.
+    Matrix(Vec<Vec<Expr>>),
 }
 
 /// A user-defined function: `name(params) = body`.
@@ -132,6 +136,24 @@ impl fmt::Display for Expr {
                     fmt::Display::fmt(arg, f)?;
                 }
                 f.write_str(")")
+            }
+            Expr::Text(s) => write!(f, "\"{s}\""),
+            Expr::Matrix(rows) => {
+                write!(f, "[")?;
+                for (i, row) in rows.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "[")?;
+                    for (j, cell) in row.iter().enumerate() {
+                        if j > 0 {
+                            f.write_str(", ")?;
+                        }
+                        fmt::Display::fmt(cell, f)?;
+                    }
+                    write!(f, "]")?;
+                }
+                write!(f, "]")
             }
         }
     }
