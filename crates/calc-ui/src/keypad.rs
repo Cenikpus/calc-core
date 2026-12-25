@@ -23,6 +23,8 @@ pub enum CursorDir {
 pub enum KeyAction {
     Digit(char),
     Dot,
+    LParen,
+    RParen,
     Op(BinOp),
     Enter,
     Del,
@@ -215,8 +217,8 @@ pub fn keypad() -> Vec<Vec<Key>> {
             k("NXT", AppNoop("NXT"), Normal, None, None),
         ],
         vec![
-            k("UP", AppNoop("UP"), Normal, None, None),
-            k("HOME", AppNoop("HOME"), Normal, None, None),
+            k("(", LParen, Normal, None, None),
+            k(")", RParen, Normal, None, None),
             k("DEF", AppNoop("DEF"), Normal, None, None),
             k("RCL", Recall, Normal, None, None),
             k("GRAPH", SoftMenuAction::Graph.into(), Normal, None, None),

@@ -95,14 +95,15 @@ impl CalcApp {
                 // An expression in x cannot be evaluated without a
                 // value for x: plot it instead of losing it.
                 if matches!(e, calc_core::error::CalcError::UndefinedVariable(_)) {
-                    if let Ok(expr) = parser::parse(&text) {
+                    let balanced = balance_parens(&text);
+                    if let Ok(expr) = parser::parse(&balanced) {
                         if contains_var(&expr, "x") {
                             self.plots.push(PlotEntry {
-                                label: text.clone(),
-                                expr: text.clone(),
+                                label: balanced.clone(),
+                                expr: balanced.clone(),
                             });
                             self.tab = Tab::Graph;
-                            self.status = format!("Plotted {text}");
+                            self.status = format!("Plotted {balanced}");
                             return true;
                         }
                     }
@@ -123,6 +124,8 @@ impl CalcApp {
                     self.entry.push('.');
                 }
             }
+            KeyAction::LParen => self.entry.push('('),
+            KeyAction::RParen => self.entry.push(')'),
             // f/g toggle: pressing the armed shift again returns to
             // the default (unshifted) functions.
             KeyAction::ShiftF => {
@@ -389,13 +392,17 @@ impl CalcApp {
             SoftMenu::Graph => match idx {
                 0 => {
                     if !self.entry.trim().is_empty() {
-                        let label = self.entry.clone();
-                        self.plots.push(PlotEntry {
-                            label: label.clone(),
-                            expr: label,
-                        });
-                        self.entry.clear();
-                        self.status = "Plot added".to_string();
+                        let balanced = balance_parens(&self.entry);
+                        if parser::parse(&balanced).is_ok() {
+                            self.plots.push(PlotEntry {
+                                label: balanced.clone(),
+                                expr: balanced,
+                            });
+                            self.entry.clear();
+                            self.status = "Plot added".to_string();
+                        } else {
+                            self.status = format!("Error: could not parse {}", self.entry);
+                        }
                     }
                 }
                 1 => {
@@ -851,6 +858,23 @@ fn draw_legend(
         egui::FontId::proportional(size * 0.72),
         color,
     );
+}
+
+/// Append `)` for every unclosed `(` (ignoring parens in strings).
+fn balance_parens(text: &str) -> String {
+    let mut depth: i32 = 0;
+    for ch in text.chars() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = (depth - 1).max(0),
+            _ => {}
+        }
+    }
+    let mut out = text.to_string();
+    for _ in 0..depth {
+        out.push(')');
+    }
+    out
 }
 
 /// Does `expr` reference variable `name`?
@@ -1351,6 +1375,14 @@ mod tests {
         assert_eq!(app.plots.len(), 1);
         assert_eq!(app.plots[0].expr, "sin(2x + 3)");
         assert!(app.entry.is_empty());
+    }
+
+    #[test]
+    fn balance_parens_closes_unbalanced() {
+        assert_eq!(balance_parens("sin(x"), "sin(x)");
+        assert_eq!(balance_parens("((x+1"), "((x+1))");
+        assert_eq!(balance_parens("x+1"), "x+1");
+        assert_eq!(balance_parens("sin(x))"), "sin(x))");
     }
 
     #[test]
