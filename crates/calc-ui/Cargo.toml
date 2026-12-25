@@ -1,0 +1,10 @@
+[package]
+name = "calc-ui"
+version = "0.1.0"
+edition = "2021"
+description = "HP-48GX-style graphing calculator UI (egui)"
+license = "GPL-3.0"
+
+[dependencies]
+eframe = "0.32"
+calc-core = { path = "../calc-core" }

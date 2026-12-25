@@ -1,0 +1,787 @@
+//! Calculator application state and UI (layout B: keypad left,
+//! graph/CAS/history right).
+
+use calc_core::cas;
+use calc_core::eval::{AngleMode, Value};
+use calc_core::expr::BinOp;
+use calc_core::graph::{sample_curve, Curve, Viewport};
+use calc_core::number::Precision;
+use calc_core::parser;
+use calc_core::stack::Calculator;
+use calc_core::workspace::{load_workspace, save_workspace_with_sources};
+use eframe::egui;
+use std::collections::BTreeMap;
+use std::time::Instant;
+
+use crate::keypad::{keypad, KeyAction, KeyKind, SoftMenu};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Tab {
+    #[default]
+    Graph,
+    Cas,
+    History,
+}
+
+#[derive(Debug, Clone)]
+pub struct PlotEntry {
+    pub label: String,
+    pub expr: String,
+}
+
+pub struct CalcApp {
+    pub calc: Calculator,
+    pub entry: String,
+    pub shift: bool,
+    pub soft_menu: SoftMenu,
+    pub history: Vec<String>,
+    pub tab: Tab,
+    pub viewport: Viewport,
+    pub plots: Vec<PlotEntry>,
+    pub cas_input: String,
+    pub cas_result: String,
+    pub precision_digits: u32,
+    pub angle_degrees: bool,
+    pub path: String,
+    pub status: String,
+    pub program_sources: BTreeMap<String, String>,
+    dirty: bool,
+    last_autosave: Instant,
+}
+
+impl Default for CalcApp {
+    fn default() -> Self {
+        CalcApp {
+            calc: Calculator::new(),
+            entry: String::new(),
+            shift: false,
+            soft_menu: SoftMenu::default(),
+            history: Vec::new(),
+            tab: Tab::default(),
+            viewport: Viewport::default(),
+            plots: Vec::new(),
+            cas_input: String::new(),
+            cas_result: String::new(),
+            precision_digits: 34,
+            angle_degrees: false,
+            path: "workspace.json".to_string(),
+            status: "Ready".to_string(),
+            program_sources: BTreeMap::new(),
+            dirty: false,
+            last_autosave: Instant::now(),
+        }
+    }
+}
+
+impl CalcApp {
+    fn mark_dirty(&mut self) {
+        self.dirty = true;
+    }
+
+    fn flush_entry(&mut self) -> bool {
+        if self.entry.trim().is_empty() {
+            return true;
+        }
+        let text = std::mem::take(&mut self.entry);
+        match self.calc.enter_expr(&text) {
+            Ok(v) => {
+                self.history.push(format!("{text} = {v}"));
+                self.status = format!("{v}");
+                true
+            }
+            Err(e) => {
+                self.status = format!("Error: {e}");
+                false
+            }
+        }
+    }
+
+    pub fn apply_key(&mut self, action: KeyAction) {
+        match action {
+            KeyAction::Digit(d) => self.entry.push(d),
+            KeyAction::Dot => {
+                if !self.entry.contains('.') {
+                    self.entry.push('.');
+                }
+            }
+            KeyAction::Shift => self.shift = !self.shift,
+            KeyAction::Enter => {
+                self.flush_entry();
+            }
+            KeyAction::Del => {
+                self.entry.pop();
+            }
+            KeyAction::Clear => {
+                self.entry.clear();
+                self.calc.clear();
+                self.status = "Cleared".to_string();
+            }
+            KeyAction::Neg => {
+                if self.entry.starts_with('-') {
+                    self.entry.remove(0);
+                } else if !self.entry.is_empty() {
+                    self.entry.insert(0, '-');
+                } else if let Ok(v) = self.calc.pop() {
+                    let _ = self.calc.enter_expr(&format!("-({v})"));
+                }
+            }
+            KeyAction::Pi => self.entry.push_str("pi"),
+            KeyAction::E => self.entry.push('e'),
+            KeyAction::Sin => self.entry.push_str("sin("),
+            KeyAction::Cos => self.entry.push_str("cos("),
+            KeyAction::Tan => self.entry.push_str("tan("),
+            KeyAction::Ln => self.entry.push_str("ln("),
+            KeyAction::Exp => self.entry.push_str("exp("),
+            KeyAction::Abs => self.entry.push_str("abs("),
+            KeyAction::Sqrt => {
+                if !self.entry.trim().is_empty() {
+                    self.flush_entry();
+                }
+                match self.calc.unary("sqrt") {
+                    Ok(v) => self.status = format!("{v}"),
+                    Err(e) => self.status = format!("Error: {e}"),
+                }
+            }
+            KeyAction::X2 => {
+                if !self.entry.trim().is_empty() {
+                    self.flush_entry();
+                }
+                self.calc.enter(Value::Rational(
+                    calc_core::number::Rational::from_i64(2, 1).unwrap(),
+                ));
+                match self.calc.binary(BinOp::Pow) {
+                    Ok(v) => self.status = format!("{v}"),
+                    Err(e) => self.status = format!("Error: {e}"),
+                }
+            }
+            KeyAction::Yx => {
+                // Entry is the exponent; stack top is the base.
+                if self.flush_entry() {
+                    match self.calc.binary(BinOp::Pow) {
+                        Ok(v) => self.status = format!("{v}"),
+                        Err(e) => self.status = format!("Error: {e}"),
+                    }
+                }
+            }
+            KeyAction::Op(op) => {
+                if self.flush_entry() {
+                    match self.calc.binary(op) {
+                        Ok(v) => self.status = format!("{v}"),
+                        Err(e) => self.status = format!("Error: {e}"),
+                    }
+                }
+            }
+            KeyAction::Soft(idx) => self.apply_soft(idx),
+            KeyAction::DefineFn => {
+                let src = std::mem::take(&mut self.entry);
+                if !src.contains('=') {
+                    self.status =
+                        "Enter a definition like f(x) = x ^ 2 in the entry line".to_string();
+                } else if let Err(e) = self.calc.define_function_from_str(&src) {
+                    self.status = format!("Error: {e}");
+                } else {
+                    self.status = format!("Defined {src}");
+                }
+                self.mark_dirty();
+            }
+            KeyAction::DefineProg => {
+                let src = std::mem::take(&mut self.entry);
+                if src.trim().is_empty() {
+                    self.status = "Enter a program like name: 1 2 + in the entry line".to_string();
+                } else if let Err(e) = self.calc.define_program_from_str(&src) {
+                    self.status = format!("Error: {e}");
+                } else {
+                    if let Some(name) = src.split(':').next() {
+                        self.program_sources
+                            .insert(name.trim().to_string(), src.clone());
+                    }
+                    self.status = format!("Defined program {src}");
+                }
+                self.mark_dirty();
+            }
+            KeyAction::RunProg => {
+                let name = std::mem::take(&mut self.entry);
+                match self.calc.run_program(name.trim()) {
+                    Ok(()) => self.status = "Program finished".to_string(),
+                    Err(e) => self.status = format!("Error: {e}"),
+                }
+                self.mark_dirty();
+            }
+            KeyAction::Store => {
+                let name = std::mem::take(&mut self.entry);
+                match self.calc.store(name.trim()) {
+                    Ok(()) => self.status = "Stored".to_string(),
+                    Err(e) => self.status = format!("Error: {e}"),
+                }
+                self.mark_dirty();
+            }
+            KeyAction::Recall => {
+                let name = std::mem::take(&mut self.entry);
+                match self.calc.env.lookup_variable(name.trim()) {
+                    Ok(v) => {
+                        self.calc.enter(v.clone());
+                        self.status = format!("{v}");
+                    }
+                    Err(e) => self.status = format!("Error: {e}"),
+                }
+            }
+        }
+        self.mark_dirty();
+    }
+
+    fn apply_soft(&mut self, idx: usize) {
+        match self.soft_menu {
+            SoftMenu::Calc => match idx {
+                0 => {} // ALPHA: no-op placeholder
+                1 => self.apply_key(KeyAction::Store),
+                2 => self.apply_key(KeyAction::Recall),
+                3 => self.apply_key(KeyAction::DefineFn),
+                4 => self.apply_key(KeyAction::DefineProg),
+                _ => {}
+            },
+            SoftMenu::Trig => match idx {
+                0 => self.entry.push_str("sin("),
+                1 => self.entry.push_str("cos("),
+                2 => self.entry.push_str("tan("),
+                3 => self.apply_key(KeyAction::X2),
+                4 => self.apply_key(KeyAction::Sqrt),
+                _ => {}
+            },
+            SoftMenu::Cas => {
+                let input = if self.cas_input.trim().is_empty() {
+                    self.entry.clone()
+                } else {
+                    self.cas_input.clone()
+                };
+                if input.trim().is_empty() {
+                    self.status = "Enter an expression for the CAS first".to_string();
+                    return;
+                }
+                self.cas_input = input.clone();
+                self.cas_op(idx);
+                self.tab = Tab::Cas;
+            }
+            SoftMenu::Graph => match idx {
+                0 => {
+                    if !self.entry.trim().is_empty() {
+                        let label = self.entry.clone();
+                        self.plots.push(PlotEntry {
+                            label: label.clone(),
+                            expr: label,
+                        });
+                        self.entry.clear();
+                        self.status = "Plot added".to_string();
+                    }
+                }
+                1 => {
+                    if !self.entry.trim().is_empty() {
+                        match parser::parse(&self.entry).and_then(|e| {
+                            calc_core::graph::find_roots(
+                                &e,
+                                &self.viewport,
+                                &self.calc.env,
+                                &self.calc.ctx,
+                            )
+                        }) {
+                            Ok(roots) => {
+                                let vals: Vec<String> =
+                                    roots.iter().map(|r| format!("{r:.6}")).collect();
+                                self.status = format!("Roots: {}", vals.join(", "));
+                            }
+                            Err(e) => self.status = format!("Error: {e}"),
+                        }
+                    }
+                }
+                2 => self.zoom(0.5),
+                3 => self.zoom(2.0),
+                4 => self.viewport = Viewport::default(),
+                _ => {}
+            },
+            SoftMenu::Programs => match idx {
+                0 => self.apply_key(KeyAction::DefineProg),
+                1 => self.apply_key(KeyAction::RunProg),
+                2 => self.save(),
+                3 => self.load(),
+                4 => self.autosave(true),
+                _ => {}
+            },
+        }
+    }
+
+    fn zoom(&mut self, factor: f64) {
+        let cx = 0.5 * (self.viewport.xmin + self.viewport.xmax);
+        let cy = 0.5 * (self.viewport.ymin + self.viewport.ymax);
+        let hx = 0.5 * (self.viewport.xmax - self.viewport.xmin) * factor;
+        let hy = 0.5 * (self.viewport.ymax - self.viewport.ymin) * factor;
+        self.viewport = Viewport {
+            xmin: cx - hx,
+            xmax: cx + hx,
+            ymin: cy - hy,
+            ymax: cy + hy,
+        };
+    }
+
+    fn autosave(&mut self, force: bool) {
+        if !self.dirty && !force {
+            return;
+        }
+        if !force && self.last_autosave.elapsed().as_secs() < 1 {
+            return;
+        }
+        if save_workspace_with_sources(
+            &self.path,
+            &self.calc,
+            &self.plot_strings(),
+            &self.program_sources,
+        )
+        .is_ok()
+        {
+            self.dirty = false;
+            self.last_autosave = Instant::now();
+        }
+    }
+
+    fn plot_strings(&self) -> Vec<String> {
+        self.plots
+            .iter()
+            .map(|p| format!("function: {}", p.expr))
+            .collect()
+    }
+
+    fn save(&mut self) {
+        match save_workspace_with_sources(
+            &self.path,
+            &self.calc,
+            &self.plot_strings(),
+            &self.program_sources,
+        ) {
+            Ok(()) => {
+                self.status = format!("Saved to {}", self.path);
+                self.dirty = false;
+            }
+            Err(e) => self.status = format!("Error: {e}"),
+        }
+    }
+
+    fn load(&mut self) {
+        match load_workspace(&self.path) {
+            Ok((calc, plots)) => {
+                self.calc = calc;
+                self.plots = plots
+                    .iter()
+                    .filter_map(|s| {
+                        s.strip_prefix("function: ").map(|expr| PlotEntry {
+                            label: expr.to_string(),
+                            expr: expr.to_string(),
+                        })
+                    })
+                    .collect();
+                self.status = format!("Loaded from {}", self.path);
+            }
+            Err(e) => self.status = format!("Error: {e}"),
+        }
+    }
+
+    fn apply_keyboard(&mut self, ui: &mut egui::Ui) {
+        let pressed: Vec<egui::Key> = ui.input(|i| {
+            [
+                egui::Key::Num0,
+                egui::Key::Num1,
+                egui::Key::Num2,
+                egui::Key::Num3,
+                egui::Key::Num4,
+                egui::Key::Num5,
+                egui::Key::Num6,
+                egui::Key::Num7,
+                egui::Key::Num8,
+                egui::Key::Num9,
+                egui::Key::Period,
+                egui::Key::Enter,
+                egui::Key::Backspace,
+                egui::Key::Escape,
+                egui::Key::Plus,
+                egui::Key::Minus,
+                egui::Key::Slash,
+            ]
+            .into_iter()
+            .filter(|k| i.key_pressed(*k))
+            .collect()
+        });
+        for key in pressed {
+            match key {
+                egui::Key::Num0 => self.entry.push('0'),
+                egui::Key::Num1 => self.entry.push('1'),
+                egui::Key::Num2 => self.entry.push('2'),
+                egui::Key::Num3 => self.entry.push('3'),
+                egui::Key::Num4 => self.entry.push('4'),
+                egui::Key::Num5 => self.entry.push('5'),
+                egui::Key::Num6 => self.entry.push('6'),
+                egui::Key::Num7 => self.entry.push('7'),
+                egui::Key::Num8 => self.entry.push('8'),
+                egui::Key::Num9 => self.entry.push('9'),
+                egui::Key::Period => {
+                    if !self.entry.contains('.') {
+                        self.entry.push('.');
+                    }
+                }
+                egui::Key::Enter => {
+                    self.flush_entry();
+                }
+                egui::Key::Backspace => {
+                    self.entry.pop();
+                }
+                egui::Key::Escape => {
+                    self.entry.clear();
+                }
+                egui::Key::Plus => self.apply_key(KeyAction::Op(BinOp::Add)),
+                egui::Key::Minus => self.apply_key(KeyAction::Op(BinOp::Sub)),
+                egui::Key::Slash => self.apply_key(KeyAction::Op(BinOp::Div)),
+                _ => {}
+            }
+        }
+        self.mark_dirty();
+    }
+}
+
+impl eframe::App for CalcApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        egui::SidePanel::left("keypad")
+            .resizable(true)
+            .default_width(340.0)
+            .show(ctx, |ui| self.keypad_panel(ui));
+        egui::CentralPanel::default().show(ctx, |ui| {
+            self.apply_keyboard(ui);
+            self.right_panel(ui);
+        });
+        self.autosave(false);
+    }
+}
+
+impl CalcApp {
+    fn keypad_panel(&mut self, ui: &mut egui::Ui) {
+        ui.heading("HP-48GX");
+        // LCD stack display.
+        egui::Frame::new()
+            .fill(egui::Color32::from_rgb(185, 198, 166))
+            .inner_margin(egui::Margin::symmetric(8, 6))
+            .show(ui, |ui| {
+                ui.style_mut().override_font_id = Some(egui::FontId::monospace(14.0));
+                let top: Vec<&Value> = self.calc.stack.iter().rev().take(4).collect();
+                for (i, v) in top.iter().enumerate() {
+                    ui.label(format!("{}: {v}", top.len() - i));
+                }
+                if top.is_empty() {
+                    ui.label("—");
+                }
+                ui.separator();
+                ui.label(if self.entry.is_empty() {
+                    " ".to_string()
+                } else {
+                    self.entry.clone()
+                });
+            });
+        // Soft menu.
+        ui.horizontal(|ui| {
+            for (i, label) in SoftMenu::Calc.labels().iter().enumerate() {
+                if ui.button(*label).clicked() {
+                    self.apply_soft(i);
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            for (menu, label) in [
+                (SoftMenu::Calc, "CALC"),
+                (SoftMenu::Trig, "TRIG"),
+                (SoftMenu::Cas, "CAS"),
+                (SoftMenu::Graph, "GRAPH"),
+                (SoftMenu::Programs, "PROG"),
+            ] {
+                if ui.selectable_label(self.soft_menu == menu, label).clicked() {
+                    self.soft_menu = menu;
+                }
+            }
+        });
+        // Keypad grid.
+        egui::Grid::new("keypad")
+            .num_columns(6)
+            .spacing(egui::vec2(4.0, 4.0))
+            .show(ui, |ui| {
+                for key in keypad() {
+                    let fill = match key.kind {
+                        KeyKind::Normal => egui::Color32::from_rgb(216, 216, 216),
+                        KeyKind::Blue => egui::Color32::from_rgb(157, 184, 216),
+                        KeyKind::Dark => egui::Color32::from_rgb(34, 34, 34),
+                        KeyKind::Red => egui::Color32::from_rgb(204, 51, 51),
+                    };
+                    let text_color = if matches!(key.kind, KeyKind::Dark | KeyKind::Red) {
+                        egui::Color32::WHITE
+                    } else {
+                        egui::Color32::BLACK
+                    };
+                    let label = if self.shift && key.shifted_label != key.label {
+                        key.shifted_label
+                    } else {
+                        key.label
+                    };
+                    let response = ui.add(
+                        egui::Button::new(egui::RichText::new(label).color(text_color))
+                            .min_size(egui::vec2(46.0, 34.0))
+                            .fill(fill),
+                    );
+                    if response.clicked() {
+                        self.apply_key(key.action.clone());
+                    }
+                }
+            });
+        ui.separator();
+        ui.label(&self.status);
+    }
+
+    fn right_panel(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.tab, Tab::Graph, "Graph");
+            ui.selectable_value(&mut self.tab, Tab::Cas, "CAS");
+            ui.selectable_value(&mut self.tab, Tab::History, "History");
+        });
+        match self.tab {
+            Tab::Graph => self.graph_panel(ui),
+            Tab::Cas => self.cas_panel(ui),
+            Tab::History => {
+                for line in self.history.iter().rev() {
+                    ui.label(line);
+                }
+                if self.history.is_empty() {
+                    ui.label("No history yet.");
+                }
+            }
+        }
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label("Precision:");
+            let choices = [
+                (0, "Double"),
+                (25, "25"),
+                (34, "34"),
+                (50, "50"),
+                (100, "100"),
+            ];
+            for (digits, label) in choices {
+                if ui
+                    .selectable_label(self.precision_digits == digits, label)
+                    .clicked()
+                {
+                    self.precision_digits = digits;
+                    self.calc.ctx.precision = if digits == 0 {
+                        Precision::Double
+                    } else {
+                        Precision::from_digits(digits).unwrap_or(Precision::DEFAULT)
+                    };
+                }
+            }
+            ui.label("Angle:");
+            ui.selectable_value(&mut self.angle_degrees, false, "Radians");
+            ui.selectable_value(&mut self.angle_degrees, true, "Degrees");
+            if self.angle_degrees != matches!(self.calc.ctx.angle_mode, AngleMode::Degrees) {
+                self.calc.ctx.angle_mode = if self.angle_degrees {
+                    AngleMode::Degrees
+                } else {
+                    AngleMode::Radians
+                };
+            }
+            ui.label("Path:");
+            ui.text_edit_singleline(&mut self.path);
+        });
+    }
+
+    fn graph_panel(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label("x:");
+            ui.add(egui::DragValue::new(&mut self.viewport.xmin));
+            ui.label("..");
+            ui.add(egui::DragValue::new(&mut self.viewport.xmax));
+            ui.label("y:");
+            ui.add(egui::DragValue::new(&mut self.viewport.ymin));
+            ui.label("..");
+            ui.add(egui::DragValue::new(&mut self.viewport.ymax));
+            if ui.button("Reset").clicked() {
+                self.viewport = Viewport::default();
+            }
+        });
+        let available = ui.available_rect_before_wrap();
+        let (rect, response) = ui.allocate_exact_size(available.size(), egui::Sense::hover());
+        let painter = ui.painter().clone();
+        painter.rect_filled(rect, 4.0, egui::Color32::from_rgb(247, 251, 255));
+        let to_screen = |x: f64, y: f64| {
+            egui::pos2(
+                rect.left()
+                    + ((x - self.viewport.xmin) / (self.viewport.xmax - self.viewport.xmin)
+                        * rect.width() as f64) as f32,
+                rect.bottom()
+                    - ((y - self.viewport.ymin) / (self.viewport.ymax - self.viewport.ymin)
+                        * rect.height() as f64) as f32,
+            )
+        };
+        // Axes.
+        if self.viewport.xmin < 0.0 && self.viewport.xmax > 0.0 {
+            let p = to_screen(0.0, 0.0);
+            painter.line_segment(
+                [egui::pos2(p.x, rect.top()), egui::pos2(p.x, rect.bottom())],
+                egui::Stroke::new(1.0_f32, egui::Color32::GRAY),
+            );
+        }
+        if self.viewport.ymin < 0.0 && self.viewport.ymax > 0.0 {
+            let p = to_screen(0.0, 0.0);
+            painter.line_segment(
+                [egui::pos2(rect.left(), p.y), egui::pos2(rect.right(), p.y)],
+                egui::Stroke::new(1.0_f32, egui::Color32::GRAY),
+            );
+        }
+        let colors = [
+            egui::Color32::from_rgb(21, 101, 192),
+            egui::Color32::from_rgb(198, 40, 40),
+            egui::Color32::from_rgb(46, 125, 50),
+            egui::Color32::from_rgb(194, 124, 0),
+        ];
+        let mut trace_text = String::new();
+        for (idx, plot) in self.plots.iter().enumerate() {
+            let Ok(expr) = parser::parse(&plot.expr) else {
+                continue;
+            };
+            let Ok(lines) = sample_curve(
+                &Curve::Function(expr),
+                &self.viewport,
+                &self.calc.env,
+                &self.calc.ctx,
+            ) else {
+                continue;
+            };
+            let color = colors[idx % colors.len()];
+            for line in &lines {
+                for pair in line.windows(2) {
+                    painter.line_segment(
+                        [
+                            to_screen(pair[0].x, pair[0].y),
+                            to_screen(pair[1].x, pair[1].y),
+                        ],
+                        egui::Stroke::new(2.0_f32, color),
+                    );
+                }
+            }
+            if let Some(pointer) = response.hover_pos() {
+                if let Some(nearest) = lines.iter().flat_map(|l| l.iter()).min_by(|a, b| {
+                    let da = (to_screen(a.x, a.y) - pointer).length();
+                    let db = (to_screen(b.x, b.y) - pointer).length();
+                    da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+                }) {
+                    trace_text = format!("{}: ({:.4}, {:.4})", plot.label, nearest.x, nearest.y);
+                }
+            }
+        }
+        if !trace_text.is_empty() {
+            ui.label(trace_text);
+        }
+        ui.horizontal(|ui| {
+            if ui.button("Clear plots").clicked() {
+                self.plots.clear();
+            }
+        });
+    }
+
+    fn cas_panel(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label("Expression:");
+            ui.text_edit_singleline(&mut self.cas_input);
+        });
+        ui.horizontal(|ui| {
+            if ui.button("d/dx").clicked() {
+                self.cas_op(0);
+            }
+            if ui.button("∫").clicked() {
+                self.cas_op(1);
+            }
+            if ui.button("simplify").clicked() {
+                self.cas_op(2);
+            }
+            if ui.button("expand").clicked() {
+                self.cas_op(3);
+            }
+            if ui.button("factor").clicked() {
+                self.cas_op(4);
+            }
+        });
+        ui.horizontal(|ui| {
+            if ui.button("solve").clicked() {
+                match parser::parse(&self.cas_input).and_then(|e| cas::solve(&e, "x")) {
+                    Ok(roots) => {
+                        self.cas_result = roots
+                            .iter()
+                            .map(|r| r.to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    }
+                    Err(e) => self.cas_result = format!("Error: {e}"),
+                }
+            }
+            if ui.button("limit x→0").clicked() {
+                match parser::parse(&self.cas_input).and_then(|e| cas::limit(&e, "x", 0.0)) {
+                    Ok(v) => self.cas_result = v.to_string(),
+                    Err(e) => self.cas_result = format!("Error: {e}"),
+                }
+            }
+            if ui.button("series (4 terms)").clicked() {
+                match parser::parse(&self.cas_input).and_then(|e| cas::series(&e, "x", 0.0, 4)) {
+                    Ok(s) => self.cas_result = s.to_string(),
+                    Err(e) => self.cas_result = format!("Error: {e}"),
+                }
+            }
+        });
+        ui.label(&self.cas_result);
+    }
+
+    fn cas_op(&mut self, idx: usize) {
+        let input = self.cas_input.clone();
+        let parsed = match parser::parse(&input) {
+            Ok(e) => e,
+            Err(e) => {
+                self.cas_result = format!("Error: {e}");
+                return;
+            }
+        };
+        let result = match idx {
+            0 => cas::differentiate(&parsed, "x"),
+            1 => cas::integrate(&parsed, "x"),
+            2 => cas::simplify(&parsed),
+            3 => cas::expand(&parsed),
+            4 => cas::factor(&parsed),
+            _ => unreachable!(),
+        };
+        self.cas_result = result
+            .map(|e| e.to_string())
+            .unwrap_or_else(|e| format!("Error: {e}"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keyboard_entry_evaluates() {
+        let mut app = CalcApp {
+            entry: "2 + 3 * 4".to_string(),
+            ..Default::default()
+        };
+        app.apply_key(KeyAction::Enter);
+        assert_eq!(app.history.last().unwrap(), "2 + 3 * 4 = 14");
+    }
+
+    #[test]
+    fn op_flushes_entry_and_applies() {
+        let mut app = CalcApp::default();
+        app.apply_key(KeyAction::Digit('3'));
+        app.apply_key(KeyAction::Enter);
+        app.apply_key(KeyAction::Digit('4'));
+        app.apply_key(KeyAction::Op(BinOp::Add));
+        assert_eq!(app.status, "7");
+    }
+}
