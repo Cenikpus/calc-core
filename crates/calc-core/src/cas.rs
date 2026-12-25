@@ -576,6 +576,115 @@ pub fn factor(expr: &Expr) -> Result<Expr, CalcError> {
 
 // ---------- simplify ----------
 
+/// Simplify a quotient of two polynomials by cancelling common
+/// rational linear factors: `(x^2 - 9) / (x^2 + 5x + 6)` becomes
+/// `(x - 3) / (x + 2)`. Returns `None` when neither side is a
+/// polynomial in the same variable.
+fn poly_div_simplify(numerator: &Expr, denominator: &Expr) -> Result<Option<Expr>, CalcError> {
+    let (Some(mut pa), Some(mut pb)) = (poly_from_expr(numerator)?, poly_from_expr(denominator)?)
+    else {
+        return Ok(None);
+    };
+    if !pa.var.is_empty() && !pb.var.is_empty() && pa.var != pb.var {
+        return Ok(None);
+    }
+    let var = if pa.var.is_empty() {
+        pb.var.clone()
+    } else {
+        pa.var.clone()
+    };
+    if var.is_empty() {
+        return Ok(None);
+    }
+    pa.var = var.clone();
+    pb.var = var.clone();
+    let (mut roots_a, rem_a) = find_rational_roots(&pa);
+    let (mut roots_b, rem_b) = find_rational_roots(&pb);
+    // Cancel common roots (one occurrence each).
+    let mut i = 0;
+    while i < roots_b.len() {
+        if let Some(pos) = roots_a.iter().position(|r| r == &roots_b[i]) {
+            roots_a.remove(pos);
+            roots_b.remove(i);
+        } else {
+            i += 1;
+        }
+    }
+    let mut num_parts: Vec<Expr> = Vec::new();
+    let mut den_parts: Vec<Expr> = Vec::new();
+    if rem_a.degree() == 0 {
+        if let Some(c) = rem_a.coeffs.first() {
+            if !rational_is_zero(c) && !rational_is_one(c) {
+                num_parts.push(rat(c.clone()));
+            }
+        }
+    } else {
+        num_parts.push(poly_to_expr(&rem_a));
+    }
+    if rem_b.degree() == 0 {
+        if let Some(c) = rem_b.coeffs.first() {
+            if !rational_is_zero(c) && !rational_is_one(c) {
+                den_parts.push(rat(c.clone()));
+            }
+        }
+    } else {
+        den_parts.push(poly_to_expr(&rem_b));
+    }
+    for r in &roots_a {
+        num_parts.push(if r.to_string().starts_with('-') {
+            bin(BinOp::Add, vexpr(&var), rat(r.neg()))
+        } else {
+            bin(BinOp::Sub, vexpr(&var), rat(r.clone()))
+        });
+    }
+    for r in &roots_b {
+        den_parts.push(if r.to_string().starts_with('-') {
+            bin(BinOp::Add, vexpr(&var), rat(r.neg()))
+        } else {
+            bin(BinOp::Sub, vexpr(&var), rat(r.clone()))
+        });
+    }
+    let product = |mut parts: Vec<Expr>| -> Option<Expr> {
+        if parts.is_empty() {
+            return None;
+        }
+        let mut result = parts.remove(0);
+        for p in parts {
+            result = bin(BinOp::Mul, result, p);
+        }
+        Some(result)
+    };
+    match (product(num_parts), product(den_parts)) {
+        (Some(n), Some(d)) => Ok(Some(bin(BinOp::Div, n, d))),
+        (Some(n), None) => Ok(Some(n)),
+        (None, Some(d)) => Ok(Some(bin(BinOp::Div, num(1), d))),
+        (None, None) => {
+            // Both sides fully cancelled to constants (or 1).
+            let ca = rem_a
+                .coeffs
+                .first()
+                .cloned()
+                .unwrap_or_else(|| num_rational(0));
+            let cb = rem_b
+                .coeffs
+                .first()
+                .cloned()
+                .unwrap_or_else(|| num_rational(1));
+            if rational_is_zero(&ca) {
+                return Ok(Some(num(0)));
+            }
+            if rational_is_zero(&cb) {
+                return Err(CalcError::DivisionByZero);
+            }
+            Ok(Some(rat(ca.div(&cb)?)))
+        }
+    }
+}
+
+fn num_rational(n: i64) -> Rational {
+    Rational::from_i64(n, 1).unwrap()
+}
+
 fn split_add(e: &Expr) -> Vec<Expr> {
     match e {
         Expr::BinOp {
@@ -661,6 +770,14 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
             }
             let mut result = parts.remove(0);
             for p in parts {
+                // Negative constants become subtraction, so `x - 1`
+                // does not display as `x + -1`.
+                if let Some(r) = is_number(&p) {
+                    if r.to_string().starts_with('-') {
+                        result = bin(BinOp::Sub, result, rat(r.neg()));
+                        continue;
+                    }
+                }
                 result = bin(BinOp::Add, result, p);
             }
             Ok(result)
@@ -668,6 +785,11 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
         Expr::BinOp { op, lhs, rhs } => {
             let l = simplify(lhs)?;
             let r = simplify(rhs)?;
+            if *op == BinOp::Div {
+                if let Some(simplified) = poly_div_simplify(&l, &r)? {
+                    return Ok(simplified);
+                }
+            }
             // Constant folding.
             if let (Some(a), Some(b)) = (is_number(&l), is_number(&r)) {
                 if *op == BinOp::Pow {
@@ -1448,6 +1570,15 @@ mod tests {
         assert_eq!(simplify(&p("2 * x + 3 * x")).unwrap().to_string(), "5 * x");
         assert_eq!(simplify(&p("(1 + 2) * x")).unwrap().to_string(), "3 * x");
         assert_eq!(simplify(&p("x + 0")).unwrap().to_string(), "x");
+    }
+
+    #[test]
+    fn simplify_cancels_common_factors() {
+        let s = simplify(&p("(x ^ 2 - 9) / (x ^ 2 + 5 * x + 6)")).unwrap();
+        assert_eq!(s.to_string(), "(x - 3) / (x + 2)");
+        // Fully cancelling quotient reduces to a constant.
+        let s = simplify(&p("(x - 1) / (x - 1)")).unwrap();
+        assert_eq!(s.to_string(), "1");
     }
 
     #[test]
