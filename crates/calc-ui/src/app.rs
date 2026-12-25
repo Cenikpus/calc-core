@@ -33,6 +33,7 @@ pub struct CalcApp {
     pub calc: Calculator,
     pub entry: String,
     pub shift: ShiftMode,
+    pub alpha: bool,
     pub soft_menu: SoftMenu,
     pub history: Vec<String>,
     pub tab: Tab,
@@ -55,6 +56,7 @@ impl Default for CalcApp {
             calc: Calculator::new(),
             entry: String::new(),
             shift: ShiftMode::None,
+            alpha: false,
             soft_menu: SoftMenu::default(),
             history: Vec::new(),
             tab: Tab::default(),
@@ -104,8 +106,34 @@ impl CalcApp {
                     self.entry.push('.');
                 }
             }
-            KeyAction::ShiftF => self.shift = ShiftMode::F,
-            KeyAction::ShiftG => self.shift = ShiftMode::G,
+            // f/g toggle: pressing the armed shift again returns to
+            // the default (unshifted) functions.
+            KeyAction::ShiftF => {
+                self.shift = if self.shift == ShiftMode::F {
+                    ShiftMode::None
+                } else {
+                    ShiftMode::F
+                };
+            }
+            KeyAction::ShiftG => {
+                self.shift = if self.shift == ShiftMode::G {
+                    ShiftMode::None
+                } else {
+                    ShiftMode::G
+                };
+            }
+            KeyAction::Alpha => {
+                self.alpha = !self.alpha;
+                self.status = if self.alpha {
+                    "Alpha mode on".to_string()
+                } else {
+                    "Alpha mode off".to_string()
+                };
+            }
+            KeyAction::Quote => self.entry.push('\''),
+            KeyAction::Eval => {
+                self.flush_entry();
+            }
             KeyAction::Cursor(dir) => {
                 let (dx, dy) = match dir {
                     crate::keypad::CursorDir::Left => (-0.1, 0.0),
@@ -196,9 +224,6 @@ impl CalcApp {
             KeyAction::Eex => self.entry.push('E'),
             KeyAction::Space => self.entry.push(' '),
             KeyAction::Log => self.entry.push_str("log10("),
-            KeyAction::Alpha => {
-                self.status = "Alpha mode is not implemented in this build".to_string()
-            }
             KeyAction::SoftMenu(menu) => self.soft_menu = menu,
             KeyAction::SwapKey => match self.calc.swap() {
                 Ok(()) => self.status = "Swapped".to_string(),
@@ -539,6 +564,71 @@ impl eframe::App for CalcApp {
     }
 }
 
+/// Lighten a colour by `amt` per channel (for subtle backlighting).
+fn lighten(c: egui::Color32, amt: u8) -> egui::Color32 {
+    egui::Color32::from_rgb(
+        c.r().saturating_add(amt),
+        c.g().saturating_add(amt),
+        c.b().saturating_add(amt),
+    )
+}
+
+/// Draw a legend twice with a small offset to fake a bold face.
+fn draw_legend_bold(
+    painter: &egui::Painter,
+    pos: egui::Pos2,
+    text: &str,
+    size: f32,
+    color: egui::Color32,
+) {
+    draw_legend(painter, pos, text, size, color);
+    draw_legend(
+        painter,
+        egui::pos2(pos.x + 0.7, pos.y + 0.7),
+        text,
+        size,
+        color,
+    );
+}
+
+/// Draw a filled triangle arrow centred at `center`.
+fn draw_arrow(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    dir: crate::keypad::CursorDir,
+    size: f32,
+    color: egui::Color32,
+) {
+    let (cx, cy) = (center.x, center.y);
+    let pts: [egui::Pos2; 3] = match dir {
+        crate::keypad::CursorDir::Up => [
+            egui::pos2(cx, cy - size),
+            egui::pos2(cx - size * 0.8, cy + size * 0.7),
+            egui::pos2(cx + size * 0.8, cy + size * 0.7),
+        ],
+        crate::keypad::CursorDir::Down => [
+            egui::pos2(cx, cy + size),
+            egui::pos2(cx - size * 0.8, cy - size * 0.7),
+            egui::pos2(cx + size * 0.8, cy - size * 0.7),
+        ],
+        crate::keypad::CursorDir::Left => [
+            egui::pos2(cx - size, cy),
+            egui::pos2(cx + size * 0.7, cy - size * 0.8),
+            egui::pos2(cx + size * 0.7, cy + size * 0.8),
+        ],
+        crate::keypad::CursorDir::Right => [
+            egui::pos2(cx + size, cy),
+            egui::pos2(cx - size * 0.7, cy - size * 0.8),
+            egui::pos2(cx - size * 0.7, cy + size * 0.8),
+        ],
+    };
+    painter.add(egui::Shape::convex_polygon(
+        pts.to_vec(),
+        color,
+        egui::Stroke::NONE,
+    ));
+}
+
 /// Approximate pixel width of a legend at `size`, for centering.
 fn legend_width(text: &str, size: f32) -> f32 {
     match text {
@@ -546,7 +636,7 @@ fn legend_width(text: &str, size: f32) -> f32 {
         "1/x" => size * 1.0,
         _ => match text.split_once('^') {
             Some((base, exp)) => {
-                base.len() as f32 * size * 0.55 + exp.len() as f32 * size * 0.62 * 0.55
+                base.len() as f32 * size * 0.55 + exp.len() as f32 * size * 0.72 * 0.55
             }
             None => text.len() as f32 * size * 0.55,
         },
@@ -610,13 +700,13 @@ fn draw_legend(
         );
         painter.line_segment(
             [
-                egui::pos2(pos.x - size * 0.1, pos.y + size * 0.55),
-                egui::pos2(pos.x + size * 0.9, pos.y + size * 0.55),
+                egui::pos2(pos.x - size * 0.1, pos.y + size * 0.95),
+                egui::pos2(pos.x + size * 0.9, pos.y + size * 0.95),
             ],
             egui::Stroke::new(size * 0.1, color),
         );
         painter.text(
-            egui::pos2(pos.x + size * 0.15, pos.y + size * 0.6),
+            egui::pos2(pos.x + size * 0.15, pos.y + size * 1.05),
             egui::Align2::LEFT_TOP,
             "x",
             egui::FontId::proportional(size * 0.85),
@@ -643,10 +733,10 @@ fn draw_legend(
     );
     let base_width = base.len() as f32 * size * 0.55;
     painter.text(
-        egui::pos2(pos.x + base_width, pos.y - size * 0.45),
+        egui::pos2(pos.x + base_width, pos.y - size * 0.30),
         egui::Align2::LEFT_TOP,
         exp,
-        egui::FontId::proportional(size * 0.62),
+        egui::FontId::proportional(size * 0.72),
         color,
     );
 }
@@ -704,10 +794,16 @@ impl CalcApp {
         for row in keypad() {
             ui.horizontal(|ui| {
                 for key in &row {
-                    let width = if key.wide { 112.0 } else { 56.0 };
+                    let width = if key.wide { 128.0 } else { 64.0 };
                     let (rect, response) =
-                        ui.allocate_exact_size(egui::vec2(width, 52.0), egui::Sense::click());
+                        ui.allocate_exact_size(egui::vec2(width, 56.0), egui::Sense::click());
                     if response.clicked() {
+                        if self.alpha {
+                            if let Some(letter) = key.alpha {
+                                self.entry.push_str(letter);
+                                continue;
+                            }
+                        }
                         let action = key.resolve(self.shift);
                         self.shift = ShiftMode::None;
                         self.apply_key(action);
@@ -767,67 +863,86 @@ impl CalcApp {
                         egui::Stroke::new(1.5_f32, lo),
                     );
                     let text_color = egui::Color32::WHITE;
-                    // f legend: upper left, purple; backlit when f armed.
+                    // f legend: upper left, purple. Arming f lightens
+                    // the key face subtly and outlines the legend.
                     if let Some((f_label, _)) = key.f {
                         if self.shift == ShiftMode::F {
                             painter.rect(
                                 egui::Rect::from_min_max(
                                     egui::pos2(rect.left() + 1.0, rect.top() + 1.0),
                                     egui::pos2(
-                                        rect.left() + legend_width(f_label, 11.0) + 7.0,
-                                        rect.top() + 16.0,
+                                        rect.left() + legend_width(f_label, 13.0) + 7.0,
+                                        rect.top() + 18.0,
                                     ),
                                 ),
                                 3.0,
-                                egui::Color32::from_rgb(120, 60, 200),
-                                egui::Stroke::NONE,
+                                lighten(fill, 45),
+                                egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(190, 130, 245)),
                                 egui::StrokeKind::Inside,
                             );
                         }
-                        draw_legend(
+                        draw_legend_bold(
                             &painter,
                             egui::pos2(rect.left() + 3.0, rect.top() + 2.0),
                             f_label,
-                            11.0,
-                            egui::Color32::from_rgb(190, 130, 245),
+                            13.0,
+                            egui::Color32::from_rgb(200, 150, 250),
                         );
                     }
                     // g legend: upper right, green; backlit when g armed.
                     if let Some((g_label, _)) = key.g {
-                        let g_width = legend_width(g_label, 11.0);
+                        let g_width = legend_width(g_label, 13.0);
                         if self.shift == ShiftMode::G {
                             painter.rect(
                                 egui::Rect::from_min_max(
                                     egui::pos2(rect.right() - g_width - 7.0, rect.top() + 1.0),
-                                    egui::pos2(rect.right() - 1.0, rect.top() + 16.0),
+                                    egui::pos2(rect.right() - 1.0, rect.top() + 18.0),
                                 ),
                                 3.0,
-                                egui::Color32::from_rgb(50, 180, 80),
-                                egui::Stroke::NONE,
+                                lighten(fill, 45),
+                                egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(110, 230, 130)),
                                 egui::StrokeKind::Inside,
                             );
                         }
-                        draw_legend(
+                        draw_legend_bold(
                             &painter,
                             egui::pos2(rect.right() - 3.0 - g_width, rect.top() + 2.0),
                             g_label,
-                            11.0,
-                            egui::Color32::from_rgb(110, 230, 130),
+                            13.0,
+                            egui::Color32::from_rgb(120, 235, 140),
                         );
                     }
-                    // Primary legend, bottom centre, with superscripts
-                    // drawn raised (x^2, y^x) instead of ASCII carets.
-                    let primary_width = legend_width(key.label, 17.0);
-                    draw_legend(
-                        &painter,
-                        egui::pos2(
-                            rect.center().x - primary_width / 2.0,
-                            rect.bottom() - 4.0 - 17.0,
-                        ),
-                        key.label,
-                        17.0,
-                        text_color,
-                    );
+                    // Alpha letter (right side, white) when present.
+                    if let Some(letter) = key.alpha {
+                        painter.text(
+                            egui::pos2(rect.right() - 3.0, rect.top() + 3.0),
+                            egui::Align2::RIGHT_TOP,
+                            letter,
+                            egui::FontId::proportional(11.0),
+                            if self.alpha {
+                                egui::Color32::from_rgb(255, 240, 120)
+                            } else {
+                                egui::Color32::from_rgb(220, 220, 220)
+                            },
+                        );
+                    }
+                    // Primary legend, vertically centred, with
+                    // superscripts drawn raised (x^2, y^x).
+                    if let KeyAction::Cursor(dir) = key.action {
+                        draw_arrow(&painter, rect.center(), dir, 13.0, text_color);
+                    } else {
+                        let primary_width = legend_width(key.label, 18.0);
+                        draw_legend_bold(
+                            &painter,
+                            egui::pos2(
+                                rect.center().x - primary_width / 2.0,
+                                rect.center().y - 18.0 * 0.55,
+                            ),
+                            key.label,
+                            18.0,
+                            text_color,
+                        );
+                    }
                 }
             });
         }
