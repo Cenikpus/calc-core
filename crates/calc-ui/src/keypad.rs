@@ -201,7 +201,7 @@ pub fn keypad() -> Vec<Vec<Key>> {
     }
     let mut rows = vec![
         vec![
-            ka("'", Quote, Normal, 'A'),
+            k("RCL", Recall, Normal, None, None),
             ka("STO", Store, Normal, 'N'),
             ka("EVAL", Eval, Normal, 'B'),
             k("<", Cursor(CursorDir::Left), Normal, None, None),
@@ -267,7 +267,7 @@ pub fn keypad() -> Vec<Vec<Key>> {
             ka("8", Digit('8'), Normal, 'H'),
             ka("9", Digit('9'), Normal, 'I'),
             ka("/", Op(BinOp::Div), Normal, 'V'),
-            k("RCL", Recall, Normal, None, None),
+            ka("'", Quote, Normal, 'A'),
         ],
         vec![
             k("f", ShiftF, Purple, None, None),
