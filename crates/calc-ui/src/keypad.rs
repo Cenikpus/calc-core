@@ -67,6 +67,8 @@ pub enum KeyAction {
     RunProg,
     Store,
     Recall,
+    SaveKey,
+    LoadKey,
     SoftMenu(SoftMenu),
     SwapKey,
     HistoryKey,
@@ -238,7 +240,7 @@ pub fn keypad() -> Vec<Vec<Key>> {
             k("cosh", Cosh, Normal, Some(("cosh-1", Acosh)), None),
             k("tanh", Tanh, Normal, Some(("tanh-1", Atanh)), None),
             k("EXP", Exp, Normal, None, None),
-            k("LN", Ln, Normal, None, None),
+            k("LOG", Log, Normal, Some(("LN", Ln)), None),
             k("ABS", Abs, Normal, None, None),
         ],
         vec![
@@ -247,6 +249,7 @@ pub fn keypad() -> Vec<Vec<Key>> {
             k("π", Pi, Normal, None, None),
             k("ABS", Abs, Normal, None, None),
             k("C", ClearEntry, Normal, None, None),
+            k("HIST", HistoryKey, Normal, None, None),
         ],
         vec![
             wide("ENTER", Enter, Dark),
@@ -261,7 +264,7 @@ pub fn keypad() -> Vec<Vec<Key>> {
             ka("8", Digit('8'), Normal, 'H'),
             ka("9", Digit('9'), Normal, 'I'),
             ka("/", Op(BinOp::Div), Normal, 'V'),
-            k("HIST", HistoryKey, Normal, None, None),
+            k("PREV", AppNoop("PREV"), Normal, None, None),
         ],
         vec![
             k("f", ShiftF, Purple, None, None),
@@ -269,7 +272,7 @@ pub fn keypad() -> Vec<Vec<Key>> {
             ka("5", Digit('5'), Normal, 'K'),
             ka("6", Digit('6'), Normal, 'L'),
             ka("*", Op(BinOp::Mul), Normal, 'U'),
-            ka("LOG", Log, Normal, 'Z'),
+            k("MODES", AppNoop("MODES"), Normal, None, None),
         ],
         vec![
             k("g", ShiftG, Green, None, None),
@@ -277,7 +280,7 @@ pub fn keypad() -> Vec<Vec<Key>> {
             ka("2", Digit('2'), Normal, 'O'),
             ka("3", Digit('3'), Normal, 'P'),
             ka("-", Op(BinOp::Sub), Normal, 'W'),
-            ka("π", Pi, Normal, 'X'),
+            k("LOAD", LoadKey, Normal, None, None),
         ],
         vec![
             k("ON", Clear, Red, None, None),
@@ -285,7 +288,7 @@ pub fn keypad() -> Vec<Vec<Key>> {
             ka(".", Dot, Normal, 'T'),
             ka("SPC", Space, Normal, 'S'),
             ka("+", Op(BinOp::Add), Normal, 'R'),
-            ka("e", E, Normal, 'Y'),
+            k("SAVE", SaveKey, Normal, None, None),
         ],
     ];
     // Assign alpha letters A-Z in row-major order to eligible keys

@@ -233,6 +233,8 @@ impl CalcApp {
                 Err(e) => self.status = format!("Error: {e}"),
             },
             KeyAction::HistoryKey => self.tab = Tab::History,
+            KeyAction::SaveKey => self.save(),
+            KeyAction::LoadKey => self.load(),
             KeyAction::AppNoop(label) => {
                 self.status = format!("{label} is not implemented in this build")
             }
