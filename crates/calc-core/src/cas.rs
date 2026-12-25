@@ -1508,11 +1508,11 @@ mod tests {
 
     #[test]
     fn eigenvalues_diagonal_and_rotation() {
-        let mut ev = eigenvalues(&vec![vec![2.0, 0.0], vec![0.0, 3.0]]).unwrap();
+        let mut ev = eigenvalues(&[vec![2.0, 0.0], vec![0.0, 3.0]]).unwrap();
         ev.sort_by(|a, b| a.re.partial_cmp(&b.re).unwrap());
         assert!((ev[0].re - 2.0).abs() < 1e-8 && ev[0].im.abs() < 1e-8);
         assert!((ev[1].re - 3.0).abs() < 1e-8 && ev[1].im.abs() < 1e-8);
-        let ev = eigenvalues(&vec![vec![0.0, -1.0], vec![1.0, 0.0]]).unwrap();
+        let ev = eigenvalues(&[vec![0.0, -1.0], vec![1.0, 0.0]]).unwrap();
         assert!(ev
             .iter()
             .any(|e| e.re.abs() < 1e-8 && (e.im - 1.0).abs() < 1e-8));
