@@ -8,7 +8,7 @@
 use crate::error::CalcError;
 use crate::eval::{eval_f64, AngleMode, Context, Env, Value};
 use crate::expr::{BinOp, Constant, Expr};
-use crate::graph::Viewport;
+
 use crate::number::{Precision, Rational, Real};
 use std::collections::HashMap;
 
@@ -4938,7 +4938,7 @@ fn quadratic_sqrt_antiderivative(
 /// functions, restricted to the principal range ([0, 2π) for
 /// sin/cos, [0, π) for tan). Returns `Some` (possibly empty) when
 /// the equation matches the pattern, `None` otherwise.
-fn solve_trig_exp(expr: &Expr, var: &str) -> Option<Vec<Value>> {
+fn solve_trig_exp(expr: &Expr, var: &str, angle: AngleMode) -> Option<Vec<Value>> {
     let (name, arg, c) = match expr {
         Expr::Call { name, args } if args.len() == 1 => (name.clone(), args[0].clone(), 0.0),
         Expr::Neg(inner) => match &**inner {
@@ -4989,6 +4989,11 @@ fn solve_trig_exp(expr: &Expr, var: &str) -> Option<Vec<Value>> {
             (-pi / 2.0, (-c).acosh())
         } else {
             (pi, (-c).acosh())
+        };
+        let base = if angle == AngleMode::Degrees {
+            base * 180.0 / pi
+        } else {
+            base
         };
         let mut roots: Vec<Value> = Vec::new();
         for s in [1.0, -1.0] {
@@ -5049,6 +5054,13 @@ fn solve_trig_exp(expr: &Expr, var: &str) -> Option<Vec<Value>> {
             *u < 2.0 * pi
         });
     }
+    // In Degrees mode, trig solutions are reported in degrees.
+    if angle == AngleMode::Degrees && matches!(name.as_str(), "sin" | "cos" | "tan") {
+        let deg = 180.0 / pi;
+        for u in u_solutions.iter_mut() {
+            *u *= deg;
+        }
+    }
     let mut roots: Vec<Value> = u_solutions
         .into_iter()
         .filter_map(|u| Real::from_f64((u - b) / a, Precision::DEFAULT).ok())
@@ -5063,6 +5075,20 @@ fn solve_trig_exp(expr: &Expr, var: &str) -> Option<Vec<Value>> {
 }
 
 pub fn solve(expr: &Expr, var: &str) -> Result<Vec<Value>, CalcError> {
+    solve_with_angle(expr, var, AngleMode::Radians)
+}
+
+/// Solve `lhs = rhs` for `var` by solving `lhs - rhs = 0`.
+pub fn solve_eq(
+    lhs: &Expr,
+    rhs: &Expr,
+    var: &str,
+    angle: AngleMode,
+) -> Result<Vec<Value>, CalcError> {
+    solve_with_angle(&bin(BinOp::Sub, lhs.clone(), rhs.clone()), var, angle)
+}
+
+pub fn solve_with_angle(expr: &Expr, var: &str, angle: AngleMode) -> Result<Vec<Value>, CalcError> {
     // A constant expression has either no solutions or infinitely many.
     if let Some(r) = is_number(expr) {
         if rational_is_zero(&r) {
@@ -5102,9 +5128,9 @@ pub fn solve(expr: &Expr, var: &str) -> Result<Vec<Value>, CalcError> {
                     }
                 }
             }
-            // Cubics and quartics: Durand-Kerner finds all roots,
+            // Degree >= 3: Durand-Kerner finds all roots,
             // including complex ones the real scan cannot.
-            if (3..=4).contains(&p.degree()) {
+            if p.degree() >= 3 {
                 if let Some(cpx_roots) = durand_kerner(&p.coeffs) {
                     let mut out: Vec<Value> = Vec::new();
                     for (re, im) in cpx_roots {
@@ -5151,19 +5177,7 @@ pub fn solve(expr: &Expr, var: &str) -> Result<Vec<Value>, CalcError> {
             let mut out: Vec<Value> = roots.iter().map(poly_value_to_value).collect();
             if remainder.degree() >= 1 {
                 let rem_expr = poly_to_expr(&remainder);
-                let vp = Viewport {
-                    xmin: -10.0,
-                    xmax: 10.0,
-                    ymin: -10.0,
-                    ymax: 10.0,
-                };
-                for r in crate::graph::find_roots_var(
-                    &rem_expr,
-                    var,
-                    &vp,
-                    &Env::new(),
-                    &Context::default(),
-                )? {
+                for r in numeric_roots(&rem_expr, var, angle)? {
                     if let Ok(v) = Real::from_f64(r, Precision::DEFAULT) {
                         out.push(Value::Real(v));
                     }
@@ -5178,22 +5192,123 @@ pub fn solve(expr: &Expr, var: &str) -> Result<Vec<Value>, CalcError> {
             return Ok(out);
         }
     }
-    if let Some(roots) = solve_trig_exp(expr, var) {
+    if let Some(roots) = solve_trig_exp(expr, var, angle) {
         return Ok(roots);
     }
-    let vp = Viewport {
-        xmin: -10.0,
-        xmax: 10.0,
-        ymin: -10.0,
-        ymax: 10.0,
-    };
     let mut out = Vec::new();
-    for r in crate::graph::find_roots_var(expr, var, &vp, &Env::new(), &Context::default())? {
+    for r in numeric_roots(expr, var, angle)? {
         if let Ok(v) = Real::from_f64(r, Precision::DEFAULT) {
             out.push(Value::Real(v));
         }
     }
     Ok(out)
+}
+
+/// Numeric real-root search over [-1000, 1000]: sign changes are
+/// refined by bisection, and tangent (even-multiplicity) roots are
+/// found via sign changes of the derivative with a near-zero check.
+fn numeric_roots(expr: &Expr, var: &str, angle: AngleMode) -> Result<Vec<f64>, CalcError> {
+    let eval = |x: f64| -> Option<f64> {
+        let mut b = HashMap::new();
+        b.insert(var.to_string(), x);
+        eval_f64(expr, &b, angle).ok()
+    };
+    let mut roots: Vec<f64> = Vec::new();
+    let step = 0.1;
+    let mut prev_x = -1000.0;
+    let mut prev_y = eval(prev_x);
+    if prev_y == Some(0.0) {
+        roots.push(prev_x);
+    }
+    let mut x = prev_x + step;
+    while x <= 1000.0 + 1e-9 {
+        let y = eval(x);
+        if let (Some(a), Some(b)) = (prev_y, y) {
+            if a.is_finite() && b.is_finite() && a != 0.0 && (a < 0.0) != (b < 0.0) {
+                let mut lo = prev_x;
+                let mut hi = x;
+                let mut flo = a;
+                for _ in 0..60 {
+                    let mid = 0.5 * (lo + hi);
+                    match eval(mid) {
+                        Some(fm) if fm.is_finite() => {
+                            if fm == 0.0 {
+                                lo = mid;
+                                hi = mid;
+                                break;
+                            }
+                            if (flo < 0.0) != (fm < 0.0) {
+                                hi = mid;
+                            } else {
+                                lo = mid;
+                                flo = fm;
+                            }
+                        }
+                        _ => break,
+                    }
+                }
+                roots.push(0.5 * (lo + hi));
+            }
+        }
+        if y == Some(0.0) {
+            roots.push(x);
+        }
+        prev_x = x;
+        prev_y = y;
+        x += step;
+    }
+    // Tangent roots: extrema of f where f is (nearly) zero.
+    if let Ok(deriv) = differentiate(expr, var) {
+        let eval_d = |x: f64| -> Option<f64> {
+            let mut b = HashMap::new();
+            b.insert(var.to_string(), x);
+            eval_f64(&deriv, &b, angle).ok()
+        };
+        let mut prev_x = -1000.0;
+        let mut prev_y = eval_d(prev_x);
+        let mut x = prev_x + step;
+        while x <= 1000.0 + 1e-9 {
+            let y = eval_d(x);
+            if let (Some(a), Some(b)) = (prev_y, y) {
+                if a.is_finite() && b.is_finite() && a != 0.0 && (a < 0.0) != (b < 0.0) {
+                    let mut lo = prev_x;
+                    let mut hi = x;
+                    let mut flo = a;
+                    for _ in 0..60 {
+                        let mid = 0.5 * (lo + hi);
+                        match eval_d(mid) {
+                            Some(fm) if fm.is_finite() => {
+                                if fm == 0.0 {
+                                    lo = mid;
+                                    hi = mid;
+                                    break;
+                                }
+                                if (flo < 0.0) != (fm < 0.0) {
+                                    hi = mid;
+                                } else {
+                                    lo = mid;
+                                    flo = fm;
+                                }
+                            }
+                            _ => break,
+                        }
+                    }
+                    let extremum = 0.5 * (lo + hi);
+                    if let Some(fv) = eval(extremum) {
+                        if fv.is_finite() && fv.abs() < 1e-7 {
+                            roots.push(extremum);
+                        }
+                    }
+                }
+            }
+            prev_x = x;
+            prev_y = y;
+            x += step;
+        }
+    }
+    roots.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    roots.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+    Ok(roots)
 }
 
 fn value_to_f64(v: &Value) -> f64 {
@@ -6570,6 +6685,49 @@ mod tests {
                 (re.to_f64_lossy() - s).abs() < 1e-8 && (im.to_f64_lossy() - s).abs() < 1e-8,
             _ => false,
         }));
+    }
+
+    #[test]
+    fn solve_wide_window_and_degree_five() {
+        // Root outside the old [-10, 10] window.
+        let roots = solve(&p("sin(x) - sin(50)"), "x").unwrap();
+        assert!(roots.iter().any(|r| (value_to_f64(r) - 50.0).abs() < 1e-6));
+        // Degree 5: x^5 - 1 has one real and two complex pairs.
+        let roots = solve(&p("x ^ 5 - 1"), "x").unwrap();
+        assert_eq!(roots.len(), 5);
+        assert!(roots
+            .iter()
+            .any(|r| matches!(r, Value::Real(v) if (v.to_f64_lossy() - 1.0).abs() < 1e-8)));
+        assert_eq!(
+            roots
+                .iter()
+                .filter(|r| matches!(r, Value::Complex(..)))
+                .count(),
+            4
+        );
+    }
+
+    #[test]
+    fn solve_equation_form_and_angle_mode() {
+        // f(x) = g(x) form.
+        let roots = solve_eq(&p("x ^ 2"), &p("4"), "x", AngleMode::Radians).unwrap();
+        assert_eq!(roots.len(), 2);
+        assert!(matches!(&roots[0], Value::Rational(r) if r.to_string() == "-2"));
+        // Degrees mode: sin(x) = 0 has root 180.
+        let roots = solve_with_angle(&p("sin(x)"), "x", AngleMode::Degrees).unwrap();
+        assert!(roots.iter().any(|r| (value_to_f64(r) - 180.0).abs() < 1e-6));
+        // Radians mode keeps pi.
+        let roots = solve_with_angle(&p("sin(x)"), "x", AngleMode::Radians).unwrap();
+        assert!(roots
+            .iter()
+            .any(|r| (value_to_f64(r) - std::f64::consts::PI).abs() < 1e-6));
+    }
+
+    #[test]
+    fn solve_tangent_root() {
+        // (x - 1)^2 * sin(x) has a double root at 1 (no sign change).
+        let roots = solve(&p("(x - 1) ^ 2 * sin(x)"), "x").unwrap();
+        assert!(roots.iter().any(|r| (value_to_f64(r) - 1.0).abs() < 1e-6));
     }
 
     #[test]

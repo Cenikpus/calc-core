@@ -1095,6 +1095,28 @@ fn draw_legend(
 }
 
 /// Append `)` for every unclosed `(` (ignoring parens in strings).
+/// Split `lhs = rhs` at the first top-level `=` (outside parens).
+fn split_equation(text: &str) -> Option<(String, String)> {
+    let mut depth: i32 = 0;
+    for (i, ch) in text.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = (depth - 1).max(0),
+            '=' if depth == 0 => {
+                let (lhs, rhs) = text.split_at(i);
+                let lhs = lhs.trim();
+                let rhs = rhs[1..].trim();
+                if lhs.is_empty() || rhs.is_empty() {
+                    return None;
+                }
+                return Some((lhs.to_string(), rhs.to_string()));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 fn balance_parens(text: &str) -> String {
     let mut depth: i32 = 0;
     for ch in text.chars() {
@@ -1556,7 +1578,16 @@ impl CalcApp {
         });
         ui.horizontal(|ui| {
             if ui.button("solve").clicked() {
-                match parser::parse(&self.cas_input).and_then(|e| cas::solve(&e, "x")) {
+                let solved = split_equation(&self.cas_input)
+                    .and_then(|(lhs, rhs)| {
+                        parser::parse(&lhs).and_then(|l| parser::parse(&rhs).map(|r| (l, r)))
+                    })
+                    .map(|(l, r)| cas::solve_eq(&l, &r, "x", self.calc.ctx.angle_mode))
+                    .unwrap_or_else(|| {
+                        parser::parse(&self.cas_input)
+                            .and_then(|e| cas::solve_with_angle(&e, "x", self.calc.ctx.angle_mode))
+                    });
+                match solved {
                     Ok(roots) => {
                         self.cas_result = roots
                             .iter()
