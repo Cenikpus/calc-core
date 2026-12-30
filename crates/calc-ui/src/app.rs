@@ -3,7 +3,7 @@
 
 use calc_core::cas;
 use calc_core::eval::{AngleMode, Value};
-use calc_core::expr::BinOp;
+use calc_core::expr::{BinOp, Expr};
 use calc_core::graph::{sample_curve, Curve, Viewport};
 use calc_core::number::Precision;
 use calc_core::parser;
@@ -1095,6 +1095,43 @@ fn draw_legend(
 }
 
 /// Append `)` for every unclosed `(` (ignoring parens in strings).
+/// Split `lhs <op> rhs` at the first top-level comparison operator
+/// (`<=`, `>=`, `<`, `>`) outside parens.
+fn split_inequality(text: &str) -> Option<(String, calc_core::cas::Ineq, String)> {
+    use calc_core::cas::Ineq;
+    let bytes = text.as_bytes();
+    let mut depth: i32 = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'(' => depth += 1,
+            b')' => depth = (depth - 1).max(0),
+            b'<' | b'>' if depth == 0 => {
+                let (rel, len) = if bytes.get(i + 1) == Some(&b'=') {
+                    if bytes[i] == b'<' {
+                        (Ineq::Le, 2)
+                    } else {
+                        (Ineq::Ge, 2)
+                    }
+                } else if bytes[i] == b'<' {
+                    (Ineq::Lt, 1)
+                } else {
+                    (Ineq::Gt, 1)
+                };
+                let lhs = text[..i].trim();
+                let rhs = text[i + len..].trim();
+                if lhs.is_empty() || rhs.is_empty() {
+                    return None;
+                }
+                return Some((lhs.to_string(), rel, rhs.to_string()));
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
 /// Split `lhs = rhs` at the first top-level `=` (outside parens).
 fn split_equation(text: &str) -> Option<(String, String)> {
     let mut depth: i32 = 0;
@@ -1577,6 +1614,38 @@ impl CalcApp {
             }
         });
         ui.horizontal(|ui| {
+            if ui.button("ineq").clicked() {
+                let solved = match split_inequality(&self.cas_input) {
+                    Some((lhs, rel, rhs)) => parser::parse(&lhs)
+                        .and_then(|l| parser::parse(&rhs).map(|r| (l, rel, r)))
+                        .and_then(|(l, rel, r)| {
+                            cas::solve_inequality(
+                                &Expr::BinOp {
+                                    op: BinOp::Sub,
+                                    lhs: Box::new(l),
+                                    rhs: Box::new(r),
+                                },
+                                rel,
+                                "x",
+                                self.calc.ctx.angle_mode,
+                            )
+                        }),
+                    None => Err(calc_core::error::CalcError::Parse {
+                        pos: 0,
+                        message: "expected an inequality such as x ^ 2 - 4 > 0".to_string(),
+                    }),
+                };
+                match solved {
+                    Ok(intervals) => {
+                        self.cas_result = intervals
+                            .iter()
+                            .map(|iv| iv.to_string())
+                            .collect::<Vec<_>>()
+                            .join(" U ");
+                    }
+                    Err(e) => self.cas_result = format!("Error: {e}"),
+                }
+            }
             if ui.button("solve").clicked() {
                 let solved = match split_equation(&self.cas_input) {
                     Some((lhs, rhs)) => parser::parse(&lhs)

@@ -5586,6 +5586,200 @@ fn numeric_roots(expr: &Expr, var: &str, angle: AngleMode) -> Result<Vec<f64>, C
     Ok(roots)
 }
 
+/// An inequality relation for `solve_inequality`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ineq {
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+
+impl Ineq {
+    fn is_strict(self) -> bool {
+        matches!(self, Ineq::Lt | Ineq::Gt)
+    }
+    fn holds(self, v: f64) -> bool {
+        match self {
+            Ineq::Lt => v < 0.0,
+            Ineq::Le => v <= 0.0,
+            Ineq::Gt => v > 0.0,
+            Ineq::Ge => v >= 0.0,
+        }
+    }
+}
+
+/// One interval of an inequality solution set. `None` bounds are
+/// unbounded (−∞ for `lo`, +∞ for `hi`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SolutionInterval {
+    pub lo: Option<f64>,
+    pub hi: Option<f64>,
+    pub lo_closed: bool,
+    pub hi_closed: bool,
+}
+
+impl std::fmt::Display for SolutionInterval {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let open = if self.lo_closed && self.lo.is_some() {
+            "["
+        } else {
+            "("
+        };
+        let close = if self.hi_closed && self.hi.is_some() {
+            "]"
+        } else {
+            ")"
+        };
+        let lo = match self.lo {
+            Some(v) => format!("{v}"),
+            None => "-inf".to_string(),
+        };
+        let hi = match self.hi {
+            Some(v) => format!("{v}"),
+            None => "inf".to_string(),
+        };
+        write!(f, "{open}{lo}, {hi}{close}")
+    }
+}
+
+/// Solve `expr <rel> 0` over the reals, returning solution intervals.
+/// Roots (and poles) are located by the numeric scan; each segment
+/// between consecutive boundaries is classified by its midpoint sign.
+pub fn solve_inequality(
+    expr: &Expr,
+    rel: Ineq,
+    var: &str,
+    angle: AngleMode,
+) -> Result<Vec<SolutionInterval>, CalcError> {
+    if let Some(c) = is_number(expr) {
+        return Ok(if rel.holds(rational_to_f64(&c)) {
+            vec![SolutionInterval {
+                lo: None,
+                hi: None,
+                lo_closed: true,
+                hi_closed: true,
+            }]
+        } else {
+            Vec::new()
+        });
+    }
+    let eval = |x: f64| -> Option<f64> {
+        let mut b = HashMap::new();
+        b.insert(var.to_string(), x);
+        eval_f64(expr, &b, angle).ok()
+    };
+    let candidates = numeric_roots(expr, var, angle)?;
+
+    // Classify candidates as true roots (|f| small) or poles/gaps.
+    let mut bounds: Vec<(f64, bool)> = Vec::new();
+    for x in candidates {
+        let is_root = matches!(eval(x), Some(v) if v.is_finite() && v.abs() < 1e-6);
+        bounds.push((x, is_root));
+    }
+    bounds.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    bounds.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-6);
+    // Segment boundaries: window edges plus the candidates.
+    let mut points: Vec<(f64, bool)> = vec![(-1000.0, false)];
+    points.extend(bounds.iter().cloned());
+    if points.last().map(|p| p.0).unwrap_or(0.0) < 1000.0 - 1e-9 {
+        points.push((1000.0, false));
+    }
+    let mut out: Vec<SolutionInterval> = Vec::new();
+    let mut current: Option<SolutionInterval> = None;
+    for w in points.windows(2) {
+        let (lo, lo_is_root) = w[0];
+        let (hi, _hi_is_root) = w[1];
+        if hi - lo < 1e-12 {
+            continue;
+        }
+        let mid = 0.5 * (lo + hi);
+        let Some(v) = eval(mid) else {
+            if let Some(done) = current.take() {
+                out.push(done);
+            }
+            continue;
+        };
+        if !rel.holds(v) {
+            if let Some(mut done) = current.take() {
+                // The interval ends at this segment's start (`lo`),
+                // which is already recorded in `done.hi`.
+                done.hi_closed = lo_is_root && !rel.is_strict();
+                out.push(done);
+            }
+            continue;
+        }
+        match current {
+            None => {
+                current = Some(SolutionInterval {
+                    lo: if lo <= -1000.0 + 1e-9 { None } else { Some(lo) },
+                    hi: Some(hi),
+                    lo_closed: lo_is_root && !rel.is_strict() && lo > -1000.0 + 1e-9,
+                    hi_closed: false,
+                });
+            }
+            Some(mut iv) => {
+                // Merge across the shared boundary only when it is
+                // a true root and the relation is non-strict.
+                if lo_is_root && !rel.is_strict() && iv.hi == Some(lo) {
+                    iv.hi = Some(hi);
+                    current = Some(iv);
+                } else {
+                    iv.hi_closed = lo_is_root && !rel.is_strict();
+                    out.push(iv);
+                    current = Some(SolutionInterval {
+                        lo: Some(lo),
+                        hi: Some(hi),
+                        lo_closed: lo_is_root && !rel.is_strict(),
+                        hi_closed: false,
+                    });
+                }
+            }
+        }
+    }
+    if let Some(mut iv) = current.take() {
+        if iv.hi == Some(1000.0) {
+            iv.hi = None;
+            iv.hi_closed = false;
+        } else if let Some((_, is_root)) = bounds
+            .iter()
+            .find(|(x, _)| (x - iv.hi.unwrap()).abs() < 1e-9)
+        {
+            iv.hi_closed = *is_root && !rel.is_strict();
+        }
+        out.push(iv);
+    }
+    // Root points that are isolated solutions (non-strict only)
+    // between two non-satisfying segments still belong.
+    if !rel.is_strict() {
+        for (x, is_root) in &bounds {
+            if !is_root {
+                continue;
+            }
+            let covered = out.iter().any(|iv| match (iv.lo, iv.hi) {
+                (Some(l), Some(h)) => *x >= l - 1e-9 && *x <= h + 1e-9,
+                (Some(l), None) => *x >= l - 1e-9,
+                (None, Some(h)) => *x <= h + 1e-9,
+                (None, None) => true,
+            });
+            if !covered {
+                out.push(SolutionInterval {
+                    lo: Some(*x),
+                    hi: Some(*x),
+                    lo_closed: true,
+                    hi_closed: true,
+                });
+            }
+        }
+        out.sort_by(|a, b| {
+            let ka = a.lo.unwrap_or(f64::NEG_INFINITY);
+            let kb = b.lo.unwrap_or(f64::NEG_INFINITY);
+            ka.partial_cmp(&kb).unwrap_or(std::cmp::Ordering::Equal)
+        });
+    }
+    Ok(out)
+}
+
 fn value_to_f64(v: &Value) -> f64 {
     match v {
         Value::Real(r) => r.to_f64_lossy(),
@@ -7061,6 +7255,64 @@ mod tests {
         let d = differentiate(&p("lambertw(x)"), "x").unwrap();
         let w = 0.567_143_290_409_784;
         assert!((eval_num(&d, "x", 1.0) - w / (1.0 + w)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn solve_inequalities() {
+        let iv = |expr: &str, rel: Ineq| {
+            solve_inequality(&p(expr), rel, "x", AngleMode::Radians).unwrap()
+        };
+        // x^2 - 4 > 0 -> (-inf, -2), (2, inf)
+        let r = iv("x ^ 2 - 4", Ineq::Gt);
+
+        assert_eq!(r.len(), 2);
+        assert_eq!(r[0].lo, None);
+        assert!((r[0].hi.unwrap() + 2.0).abs() < 1e-9);
+        assert!(!r[0].hi_closed);
+        assert!((r[1].lo.unwrap() - 2.0).abs() < 1e-9);
+        assert_eq!(r[1].hi, None);
+        // x^2 - 4 >= 0 -> endpoints included.
+        let r = iv("x ^ 2 - 4", Ineq::Ge);
+        assert_eq!(r.len(), 2);
+        assert!(r[0].hi_closed);
+        assert!(r[1].lo_closed);
+        // x^2 - 4 < 0 -> (-2, 2); <= 0 -> [-2, 2].
+        let r = iv("x ^ 2 - 4", Ineq::Lt);
+        assert_eq!(r.len(), 1);
+        assert!((r[0].lo.unwrap() + 2.0).abs() < 1e-9);
+        assert!((r[0].hi.unwrap() - 2.0).abs() < 1e-9);
+        assert!(!r[0].lo_closed && !r[0].hi_closed);
+        let r = iv("x ^ 2 - 4", Ineq::Le);
+        assert!(r[0].lo_closed && r[0].hi_closed);
+        // Tangent root: (x-1)^2 > 0 excludes 1; >= 0 is the whole line.
+        let r = iv("(x - 1) ^ 2", Ineq::Gt);
+        assert_eq!(r.len(), 2);
+        assert!((r[0].hi.unwrap() - 1.0).abs() < 1e-6);
+        assert!((r[1].lo.unwrap() - 1.0).abs() < 1e-6);
+        let r = iv("(x - 1) ^ 2", Ineq::Ge);
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].lo, None);
+        assert_eq!(r[0].hi, None);
+        // Pole: 1/(x-1) > 0 -> (1, inf), pole excluded.
+        let r = iv("1 / (x - 1)", Ineq::Gt);
+        assert_eq!(r.len(), 1);
+        assert!((r[0].lo.unwrap() - 1.0).abs() < 1e-9);
+        assert!(!r[0].lo_closed);
+        assert_eq!(r[0].hi, None);
+        // sin(x) > 0 has intervals (0, pi), (2pi, 3pi), ...
+        let r = iv("sin(x)", Ineq::Gt);
+        assert!(r.iter().any(|i| {
+            (i.lo.unwrap() - 0.0).abs() < 1e-6
+                && (i.hi.unwrap() - std::f64::consts::PI).abs() < 1e-6
+        }));
+        assert!(r.iter().any(|i| {
+            (i.lo.unwrap() - 2.0 * std::f64::consts::PI).abs() < 1e-6
+                && (i.hi.unwrap() - 3.0 * std::f64::consts::PI).abs() < 1e-6
+        }));
+        // Constants.
+        assert_eq!(iv("1", Ineq::Gt).len(), 1);
+        assert!(iv("1", Ineq::Lt).is_empty());
+        assert!(iv("-1", Ineq::Gt).is_empty());
     }
 
     #[test]
