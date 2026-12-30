@@ -422,6 +422,18 @@ fn linear_argument(arg: &Expr, var: &str) -> Option<(Rational, Expr)> {
             }
             None
         }
+        Expr::BinOp {
+            op: BinOp::Sub,
+            lhs,
+            rhs,
+        } => {
+            if let Some((a, b)) = linear_argument(lhs, var) {
+                if is_number(rhs).is_some() {
+                    return Some((a, bin(BinOp::Sub, b, (**rhs).clone())));
+                }
+            }
+            None
+        }
         Expr::Neg(inner) => linear_argument(inner, var).map(|(a, b)| (a.neg(), neg(b))),
         _ => None,
     }
@@ -3102,6 +3114,85 @@ fn integrate_inner_d(expr: &Expr, var: &str, depth: usize) -> Result<Expr, CalcE
                     }
                 }
             }
+            // (a*var + b)^n: (a*var + b)^(n+1) / (a*(n+1)),
+            // or ln(a*var + b)/a when n = -1.
+            if let Some((a, b)) = linear_argument(lhs, var) {
+                if !rational_is_zero(&a)
+                    && const_value(&b).is_some()
+                    && matches!(lhs.as_ref(), Expr::BinOp { .. } | Expr::Variable(_))
+                {
+                    if let Some((p, q)) = const_value(rhs).and_then(|r| rational_parts(&r)) {
+                        if q == 1 && (-32..=32).contains(&p) && p != 0 {
+                            if p == -1 {
+                                return Ok(bin(
+                                    BinOp::Div,
+                                    call("ln", vec![(**lhs).clone()]),
+                                    rat(a),
+                                ));
+                            }
+                            let np1 = Rational::from_i64(p + 1, 1).unwrap();
+                            return Ok(bin(
+                                BinOp::Div,
+                                bin(BinOp::Pow, (**lhs).clone(), rat(np1.clone())),
+                                bin(BinOp::Mul, rat(a), rat(np1)),
+                            ));
+                        }
+                    }
+                }
+            }
+            // Trig/hyperbolic squares: sin^2, cos^2, tan^2, sec^2,
+            // csc^2, cot^2, sinh^2, cosh^2, tanh^2 (linear args too).
+            if let Expr::Call { name, args } = &**lhs {
+                if args.len() == 1
+                    && const_value(rhs).is_some_and(|r| r.to_string() == "2")
+                    && matches!(
+                        name.as_str(),
+                        "sin" | "cos" | "tan" | "sec" | "csc" | "cot" | "sinh" | "cosh" | "tanh"
+                    )
+                {
+                    let two_x = bin(BinOp::Mul, num(2), vexpr(var));
+                    let bare = match name.as_str() {
+                        "sin" => bin(
+                            BinOp::Sub,
+                            bin(BinOp::Div, vexpr(var), num(2)),
+                            bin(BinOp::Div, call("sin", vec![two_x]), num(4)),
+                        ),
+                        "cos" => bin(
+                            BinOp::Add,
+                            bin(BinOp::Div, vexpr(var), num(2)),
+                            bin(BinOp::Div, call("sin", vec![two_x]), num(4)),
+                        ),
+                        "tan" => bin(BinOp::Sub, call("tan", vec![vexpr(var)]), vexpr(var)),
+                        "sec" => call("tan", vec![vexpr(var)]),
+                        "csc" => neg(call("cot", vec![vexpr(var)])),
+                        "cot" => bin(BinOp::Sub, neg(call("cot", vec![vexpr(var)])), vexpr(var)),
+                        "sinh" => bin(
+                            BinOp::Sub,
+                            bin(BinOp::Div, call("sinh", vec![two_x]), num(4)),
+                            bin(BinOp::Div, vexpr(var), num(2)),
+                        ),
+                        "cosh" => bin(
+                            BinOp::Add,
+                            bin(BinOp::Div, call("sinh", vec![two_x]), num(4)),
+                            bin(BinOp::Div, vexpr(var), num(2)),
+                        ),
+                        "tanh" => bin(BinOp::Sub, vexpr(var), call("tanh", vec![vexpr(var)])),
+                        _ => unreachable!(),
+                    };
+                    if matches!(args[0], Expr::Variable(ref n) if n == var) {
+                        return Ok(bare);
+                    }
+                    if let Some((a, _)) = linear_argument(&args[0], var) {
+                        if !rational_is_zero(&a) {
+                            return Ok(bin(
+                                BinOp::Div,
+                                substitute_var(&bare, var, &args[0]),
+                                rat(a),
+                            ));
+                        }
+                    }
+                }
+            }
             // a^x
             if is_number(lhs).is_some() && matches!(rhs.as_ref(), Expr::Variable(n) if n == var) {
                 return Ok(bin(
@@ -3143,18 +3234,76 @@ fn integrate_inner_d(expr: &Expr, var: &str, depth: usize) -> Result<Expr, CalcE
             if is_one(lhs) && matches!(rhs.as_ref(), Expr::Variable(n) if n == var) {
                 return Ok(call("ln", vec![vexpr(var)]));
             }
-            // const / (1 + x^2)
-            if is_number(lhs).is_some()
-                && matches!(rhs.as_ref(), Expr::BinOp { op: BinOp::Add, lhs: l, rhs: r }
-                    if is_one(l) && matches!(r.as_ref(), Expr::BinOp { op: BinOp::Pow, lhs: v, rhs: p }
-                        if matches!(v.as_ref(), Expr::Variable(n) if n == var)
-                            && matches!(p.as_ref(), Expr::Number(n2) if n2.to_string() == "2")))
-            {
-                return Ok(bin(
-                    BinOp::Mul,
-                    (**lhs).clone(),
-                    call("atan", vec![vexpr(var)]),
-                ));
+            // const / (x^2 + a^2): (c/a) * atan(x/a);
+            // const / (x^2 - a^2) and const / (a^2 - x^2):
+            // (c/a) * atanh(x/a).
+            if let Some(c) = const_value(lhs) {
+                if let Expr::BinOp { op, lhs: d, rhs: e } = &**rhs {
+                    if matches!(op, BinOp::Add | BinOp::Sub) {
+                        let (var_sq, other, fname) = if matches!(
+                            d.as_ref(),
+                            Expr::BinOp {
+                                op: BinOp::Pow,
+                                lhs,
+                                rhs,
+                            } if matches!(lhs.as_ref(), Expr::Variable(n) if n == var)
+                                && matches!(rhs.as_ref(), Expr::Number(r) if r.to_string() == "2")
+                        ) {
+                            (true, e, if *op == BinOp::Add { "atan" } else { "atanh" })
+                        } else if matches!(
+                            e.as_ref(),
+                            Expr::BinOp {
+                                op: BinOp::Pow,
+                                lhs,
+                                rhs,
+                            } if matches!(lhs.as_ref(), Expr::Variable(n) if n == var)
+                                && matches!(rhs.as_ref(), Expr::Number(r) if r.to_string() == "2")
+                        ) {
+                            (true, d, if *op == BinOp::Add { "atan" } else { "atanh" })
+                        } else {
+                            (false, d, "")
+                        };
+                        if var_sq {
+                            if let Some(a2) = const_value(other) {
+                                if !a2.to_string().starts_with('-') && !rational_is_zero(&a2) {
+                                    if let Some(a) = a_expr_from_a2(&a2) {
+                                        if fname == "atan" {
+                                            return Ok(bin(
+                                                BinOp::Mul,
+                                                bin(BinOp::Div, rat(c), a.clone()),
+                                                call("atan", vec![bin(BinOp::Div, vexpr(var), a)]),
+                                            ));
+                                        }
+                                        // Subtraction form: (c/2a) *
+                                        // ln|(x - a)/(x + a)| (valid
+                                        // for all x != +/-a).
+                                        let ratio = if matches!(
+                                            d.as_ref(),
+                                            Expr::BinOp { op: BinOp::Pow, .. }
+                                        ) {
+                                            bin(
+                                                BinOp::Div,
+                                                bin(BinOp::Sub, vexpr(var), a.clone()),
+                                                bin(BinOp::Add, vexpr(var), a.clone()),
+                                            )
+                                        } else {
+                                            bin(
+                                                BinOp::Div,
+                                                bin(BinOp::Add, vexpr(var), a.clone()),
+                                                bin(BinOp::Sub, a.clone(), vexpr(var)),
+                                            )
+                                        };
+                                        return Ok(bin(
+                                            BinOp::Mul,
+                                            bin(BinOp::Div, rat(c), bin(BinOp::Mul, num(2), a)),
+                                            call("ln", vec![call("abs", vec![ratio])]),
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
             // Numerator over sqrt(quadratic radicand): trig substitution.
             {
@@ -3250,21 +3399,16 @@ fn integrate_inner_d(expr: &Expr, var: &str, depth: usize) -> Result<Expr, CalcE
             if let Some(c) = const_value(rhs) {
                 return Ok(bin(BinOp::Div, integrate_inner_d(lhs, var, depth)?, rat(c)));
             }
-            // const / (var +/- const) and const / var: c * ln(denominator).
-            if let Some(c) = is_number(lhs) {
-                if let Expr::BinOp { op, lhs: d, rhs: e } = &**rhs {
-                    if matches!(op, BinOp::Add | BinOp::Sub) {
-                        let linear = matches!(d.as_ref(), Expr::Variable(n) if n == var)
-                            && is_number(e).is_some()
-                            || matches!(e.as_ref(), Expr::Variable(n) if n == var)
-                                && is_number(d).is_some();
-                        if linear {
-                            return Ok(if rational_is_one(&c) {
-                                call("ln", vec![(**rhs).clone()])
-                            } else {
-                                bin(BinOp::Mul, rat(c), call("ln", vec![(**rhs).clone()]))
-                            });
-                        }
+            // const / (a*var + b): (c/a) * ln(a*var + b).
+            if let Some(c) = const_value(lhs) {
+                if let Some((a, b)) = linear_argument(rhs, var) {
+                    if const_value(&b).is_some() && !rational_is_zero(&a) {
+                        let coeff = c.div(&a)?;
+                        return Ok(if rational_is_one(&coeff) {
+                            call("ln", vec![(**rhs).clone()])
+                        } else {
+                            bin(BinOp::Mul, rat(coeff), call("ln", vec![(**rhs).clone()]))
+                        });
                     }
                 }
             }
@@ -3301,7 +3445,20 @@ fn integrate_inner_d(expr: &Expr, var: &str, depth: usize) -> Result<Expr, CalcE
                 if let Some((a, _b)) = linear_argument(&args[0], var) {
                     if matches!(
                         name.as_str(),
-                        "sin" | "cos" | "exp" | "sinh" | "cosh" | "tanh" | "sec" | "csc" | "cot"
+                        "sin"
+                            | "cos"
+                            | "exp"
+                            | "sinh"
+                            | "cosh"
+                            | "tanh"
+                            | "sec"
+                            | "csc"
+                            | "cot"
+                            | "ln"
+                            | "asin"
+                            | "acos"
+                            | "atan"
+                            | "sqrt"
                     ) {
                         let inner =
                             integrate_inner_d(&call(name, vec![vexpr(var)]), var, depth + 1)?;
@@ -3338,6 +3495,34 @@ fn integrate_inner_d(expr: &Expr, var: &str, depth: usize) -> Result<Expr, CalcE
                         BinOp::Pow,
                         vexpr(var),
                         rat(Rational::from_i64(3, 2).unwrap()),
+                    ),
+                )),
+                "asin" => Ok(bin(
+                    BinOp::Sub,
+                    bin(BinOp::Mul, vexpr(var), call("asin", vec![vexpr(var)])),
+                    call(
+                        "sqrt",
+                        vec![bin(BinOp::Sub, num(1), bin(BinOp::Pow, vexpr(var), num(2)))],
+                    ),
+                )),
+                "acos" => Ok(bin(
+                    BinOp::Sub,
+                    bin(BinOp::Mul, vexpr(var), call("acos", vec![vexpr(var)])),
+                    call(
+                        "sqrt",
+                        vec![bin(BinOp::Sub, num(1), bin(BinOp::Pow, vexpr(var), num(2)))],
+                    ),
+                )),
+                "atan" => Ok(bin(
+                    BinOp::Sub,
+                    bin(BinOp::Mul, vexpr(var), call("atan", vec![vexpr(var)])),
+                    bin(
+                        BinOp::Mul,
+                        rat(Rational::from_i64(1, 2).unwrap()),
+                        call(
+                            "ln",
+                            vec![bin(BinOp::Add, num(1), bin(BinOp::Pow, vexpr(var), num(2)))],
+                        ),
                     ),
                 )),
                 "sinh" => Ok(call("cosh", vec![vexpr(var)])),
@@ -3429,6 +3614,11 @@ fn const_value(e: &Expr) -> Option<Rational> {
             lhs,
             rhs,
         } => Some(const_value(lhs)?.div(&const_value(rhs)?).ok()?),
+        Expr::BinOp {
+            op: BinOp::Sub,
+            lhs,
+            rhs,
+        } => Some(const_value(lhs)?.sub(&const_value(rhs)?).ok()?),
         Expr::BinOp {
             op: BinOp::Pow,
             lhs,
@@ -4870,6 +5060,72 @@ mod tests {
         // tan derivative is 1 + tan^2 (not 2 + tan^2).
         let d = differentiate(&p("tan(x)"), "x").unwrap();
         assert!((eval_num(&d, "x", 0.7) - 1.0 / 0.7f64.cos().powi(2)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn integrate_linear_and_inverse_trig_gaps() {
+        // 1/(a*x + b).
+        let i = integrate(&p("1 / (2 * x + 1)"), "x").unwrap();
+        assert!((eval_num(&i, "x", 1.0) - 0.5 * (3.0f64).ln()).abs() < 1e-12);
+        let i = integrate(&p("1 / (2 * x - 1)"), "x").unwrap();
+        assert!((eval_num(&i, "x", 2.0) - 0.5 * (3.0f64).ln()).abs() < 1e-12);
+        // 1/(x^2 + a^2) and 1/(x^2 - a^2).
+        let i = integrate(&p("1 / (x ^ 2 + 4)"), "x").unwrap();
+        assert!((eval_num(&i, "x", 2.0) - 0.5 * (1.0f64).atan()).abs() < 1e-12);
+        let i = integrate(&p("1 / (x ^ 2 - 4)"), "x").unwrap();
+        assert!((eval_num(&i, "x", 1.0) - (-(3.0f64).ln() / 4.0)).abs() < 1e-12);
+        // Powers of linear expressions.
+        let i = integrate(&p("(2 * x + 1) ^ 2"), "x").unwrap();
+        assert!((eval_num(&i, "x", 1.0) - 27.0 / 6.0).abs() < 1e-12);
+        let i = integrate(&p("(2 * x + 1) ^ -1"), "x").unwrap();
+        assert!((eval_num(&i, "x", 1.0) - 0.5 * (3.0f64).ln()).abs() < 1e-12);
+        // Linear substitution for ln, sqrt, asin, acos, atan.
+        let i = integrate(&p("ln(2 * x + 1)"), "x").unwrap();
+        assert!((eval_num(&i, "x", 1.0) - (1.5 * (3.0f64).ln() - 1.5)).abs() < 1e-12);
+        let i = integrate(&p("sqrt(2 * x + 1)"), "x").unwrap();
+        assert!((eval_num(&i, "x", 1.0) - (2.0 / 3.0) * (3.0f64).powf(1.5) / 2.0).abs() < 1e-12);
+        let i = integrate(&p("asin(2 * x)"), "x").unwrap();
+        assert!(
+            (eval_num(&i, "x", 0.25) - (0.5 * (0.5f64).asin() - (0.75f64).sqrt()) / 2.0).abs()
+                < 1e-12
+        );
+        // Inverse-trig integrals.
+        let i = integrate(&p("asin(x)"), "x").unwrap();
+        assert!((eval_num(&i, "x", 0.5) - (0.5 * 0.5f64.asin() - (0.75f64).sqrt())).abs() < 1e-12);
+        let i = integrate(&p("acos(x)"), "x").unwrap();
+        assert!((eval_num(&i, "x", 0.5) - (0.5 * 0.5f64.acos() - (0.75f64).sqrt())).abs() < 1e-12);
+        let i = integrate(&p("atan(x)"), "x").unwrap();
+        assert!((eval_num(&i, "x", 1.0) - ((1.0f64).atan() - 0.5 * (2.0f64).ln())).abs() < 1e-12);
+        // Trig powers.
+        let i = integrate(&p("sin(x) ^ 2"), "x").unwrap();
+        assert!(
+            (eval_num(&i, "x", 1.0) - (0.5 - (1.0f64.sin() * 1.0f64.cos()) / 2.0)).abs() < 1e-12
+        );
+        let i = integrate(&p("cos(x) ^ 2"), "x").unwrap();
+        assert!(
+            (eval_num(&i, "x", 1.0) - (0.5 + (1.0f64.sin() * 1.0f64.cos()) / 2.0)).abs() < 1e-12
+        );
+        let i = integrate(&p("tan(x) ^ 2"), "x").unwrap();
+        assert!((eval_num(&i, "x", 1.0) - (1.0f64.tan() - 1.0)).abs() < 1e-12);
+        let i = integrate(&p("sec(x) ^ 2"), "x").unwrap();
+        assert!((eval_num(&i, "x", 1.0) - 1.0f64.tan()).abs() < 1e-12);
+        let i = integrate(&p("csc(x) ^ 2"), "x").unwrap();
+        assert!((eval_num(&i, "x", 1.0) - (-1.0f64.cos() / 1.0f64.sin())).abs() < 1e-12);
+        let i = integrate(&p("cot(x) ^ 2"), "x").unwrap();
+        assert!((eval_num(&i, "x", 1.0) - (-1.0f64.cos() / 1.0f64.sin() - 1.0)).abs() < 1e-12);
+        let i = integrate(&p("sinh(x) ^ 2"), "x").unwrap();
+        assert!(
+            (eval_num(&i, "x", 1.0) - (0.5 * 1.0f64.sinh() * 1.0f64.cosh() - 0.5)).abs() < 1e-12
+        );
+        let i = integrate(&p("cosh(x) ^ 2"), "x").unwrap();
+        assert!(
+            (eval_num(&i, "x", 1.0) - (0.5 * 1.0f64.sinh() * 1.0f64.cosh() + 0.5)).abs() < 1e-12
+        );
+        let i = integrate(&p("tanh(x) ^ 2"), "x").unwrap();
+        assert!((eval_num(&i, "x", 1.0) - (1.0 - 1.0f64.tanh())).abs() < 1e-12);
+        // Trig power with linear argument.
+        let i = integrate(&p("sin(2 * x) ^ 2"), "x").unwrap();
+        assert!((eval_num(&i, "x", 1.0) - (0.5 - (4.0f64).sin() / 8.0)).abs() < 1e-12);
     }
 
     #[test]
