@@ -722,6 +722,18 @@ fn poly_div_simplify(numerator: &Expr, denominator: &Expr) -> Result<Option<Expr
     }
     pa.var = var.clone();
     pb.var = var.clone();
+    // Extract powers of the variable from both sides and cancel
+    // the smaller exponent (e.g. x^2 + x over x^3 -> (x+1)/x^2).
+    let count_zero = |p: &Poly| p.coeffs.iter().take_while(|c| rational_is_zero(c)).count();
+    let za = count_zero(&pa);
+    let zb = count_zero(&pb);
+    let cancel = za.min(zb);
+    let shifted = |p: &Poly, shift: usize| Poly {
+        var: p.var.clone(),
+        coeffs: p.coeffs[shift..].to_vec(),
+    };
+    let pa = shifted(&pa, cancel);
+    let pb = shifted(&pb, cancel);
     let (mut roots_a, rem_a) = find_rational_roots(&pa);
     let (mut roots_b, rem_b) = find_rational_roots(&pb);
     // Cancel common roots (one occurrence each).
@@ -918,6 +930,23 @@ fn call_arg(e: &Expr) -> Option<&Expr> {
     }
 }
 
+/// Argument of the function call inside a squared term.
+fn sq_arg<'a>(e: &'a Expr) -> Option<&'a Expr> {
+    match e {
+        Expr::BinOp {
+            op: BinOp::Pow,
+            lhs,
+            ..
+        } => call_arg(lhs),
+        Expr::BinOp {
+            op: BinOp::Mul,
+            lhs,
+            ..
+        } => call_arg(lhs),
+        _ => None,
+    }
+}
+
 /// `sqrt(n)` for a rational `n`: returns `(k, m)` with `sqrt(n) = k*sqrt(m)`
 /// and `m` square-free (or `m = 1` when `n` is a perfect square).
 fn sqrt_rational(n: &Rational) -> Option<(Rational, Rational)> {
@@ -930,12 +959,10 @@ fn sqrt_rational(n: &Rational) -> Option<(Rational, Rational)> {
         let mut m = v;
         let mut p = 2i64;
         while p * p <= m {
-            let mut count = 0;
-            while m % p == 0 {
-                m /= p;
-                count += 1;
+            while m % (p * p) == 0 {
+                m /= p * p;
+                f *= p;
             }
-            f *= p.pow(count / 2);
             p += if p == 2 { 1 } else { 2 };
         }
         (f, m)
@@ -1086,14 +1113,14 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
                 if (is_sq_call(a, "sin") && is_sq_call(b, "cos"))
                     || (is_sq_call(a, "cos") && is_sq_call(b, "sin"))
                 {
-                    if let (Some(u), Some(v)) = (call_arg(a), call_arg(b)) {
+                    if let (Some(u), Some(v)) = (sq_arg(a), sq_arg(b)) {
                         if u == v {
                             return Ok(num(1));
                         }
                     }
                 }
                 if is_one(a) && is_sq_call(b, "tan") {
-                    if let Some(u) = call_arg(b) {
+                    if let Some(u) = sq_arg(b) {
                         return Ok(bin(
                             BinOp::Div,
                             num(1),
@@ -1209,9 +1236,11 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
                     }
                     // (x^a)^b -> x^(a*b); (a+b)^n expands for
                     // small integer n.
-                    if let (Some(base), Some(e1)) = (pow_base(&l), pow_exp(&l)) {
-                        if let (Some(a), Some(e2)) = (is_number(&e1), is_number(&r)) {
-                            return Ok(bin(BinOp::Pow, base.clone(), rat(a.mul(&e2)?)));
+                    if matches!(l, Expr::BinOp { op: BinOp::Pow, .. }) {
+                        if let (Some(base), Some(e1)) = (pow_base(&l), pow_exp(&l)) {
+                            if let (Some(a), Some(e2)) = (is_number(&e1), is_number(&r)) {
+                                return Ok(bin(BinOp::Pow, base.clone(), rat(a.mul(&e2)?)));
+                            }
                         }
                     }
                     if matches!(
@@ -2229,6 +2258,38 @@ mod tests {
         assert_eq!(simplify(&p("2 * x + 3 * x")).unwrap().to_string(), "5 * x");
         assert_eq!(simplify(&p("(1 + 2) * x")).unwrap().to_string(), "3 * x");
         assert_eq!(simplify(&p("x + 0")).unwrap().to_string(), "x");
+    }
+
+    #[test]
+    fn simplify_trig_and_power_identities() {
+        assert_eq!(
+            simplify(&p("sin(x) ^ 2 + cos(x) ^ 2")).unwrap().to_string(),
+            "1"
+        );
+        assert_eq!(simplify(&p("x ^ 2 * x ^ 3")).unwrap().to_string(), "x ^ 5");
+        assert_eq!(simplify(&p("(x ^ 2) ^ 3")).unwrap().to_string(), "x ^ 6");
+        assert_eq!(
+            simplify(&p("exp(x + y)")).unwrap().to_string(),
+            "exp(x) * exp(y)"
+        );
+        assert_eq!(
+            simplify(&p("ln(x * y)")).unwrap().to_string(),
+            "ln(x) + ln(y)"
+        );
+        assert_eq!(simplify(&p("sqrt(8)")).unwrap().to_string(), "2 * sqrt(2)");
+        assert_eq!(simplify(&p("sqrt(9)")).unwrap().to_string(), "3");
+        assert_eq!(
+            simplify(&p("1 / x + 1 / x ^ 2")).unwrap().to_string(),
+            "(x + 1) / x ^ 2"
+        );
+        assert_eq!(
+            simplify(&p("(x + 1) ^ 2")).unwrap().to_string(),
+            "x ^ 2 + 2 * x + 1"
+        );
+        assert_eq!(
+            simplify(&p("sin(x + y)")).unwrap().to_string(),
+            "sin(x) * cos(y) + cos(x) * sin(y)"
+        );
     }
 
     #[test]
