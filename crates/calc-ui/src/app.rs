@@ -281,11 +281,20 @@ impl CalcApp {
             KeyAction::VarX => self.entry.push('x'),
             KeyAction::HistoryKey => self.tab = Tab::History,
             KeyAction::Modes => self.tab = Tab::Modes,
+            KeyAction::NextMenu => self.soft_menu = self.soft_menu.next(),
+            KeyAction::Define => {
+                if self.entry.contains('=') {
+                    self.apply_key(KeyAction::DefineFn);
+                } else if self.entry.contains(':') {
+                    self.apply_key(KeyAction::DefineProg);
+                } else {
+                    self.status =
+                        "Enter a definition like f(x) = x ^ 2 or a program like name: 1 2 + in the entry line"
+                            .to_string();
+                }
+            }
             KeyAction::SaveKey => self.save(),
             KeyAction::LoadKey => self.load(),
-            KeyAction::AppNoop(label) => {
-                self.status = format!("{label} is not implemented in this build")
-            }
             KeyAction::Ln => self.entry.push_str("ln("),
             KeyAction::Exp => self.entry.push_str("exp("),
             KeyAction::Abs => self.entry.push_str("abs("),
@@ -1527,6 +1536,58 @@ mod tests {
         app.set_angle_degrees(false);
         assert!(!app.angle_degrees);
         assert_eq!(app.calc.ctx.angle_mode, AngleMode::Radians);
+    }
+
+    #[test]
+    fn nxt_cycles_soft_menu_and_wraps() {
+        let mut app = CalcApp::default();
+        assert_eq!(app.soft_menu, SoftMenu::Calc);
+        app.apply_key(KeyAction::NextMenu);
+        assert_eq!(app.soft_menu, SoftMenu::Trig);
+        app.apply_key(KeyAction::NextMenu);
+        assert_eq!(app.soft_menu, SoftMenu::Cas);
+        app.apply_key(KeyAction::NextMenu);
+        assert_eq!(app.soft_menu, SoftMenu::Graph);
+        app.apply_key(KeyAction::NextMenu);
+        assert_eq!(app.soft_menu, SoftMenu::Programs);
+        app.apply_key(KeyAction::NextMenu);
+        assert_eq!(app.soft_menu, SoftMenu::Calc);
+    }
+
+    #[test]
+    fn define_dispatches_function() {
+        let mut app = CalcApp {
+            entry: "f(x) = x ^ 2".to_string(),
+            ..Default::default()
+        };
+        app.apply_key(KeyAction::Define);
+        assert_eq!(app.status, "Defined f(x) = x ^ 2");
+        assert_eq!(app.entry, "");
+        let v = app.calc.enter_expr("f(3)").unwrap();
+        assert_eq!(v.to_string(), "9");
+    }
+
+    #[test]
+    fn define_dispatches_program() {
+        let mut app = CalcApp {
+            entry: "add2: 2 +".to_string(),
+            ..Default::default()
+        };
+        app.apply_key(KeyAction::Define);
+        assert!(app.status.starts_with("Defined program"));
+        assert!(app.calc.env.lookup_program("add2").is_some());
+    }
+
+    #[test]
+    fn define_rejects_plain_entry_preserving_it() {
+        let mut app = CalcApp {
+            entry: "42".to_string(),
+            ..Default::default()
+        };
+        app.apply_key(KeyAction::Define);
+        assert_eq!(app.entry, "42");
+        assert!(app.status.contains("f(x) = x ^ 2"));
+        assert!(app.status.contains("name: 1 2 +"));
     }
 
     #[test]

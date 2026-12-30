@@ -77,8 +77,8 @@ pub enum KeyAction {
     SwapKey,
     HistoryKey,
     Modes,
-    /// Application keys not yet wired (e.g. PRINT, LIBRARY).
-    AppNoop(&'static str),
+    NextMenu,
+    Define,
 }
 
 /// Which shift, if any, is armed.
@@ -102,6 +102,17 @@ pub enum SoftMenu {
 }
 
 impl SoftMenu {
+    /// The next soft-menu page, wrapping from Programs back to Calc.
+    pub fn next(self) -> SoftMenu {
+        match self {
+            SoftMenu::Calc => SoftMenu::Trig,
+            SoftMenu::Trig => SoftMenu::Cas,
+            SoftMenu::Cas => SoftMenu::Graph,
+            SoftMenu::Graph => SoftMenu::Programs,
+            SoftMenu::Programs => SoftMenu::Calc,
+        }
+    }
+
     pub fn labels(self) -> [&'static str; 5] {
         match self {
             SoftMenu::Calc => ["ALPHA", "STO", "RCL", "DEFINE", "PROG"],
@@ -216,12 +227,12 @@ pub fn keypad() -> Vec<Vec<Key>> {
             k("CST", SoftMenuAction::Cas.into(), Normal, None, None),
             k("VAR", SoftMenuAction::Calc.into(), Normal, None, None),
             k("^", Cursor(CursorDir::Up), Normal, None, None),
-            k("NXT", AppNoop("NXT"), Normal, None, None),
+            k("NXT", NextMenu, Normal, None, None),
         ],
         vec![
             k("(", LParen, Normal, None, None),
             k(")", RParen, Normal, None, None),
-            k("DEF", AppNoop("DEF"), Normal, None, None),
+            k("DEF", Define, Normal, None, None),
             k("RCL", Recall, Normal, None, None),
             k("GRAPH", SoftMenuAction::Graph.into(), Normal, None, None),
             k("SWAP", SwapKey, Normal, None, None),
