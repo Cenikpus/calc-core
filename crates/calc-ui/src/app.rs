@@ -812,16 +812,31 @@ fn draw_arrow(
     ));
 }
 
-/// Approximate pixel width of a legend at `size`, for centering.
-fn legend_width(text: &str, size: f32) -> f32 {
+/// Real pixel width of a legend at `size`, measured from the font
+/// instead of guessed from character count (DejaVu is too wide for
+/// a fixed per-character factor, which left labels off-centre).
+fn measured_legend_width(painter: &egui::Painter, text: &str, size: f32) -> f32 {
+    fn text_width(painter: &egui::Painter, text: &str, size: f32) -> f32 {
+        painter
+            .layout_no_wrap(
+                text.to_string(),
+                egui::FontId::proportional(size),
+                egui::Color32::WHITE,
+            )
+            .rect
+            .width()
+    }
     match text {
-        "sqrt" => size * 1.4,
+        // Strokes end at 1.35 * size; the radicand "x" starts at
+        // 0.75 * size. Whichever extends further is the width.
+        "sqrt" => (size * 1.35).max(size * 0.75 + text_width(painter, "x", size * 0.9)),
+        // The fraction bar is drawn at this width by construction.
         "1/x" => size * 1.0,
         _ => match text.split_once('^') {
             Some((base, exp)) => {
-                base.len() as f32 * size * 0.55 + exp.len() as f32 * size * 0.72 * 0.55
+                text_width(painter, base, size) + text_width(painter, exp, size * 0.72)
             }
-            None => text.len() as f32 * size * 0.55,
+            None => text_width(painter, text, size),
         },
     }
 }
@@ -876,7 +891,7 @@ fn draw_legend(
     // are centred on the line, the "1" sitting just above it and
     // the "x" just below it, at the same horizontal centre.
     if text == "1/x" {
-        let box_w = legend_width(text, size);
+        let box_w = measured_legend_width(painter, text, size);
         let glyph_w = size * 0.85 * 0.55;
         let cx = pos.x + box_w / 2.0;
         painter.text(
@@ -919,7 +934,14 @@ fn draw_legend(
         egui::FontId::proportional(size),
         color,
     );
-    let base_width = base.len() as f32 * size * 0.55;
+    let base_width = painter
+        .layout_no_wrap(
+            base.to_string(),
+            egui::FontId::proportional(size),
+            egui::Color32::WHITE,
+        )
+        .rect
+        .width();
     painter.text(
         egui::pos2(pos.x + base_width, pos.y - size * 0.30),
         egui::Align2::LEFT_TOP,
@@ -1112,7 +1134,9 @@ impl CalcApp {
                                 egui::Rect::from_min_max(
                                     egui::pos2(rect.left() + 1.0, rect.top() + 1.0),
                                     egui::pos2(
-                                        rect.left() + legend_width(f_label, 14.0) + 7.0,
+                                        rect.left()
+                                            + measured_legend_width(&painter, f_label, 14.0)
+                                            + 7.0,
                                         rect.top() + 20.0,
                                     ),
                                 ),
@@ -1132,7 +1156,7 @@ impl CalcApp {
                     }
                     // g legend: upper right, green; backlit when g armed.
                     if let Some((g_label, _)) = key.g {
-                        let g_width = legend_width(g_label, 14.0);
+                        let g_width = measured_legend_width(&painter, g_label, 14.0);
                         if self.shift == ShiftMode::G {
                             painter.rect(
                                 egui::Rect::from_min_max(
@@ -1172,7 +1196,7 @@ impl CalcApp {
                     if let KeyAction::Cursor(dir) = key.action {
                         draw_arrow(&painter, rect.center(), dir, 13.0, text_color);
                     } else {
-                        let primary_width = legend_width(key.label, 18.0);
+                        let primary_width = measured_legend_width(&painter, key.label, 18.0);
                         // The 1/x fraction is taller than a single
                         // glyph, so raise it further to centre its
                         // full height on the key, like y^x.
