@@ -273,7 +273,7 @@ pub fn keypad() -> Vec<Vec<Key>> {
         vec![
             k("x^2", X2, Normal, None, None),
             k("x^3", X3, Normal, Some(("cubrt", CubeRoot)), None),
-            k("tanh", Tanh, Normal, Some(("tanh-1", Atanh)), None),
+            k("sqrt", Sqrt, Normal, None, None),
             k("EXP", Exp, Normal, None, None),
             k("LOG", Log, Normal, Some(("LN", Ln)), None),
             k("ABS", Abs, Normal, None, None),
