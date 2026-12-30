@@ -34,6 +34,7 @@ fn value_to_string(v: &Value) -> Result<String, CalcError> {
         Value::Text(t) => Ok(format!("Text(\"{t}\")")),
         Value::Bool(b) => Ok(format!("Bool({b})")),
         Value::Complex(re, im) => Ok(format!("Complex({re}, {im})")),
+        Value::Unit { amount, unit } => Ok(format!("Unit({}, {unit})", value_to_string(amount)?)),
         Value::Matrix(rows) => {
             let mut out = String::from("[");
             for (i, row) in rows.iter().enumerate() {
@@ -84,6 +85,22 @@ fn string_to_value(s: &str) -> Result<Value, CalcError> {
             Real::from_decimal_str(re)?,
             Real::from_decimal_str(im)?,
         ));
+    }
+    if let Some(inner) = s.strip_prefix("Unit(").and_then(|x| x.strip_suffix(')')) {
+        // Format: "Unit(<amount>, <unit>)"; amounts may contain
+        // commas only inside nested Unit/Complex forms, which we
+        // do not persist, so the last ", " separates the unit.
+        if let Some(idx) = inner.rfind(", ") {
+            let (amount_str, unit) = inner.split_at(idx);
+            return Ok(Value::Unit {
+                amount: Box::new(string_to_value(amount_str)?),
+                unit: unit[2..].to_string(),
+            });
+        }
+        return Err(CalcError::Parse {
+            pos: 0,
+            message: format!("invalid Unit value {s:?}"),
+        });
     }
     // Plain rational literal, or an expression to evaluate.
     if let Ok(r) = Rational::from_decimal_str(s) {

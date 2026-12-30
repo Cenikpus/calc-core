@@ -311,7 +311,7 @@ impl Parser {
 
     // postfix := primary (juxtaposition is handled in parse_term)
     fn parse_primary(&mut self) -> Result<Expr, CalcError> {
-        match self.next() {
+        let result = match self.next() {
             Some((Token::Number(text), pos)) => Rational::from_decimal_str(&text)
                 .map(Expr::Number)
                 .map_err(|_| parse_error(pos, format!("invalid number {text:?}"))),
@@ -386,7 +386,33 @@ impl Parser {
             }
             Some((_, pos)) => Err(parse_error(pos, "expected expression")),
             None => Err(parse_error(self.end_pos, "expected expression")),
+        }?;
+        // Unit suffix: `5_m`, `(2 + 3)_cm` — an identifier starting
+        // with `_` immediately after a primary expression.
+        if let Some(Token::Ident(name)) = self.peek_token().cloned() {
+            if let Some(unit) = name.strip_prefix('_') {
+                if !unit.is_empty() {
+                    self.next();
+                    let mut unit = unit.to_string();
+                    // Compound units: `2_m/s` parses as one unit.
+                    while matches!(self.peek_token(), Some(Token::Slash)) {
+                        let after = self.tokens.get(self.index + 1);
+                        match after {
+                            Some((Token::Ident(next), _)) if crate::units::is_known_unit(next) => {
+                                let next = next.clone();
+                                self.next(); // '/'
+                                self.next(); // unit name
+                                unit.push('/');
+                                unit.push_str(&next);
+                            }
+                            _ => break,
+                        }
+                    }
+                    return Ok(Expr::Unit(Box::new(result), unit));
+                }
+            }
         }
+        Ok(result)
     }
 }
 

@@ -58,6 +58,8 @@ pub enum Expr {
     Text(String),
     /// Matrix literal, e.g. `[[1, 2], [3, 4]]`.
     Matrix(Vec<Vec<Expr>>),
+    /// Unit object, e.g. `5_m` (amount expression plus unit name).
+    Unit(Box<Expr>, String),
 }
 
 /// A user-defined function: `name(params) = body`.
@@ -137,6 +139,7 @@ impl fmt::Display for Expr {
                 }
                 f.write_str(")")
             }
+            Expr::Unit(amount, unit) => write!(f, "{amount}_{unit}"),
             Expr::Text(s) => write!(f, "\"{s}\""),
             Expr::Matrix(rows) => {
                 write!(f, "[")?;

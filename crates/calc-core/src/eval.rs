@@ -14,6 +14,11 @@ pub enum Value {
     Bool(bool),
     Matrix(Vec<Vec<Value>>),
     Complex(Real, Real),
+    /// A quantity: numeric amount in the named unit (e.g. `5_m`).
+    Unit {
+        amount: Box<Value>,
+        unit: String,
+    },
 }
 
 impl fmt::Display for Value {
@@ -49,6 +54,7 @@ impl fmt::Display for Value {
                     write!(f, "{re} + {im}i")
                 }
             }
+            Value::Unit { amount, unit } => write!(f, "{amount}_{unit}"),
         }
     }
 }
@@ -168,9 +174,13 @@ fn value_to_real(value: &Value, ctx: &Context) -> Result<Real, CalcError> {
     match value {
         Value::Rational(r) => Ok(Real::from_rational(r, ctx.precision)),
         Value::Real(r) => Ok(r.clone()),
-        Value::Text(_) | Value::Bool(_) | Value::Matrix(_) | Value::Complex(_, _) => Err(
-            CalcError::DomainError("non-numeric value in numeric operation".to_string()),
-        ),
+        Value::Text(_)
+        | Value::Bool(_)
+        | Value::Matrix(_)
+        | Value::Complex(_, _)
+        | Value::Unit { .. } => Err(CalcError::DomainError(
+            "non-numeric value in numeric operation".to_string(),
+        )),
     }
 }
 
@@ -404,7 +414,7 @@ pub fn eval_f64(
                 }
                 _ => Err(CalcError::UndefinedFunction(name.clone())),
             },
-            Expr::Text(_) | Expr::Matrix(_) => Err(CalcError::DomainError(
+            Expr::Text(_) | Expr::Matrix(_) | Expr::Unit(..) => Err(CalcError::DomainError(
                 "non-numeric expression in f64 evaluation".to_string(),
             )),
         }
@@ -434,6 +444,25 @@ fn eval_inner(expr: &Expr, env: &Env, ctx: &Context, depth: usize) -> Result<Val
             eval_binop(*op, lhs, rhs, ctx)
         }
         Expr::Call { name, args } => eval_call(name, args, env, ctx, depth),
+        Expr::Unit(amount, unit) => {
+            let amount = eval_inner(amount, env, ctx, depth)?;
+            if !matches!(amount, Value::Rational(_) | Value::Real(_)) {
+                return Err(CalcError::DomainError(
+                    "unit amount must be numeric".to_string(),
+                ));
+            }
+            if crate::units::parse_compound(unit).is_none()
+                && !crate::units::base_info(unit)
+                    .map(|(_, _, _, t)| t)
+                    .unwrap_or(false)
+            {
+                return Err(CalcError::DomainError(format!("unknown unit {unit}")));
+            }
+            Ok(Value::Unit {
+                amount: Box::new(amount),
+                unit: unit.clone(),
+            })
+        }
         Expr::Text(text) => Ok(Value::Text(text.clone())),
         Expr::Matrix(rows) => {
             if rows.is_empty() || rows.iter().any(|r| r.is_empty()) {
@@ -460,9 +489,13 @@ fn eval_inner(expr: &Expr, env: &Env, ctx: &Context, depth: usize) -> Result<Val
 }
 
 fn eval_binop(op: BinOp, lhs: Value, rhs: Value, ctx: &Context) -> Result<Value, CalcError> {
-    if matches!(lhs, Value::Matrix(_) | Value::Complex(_, _))
-        || matches!(rhs, Value::Matrix(_) | Value::Complex(_, _))
-    {
+    if matches!(
+        lhs,
+        Value::Matrix(_) | Value::Complex(_, _) | Value::Unit { .. }
+    ) || matches!(
+        rhs,
+        Value::Matrix(_) | Value::Complex(_, _) | Value::Unit { .. }
+    ) {
         return eval_binop_matrix_complex(op, lhs, rhs, ctx);
     }
     match op {
@@ -572,6 +605,9 @@ fn eval_binop_matrix_complex(
     rhs: Value,
     ctx: &Context,
 ) -> Result<Value, CalcError> {
+    if matches!(lhs, Value::Unit { .. }) || matches!(rhs, Value::Unit { .. }) {
+        return eval_binop_unit(op, lhs, rhs, ctx);
+    }
     // Complex arithmetic.
     if let (Value::Complex(a, b), Value::Complex(c, d)) = (&lhs, &rhs) {
         let prec = ctx.precision;
@@ -758,6 +794,212 @@ fn eval_binop_matrix_complex(
     Err(CalcError::DomainError(
         "unsupported operation on matrix/complex value".to_string(),
     ))
+}
+
+/// Convert a unit value to SI base units (amount scaled, compound
+/// unit string). Temperature is converted to kelvin.
+fn unit_to_si(v: &Value, ctx: &Context) -> Result<(Value, String), CalcError> {
+    match v {
+        Value::Unit { amount, unit } => {
+            let (exponents, factor) = crate::units::parse_compound(unit)
+                .ok_or_else(|| CalcError::DomainError(format!("unknown unit {unit}")))?;
+            let base = crate::units::format_compound(&exponents).unwrap_or_else(|| "1".to_string());
+            let scaled = match amount.as_ref() {
+                Value::Rational(r) => Value::Rational(r.mul(&factor)?),
+                Value::Real(r) => {
+                    Value::Real(r.mul(&Real::from_rational(&factor, ctx.precision), ctx.precision)?)
+                }
+                _ => {
+                    return Err(CalcError::DomainError(
+                        "unit amount must be numeric".to_string(),
+                    ))
+                }
+            };
+            // Temperature is affine, not a scale factor.
+            if let Some((_, _, _, true)) = crate::units::base_info(unit) {
+                let kelvin = match amount.as_ref() {
+                    Value::Rational(r) => {
+                        Value::Rational(crate::units::temperature_to_kelvin(r, unit)?)
+                    }
+                    Value::Real(r) => {
+                        let f = r.to_f64_lossy();
+                        let k = match unit.as_str() {
+                            "K" => f,
+                            "C" => f + 273.15,
+                            "F" => (f - 32.0) * 5.0 / 9.0 + 273.15,
+                            _ => unreachable!(),
+                        };
+                        Value::Real(Real::from_f64(k, ctx.precision)?)
+                    }
+                    _ => unreachable!(),
+                };
+                return Ok((kelvin, "K".to_string()));
+            }
+            Ok((scaled, base))
+        }
+        _ => Err(CalcError::DomainError("expected a unit value".to_string())),
+    }
+}
+
+fn eval_binop_unit(op: BinOp, lhs: Value, rhs: Value, ctx: &Context) -> Result<Value, CalcError> {
+    use std::collections::BTreeMap;
+    let is_unit = |v: &Value| matches!(v, Value::Unit { .. });
+    match op {
+        BinOp::Add | BinOp::Sub => {
+            if !is_unit(&lhs) || !is_unit(&rhs) {
+                return Err(CalcError::DomainError(
+                    "unit addition requires two unit values".to_string(),
+                ));
+            }
+            let (a, unit_a) = unit_to_si(&lhs, ctx)?;
+            let (b, unit_b) = unit_to_si(&rhs, ctx)?;
+            if unit_a != unit_b {
+                return Err(CalcError::DomainError(format!(
+                    "cannot add {unit_a} and {unit_b}"
+                )));
+            }
+            let result = match (&a, &b) {
+                (Value::Rational(x), Value::Rational(y)) => Value::Rational(if op == BinOp::Add {
+                    x.add(y)?
+                } else {
+                    x.sub(y)?
+                }),
+                _ => {
+                    let ar = value_to_real(&a, ctx)?;
+                    let br = value_to_real(&b, ctx)?;
+                    Value::Real(if op == BinOp::Add {
+                        ar.add(&br, ctx.precision)?
+                    } else {
+                        ar.sub(&br, ctx.precision)?
+                    })
+                }
+            };
+            Ok(Value::Unit {
+                amount: Box::new(result),
+                unit: unit_a,
+            })
+        }
+        BinOp::Mul | BinOp::Div => {
+            // Unit op unit: combine exponent maps.
+            let combine = |sign: i32| -> Result<Value, CalcError> {
+                let (a_exp, a_fac) = match &lhs {
+                    Value::Unit { unit, .. } => crate::units::parse_compound(unit)
+                        .ok_or_else(|| CalcError::DomainError(format!("unknown unit {unit}")))?,
+                    _ => (BTreeMap::new(), Rational::from_i64(1, 1).unwrap()),
+                };
+                let (b_exp, b_fac) = match &rhs {
+                    Value::Unit { unit, .. } => crate::units::parse_compound(unit)
+                        .ok_or_else(|| CalcError::DomainError(format!("unknown unit {unit}")))?,
+                    _ => (BTreeMap::new(), Rational::from_i64(1, 1).unwrap()),
+                };
+                let mut exponents = a_exp;
+                for (k, e) in b_exp {
+                    *exponents.entry(k).or_insert(0) += sign * e;
+                }
+                let factor = if sign > 0 {
+                    a_fac.mul(&b_fac)?
+                } else {
+                    a_fac.div(&b_fac)?
+                };
+                let amount = match (lhs, rhs) {
+                    (Value::Unit { amount: a, .. }, Value::Unit { amount: b, .. }) => {
+                        match (&*a, &*b) {
+                            (Value::Rational(x), Value::Rational(y)) => {
+                                Value::Rational(if sign > 0 { x.mul(y)? } else { x.div(y)? })
+                            }
+                            _ => Value::Real(
+                                value_to_real(&a, ctx)?
+                                    .mul(&value_to_real(&b, ctx)?, ctx.precision)
+                                    .unwrap_or_else(|_| Real::from_integer(0, ctx.precision)),
+                            ),
+                        }
+                    }
+                    (Value::Unit { amount: a, .. }, other) => match (&*a, &other) {
+                        (Value::Rational(x), Value::Rational(y)) => {
+                            Value::Rational(if sign > 0 { x.mul(y)? } else { x.div(y)? })
+                        }
+                        _ => Value::Real(
+                            value_to_real(&a, ctx)?
+                                .mul(&value_to_real(&other, ctx)?, ctx.precision)?,
+                        ),
+                    },
+                    (other, Value::Unit { amount: b, .. }) => match (&other, &*b) {
+                        (Value::Rational(x), Value::Rational(y)) => {
+                            Value::Rational(if sign > 0 { x.mul(y)? } else { x.div(y)? })
+                        }
+                        _ => Value::Real(
+                            value_to_real(&other, ctx)?
+                                .mul(&value_to_real(&b, ctx)?, ctx.precision)?,
+                        ),
+                    },
+                    _ => {
+                        return Err(CalcError::DomainError(
+                            "unit operation requires a unit operand".to_string(),
+                        ))
+                    }
+                };
+                let amount = match amount {
+                    Value::Rational(r) => Value::Rational(r.mul(&factor)?),
+                    Value::Real(r) => Value::Real(
+                        r.mul(&Real::from_rational(&factor, ctx.precision), ctx.precision)?,
+                    ),
+                    other => other,
+                };
+                let unit =
+                    crate::units::format_compound(&exponents).unwrap_or_else(|| "1".to_string());
+                Ok(Value::Unit {
+                    amount: Box::new(amount),
+                    unit,
+                })
+            };
+            if op == BinOp::Mul {
+                combine(1)
+            } else {
+                combine(-1)
+            }
+        }
+        BinOp::Pow => {
+            if let Value::Unit { amount, unit } = &lhs {
+                if let Some(exp) = integer_exponent(&rhs) {
+                    let (mut exponents, factor) = crate::units::parse_compound(unit)
+                        .ok_or_else(|| CalcError::DomainError(format!("unknown unit {unit}")))?;
+                    for e in exponents.values_mut() {
+                        *e *= exp;
+                    }
+                    let factor = factor
+                        .pow_int(exp)
+                        .map_err(|_| CalcError::DomainError("unit power overflow".to_string()))?;
+                    let amount = match amount.as_ref() {
+                        Value::Rational(r) => Value::Rational(r.pow_int(exp)?),
+                        Value::Real(r) => Value::Real(r.pow(
+                            &Real::from_integer(exp as i64, ctx.precision),
+                            ctx.precision,
+                        )?),
+                        _ => {
+                            return Err(CalcError::DomainError(
+                                "unit amount must be numeric".to_string(),
+                            ))
+                        }
+                    };
+                    let amount = match amount {
+                        Value::Rational(r) => Value::Rational(r.mul(&factor)?),
+                        Value::Real(r) => Value::Real(
+                            r.mul(&Real::from_rational(&factor, ctx.precision), ctx.precision)?,
+                        ),
+                        other => other,
+                    };
+                    return Ok(Value::Unit {
+                        amount: Box::new(amount),
+                        unit: crate::units::format_compound(&exponents)
+                            .unwrap_or_else(|| "1".to_string()),
+                    });
+                }
+            }
+            Err(CalcError::DomainError(
+                "unit power requires an integer exponent".to_string(),
+            ))
+        }
+    }
 }
 
 fn matrix_to_reals(m: &[Vec<Value>], ctx: &Context) -> Result<Vec<Vec<Real>>, CalcError> {
@@ -1940,6 +2182,26 @@ mod tests {
         assert_eq!(rational_str_or_real(&v), "5/2");
         let v = eval_str("factorial(5)", &Env::new(), &ctx()).unwrap();
         assert_eq!(rational_str(v), "120");
+    }
+
+    #[test]
+    fn unit_literals_and_arithmetic() {
+        let v = eval_str("5_km + 500_m", &Env::new(), &ctx()).unwrap();
+        assert_eq!(v.to_string(), "5500_m");
+        let v = eval_str("2_m / s", &Env::new(), &ctx()).unwrap();
+        assert_eq!(v.to_string(), "2_m/s");
+        let v = eval_str("1_km / 1_h", &Env::new(), &ctx()).unwrap();
+        assert_eq!(v.to_string(), "5/18_m/s");
+        let v = eval_str("25_C", &Env::new(), &ctx()).unwrap();
+        assert_eq!(v.to_string(), "25_C");
+        assert!(matches!(
+            eval_str("5_foo", &Env::new(), &ctx()),
+            Err(CalcError::DomainError(_))
+        ));
+        assert!(matches!(
+            eval_str("1_m + 1_kg", &Env::new(), &ctx()),
+            Err(CalcError::DomainError(_))
+        ));
     }
 
     #[test]

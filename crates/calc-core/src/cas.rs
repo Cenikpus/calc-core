@@ -1339,6 +1339,155 @@ fn poly_div_exact(n: &Poly, d: &Poly) -> Result<Poly, CalcError> {
     Ok(quotient)
 }
 
+/// Normalize a unit object to SI base units: `5_km` -> `5000_m`,
+/// `25_C` -> `298.15_K`, compound units have their factors applied
+/// and exponents combined. Dimensionless results return the amount.
+fn normalize_unit(amount: &Expr, unit: &str) -> Result<Expr, CalcError> {
+    let Some(n) = is_number(amount) else {
+        return Ok(Expr::Unit(Box::new(amount.clone()), unit.to_string()));
+    };
+    if let Some((_, _, _, true)) = crate::units::base_info(unit) {
+        let kelvin = crate::units::temperature_to_kelvin(&n, unit)?;
+        return Ok(Expr::Unit(Box::new(rat(kelvin)), "K".to_string()));
+    }
+    let Some((exponents, factor)) = crate::units::parse_compound(unit) else {
+        return Err(CalcError::DomainError(format!("unknown unit {unit}")));
+    };
+    let scaled = n.mul(&factor)?;
+    match crate::units::format_compound(&exponents) {
+        Some(base) => Ok(Expr::Unit(Box::new(rat(scaled)), base)),
+        None => Ok(rat(scaled)),
+    }
+}
+
+/// Simplify arithmetic on unit expressions: add/subtract in SI
+/// base units, multiply/divide by combining exponent maps.
+fn simplify_unit_op(op: BinOp, l: &Expr, r: &Expr) -> Result<Option<Expr>, CalcError> {
+    use std::collections::BTreeMap;
+    let as_unit = |e: &Expr| -> Option<(Rational, String)> {
+        match e {
+            Expr::Unit(amount, unit) => is_number(amount).map(|n| (n, unit.clone())),
+            _ => None,
+        }
+    };
+    match op {
+        BinOp::Add | BinOp::Sub => {
+            let (Some((a, ua)), Some((b, ub))) = (as_unit(l), as_unit(r)) else {
+                return Ok(None);
+            };
+            // Convert both to SI base (temperature via kelvin).
+            let to_base = |amount: &Rational,
+                           unit: &str|
+             -> Result<(Rational, String), CalcError> {
+                if let Some((_, _, _, true)) = crate::units::base_info(unit) {
+                    Ok((
+                        crate::units::temperature_to_kelvin(amount, unit)?,
+                        "K".to_string(),
+                    ))
+                } else {
+                    let (exponents, factor) = crate::units::parse_compound(unit)
+                        .ok_or_else(|| CalcError::DomainError(format!("unknown unit {unit}")))?;
+                    Ok((
+                        amount.mul(&factor)?,
+                        crate::units::format_compound(&exponents)
+                            .unwrap_or_else(|| "1".to_string()),
+                    ))
+                }
+            };
+            let (a, unit_a) = to_base(&a, &ua)?;
+            let (b, unit_b) = to_base(&b, &ub)?;
+            if unit_a != unit_b {
+                return Err(CalcError::DomainError(format!(
+                    "cannot add {unit_a} and {unit_b}"
+                )));
+            }
+            let result = if op == BinOp::Add {
+                a.add(&b)?
+            } else {
+                a.sub(&b)?
+            };
+            Ok(Some(Expr::Unit(Box::new(rat(result)), unit_a)))
+        }
+        BinOp::Mul | BinOp::Div => {
+            let amount = |e: &Expr| -> Result<Rational, CalcError> {
+                match e {
+                    Expr::Unit(amount, _) => is_number(amount).ok_or_else(|| {
+                        CalcError::DomainError("unit amount must be a number".to_string())
+                    }),
+                    Expr::Number(n) => Ok(n.clone()),
+                    _ => Err(CalcError::DomainError(
+                        "unit operation requires numeric amounts".to_string(),
+                    )),
+                }
+            };
+            let exponents_of = |e: &Expr| -> Result<BTreeMap<String, i32>, CalcError> {
+                match e {
+                    Expr::Unit(_, unit) => crate::units::parse_compound(unit)
+                        .map(|(exponents, _)| exponents)
+                        .ok_or_else(|| CalcError::DomainError(format!("unknown unit {unit}"))),
+                    _ => Ok(BTreeMap::new()),
+                }
+            };
+            let mut exponents = exponents_of(l)?;
+            for (k, e) in exponents_of(r)? {
+                if op == BinOp::Mul {
+                    *exponents.entry(k).or_insert(0) += e;
+                } else {
+                    *exponents.entry(k).or_insert(0) -= e;
+                }
+            }
+            let factor = |e: &Expr| -> Result<Rational, CalcError> {
+                match e {
+                    Expr::Unit(_, unit) => crate::units::parse_compound(unit)
+                        .map(|(_, f)| f)
+                        .ok_or_else(|| CalcError::DomainError(format!("unknown unit {unit}"))),
+                    _ => Ok(Rational::from_i64(1, 1).unwrap()),
+                }
+            };
+            let combined = if op == BinOp::Mul {
+                factor(l)?.mul(&factor(r)?)?
+            } else {
+                factor(l)?.div(&factor(r)?)?
+            };
+            let amount = if op == BinOp::Mul {
+                amount(l)?.mul(&amount(r)?)?
+            } else {
+                amount(l)?.div(&amount(r)?)?
+            };
+            let amount = amount.mul(&combined)?;
+            match crate::units::format_compound(&exponents) {
+                Some(base) => Ok(Some(Expr::Unit(Box::new(rat(amount)), base))),
+                None => Ok(Some(rat(amount))),
+            }
+        }
+        BinOp::Pow => {
+            if let (Expr::Unit(amount, unit), Expr::Number(e)) = (l, r) {
+                if let Some((p, q)) = rational_parts(e) {
+                    if q == 1 && (-32..=32).contains(&p) {
+                        if let Some((exponents, factor)) = crate::units::parse_compound(unit) {
+                            let amount = match amount.as_ref() {
+                                Expr::Number(n) => {
+                                    n.pow_int(p as i32)?.mul(&factor.pow_int(p as i32)?)?
+                                }
+                                _ => return Ok(None),
+                            };
+                            let mut scaled = exponents.clone();
+                            for v in scaled.values_mut() {
+                                *v *= p as i32;
+                            }
+                            return match crate::units::format_compound(&scaled) {
+                                Some(base) => Ok(Some(Expr::Unit(Box::new(rat(amount)), base))),
+                                None => Ok(Some(rat(amount))),
+                            };
+                        }
+                    }
+                }
+            }
+            Ok(None)
+        }
+    }
+}
+
 pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
     match expr {
         Expr::BinOp {
@@ -1416,6 +1565,11 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
             let r = simplify(rhs)?;
             if let Some(simplified) = complex_literal_op(*op, &l, &r)? {
                 return Ok(simplified);
+            }
+            if matches!(l, Expr::Unit(..)) || matches!(r, Expr::Unit(..)) {
+                if let Some(simplified) = simplify_unit_op(*op, &l, &r)? {
+                    return Ok(simplified);
+                }
             }
             if *op == BinOp::Div {
                 if let Some(simplified) = poly_div_simplify(&l, &r)? {
@@ -1552,6 +1706,10 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
                 .map(|row| row.iter().map(simplify).collect::<Result<_, _>>())
                 .collect::<Result<_, _>>()?,
         )),
+        Expr::Unit(amount, unit) => {
+            let amount = simplify(amount)?;
+            Ok(normalize_unit(&amount, unit)?)
+        }
         Expr::Call { name, args } => {
             let args: Vec<Expr> = args.iter().map(simplify).collect::<Result<_, _>>()?;
             // Trig addition formulas: sin(a +/- b), cos(a +/- b).
@@ -1871,7 +2029,7 @@ fn differentiate_inner(expr: &Expr, var: &str) -> Result<Expr, CalcError> {
             }
             Ok(bin(BinOp::Mul, inner, du))
         }
-        Expr::Text(_) | Expr::Matrix(_) => Err(CalcError::Unsupported(
+        Expr::Text(_) | Expr::Matrix(_) | Expr::Unit(..) => Err(CalcError::Unsupported(
             "differentiation of non-scalar expression".to_string(),
         )),
     }
@@ -2054,7 +2212,7 @@ fn integrate_inner(expr: &Expr, var: &str) -> Result<Expr, CalcError> {
                 ))),
             }
         }
-        Expr::Text(_) | Expr::Matrix(_) => Err(CalcError::Unsupported(
+        Expr::Text(_) | Expr::Matrix(_) | Expr::Unit(..) => Err(CalcError::Unsupported(
             "integration of non-scalar expression".to_string(),
         )),
     }
@@ -2605,6 +2763,14 @@ mod tests {
                 .to_string(),
             "1"
         );
+    }
+
+    #[test]
+    fn simplify_normalizes_units() {
+        assert_eq!(simplify(&p("5_km")).unwrap().to_string(), "5000_m");
+        assert_eq!(simplify(&p("25_C")).unwrap().to_string(), "5963/20_K");
+        assert_eq!(simplify(&p("2_cm")).unwrap().to_string(), "1/50_m");
+        assert_eq!(simplify(&p("1_km / 1_h")).unwrap().to_string(), "5/18_m/s");
     }
 
     #[test]
