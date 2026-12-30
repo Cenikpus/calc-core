@@ -217,63 +217,15 @@ fn call_label(name: &str) -> &'static str {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use calc_core::number::Rational;
-    use calc_core::parser::parse;
-    use eframe::egui::{Context, LayerId, Rect};
-
-    #[test]
-    fn draw_math_smoke() {
-        let ctx = Context::default();
-        // Load fonts before any layout.
-        let _ = ctx.run(eframe::egui::RawInput::default(), |_| {});
-        let painter = Painter::new(
-            ctx.clone(),
-            LayerId::background(),
-            Rect::from_min_size(Pos2::ZERO, Vec2::new(2000.0, 1000.0)),
-        );
-        let color = Color32::WHITE;
-        for src in [
-            "3 * x ^ 2 + 3",
-            "(x ^ 2 - 4) / (x + 2)",
-            "1 / 2",
-            "sqrt(x ^ 2 + 1)",
-            "sin(x) + cos(2 * x)",
-            "exp(x) + ln(x)",
-            "[[1, 2], [3, 4]]",
-            "5_m",
-            "-x ^ 2",
-            "abs(x - 1)",
-            "x ^ (1 / 2)",
-            "(x + 1) ^ 3",
-        ] {
-            let expr = parse(src).unwrap();
-            let (w, h, _) = measure(&painter, &expr, BASE_SIZE);
-            assert!(w > 0.0 && h > 0.0, "bad metrics for {src}: {w}x{h}");
-            let (w2, h2, _) = draw_at(&painter, Pos2::new(0.0, 0.0), &expr, BASE_SIZE, color);
-            assert!(
-                (w - w2).abs() < 1e-3 && (h - h2).abs() < 1e-3,
-                "measure/draw mismatch for {src}: ({w}, {h}) vs ({w2}, {h2})"
-            );
-        }
-        // Rational fraction rendering path.
-        let n = Expr::Number(Rational::from_i64(3, 2).unwrap());
-        let (w, h, _) = draw_at(&painter, Pos2::new(0.0, 0.0), &n, BASE_SIZE, color);
-        assert!(w > 0.0 && h > 0.0);
-    }
-}
-
 fn draw_at(painter: &Painter, pos: Pos2, expr: &Expr, size: f32, color: Color32) -> Metrics {
     match expr {
         Expr::Number(n) => match n.to_string().split_once('/') {
             Some((num, den)) => {
-                let (nw, nh) = draw_text(&painter, pos, num, size, color);
+                let (nw, nh) = draw_text(painter, pos, num, size, color);
                 let (dw, _dh) = text_size(painter, den, size);
                 let w = nw.max(dw) + 6.0;
                 let den_pos = Pos2::new(pos.x + (w - dw) / 2.0, pos.y + nh + 2.0);
-                let (_dw2, dh2) = draw_text(&painter, den_pos, den, size, color);
+                let (_dw2, dh2) = draw_text(painter, den_pos, den, size, color);
                 let _ = (dw, dh2);
                 let bar_y = pos.y + nh + 2.0;
                 painter.line_segment(
@@ -283,26 +235,26 @@ fn draw_at(painter: &Painter, pos: Pos2, expr: &Expr, size: f32, color: Color32)
                 (w, nh + dh2 + 4.0, nh + 2.0)
             }
             None => {
-                let (w, h) = draw_text(&painter, pos, &n.to_string(), size, color);
+                let (w, h) = draw_text(painter, pos, &n.to_string(), size, color);
                 (w, h, h * 0.8)
             }
         },
         Expr::Variable(name) => {
-            let (w, h) = draw_text(&painter, pos, name, size, color);
+            let (w, h) = draw_text(painter, pos, name, size, color);
             (w, h, h * 0.8)
         }
         Expr::Constant(Constant::Pi) => {
-            let (w, h) = draw_text(&painter, pos, "π", size, color);
+            let (w, h) = draw_text(painter, pos, "π", size, color);
             (w, h, h * 0.8)
         }
         Expr::Constant(Constant::E) => {
-            let (w, h) = draw_text(&painter, pos, "e", size, color);
+            let (w, h) = draw_text(painter, pos, "e", size, color);
             (w, h, h * 0.8)
         }
         Expr::Neg(inner) => {
-            let (sw, sh) = draw_text(&painter, pos, "-", size, color);
+            let (sw, sh) = draw_text(painter, pos, "-", size, color);
             if matches!(inner.as_ref(), Expr::BinOp { .. }) {
-                let (pw, _) = draw_text(&painter, Pos2::new(pos.x + sw, pos.y), "(", size, color);
+                let (pw, _) = draw_text(painter, Pos2::new(pos.x + sw, pos.y), "(", size, color);
                 let (mw, mh, mb) = draw_at(
                     painter,
                     Pos2::new(pos.x + sw + pw, pos.y),
@@ -311,7 +263,7 @@ fn draw_at(painter: &Painter, pos: Pos2, expr: &Expr, size: f32, color: Color32)
                     color,
                 );
                 let (pw2, ph) = draw_text(
-                    &painter,
+                    painter,
                     Pos2::new(pos.x + sw + pw + mw, pos.y),
                     ")",
                     size,
@@ -364,7 +316,7 @@ fn draw_at(painter: &Painter, pos: Pos2, expr: &Expr, size: f32, color: Color32)
                 match op {
                     BinOp::Add => {
                         draw_text(
-                            &painter,
+                            painter,
                             Pos2::new(x, pos.y + baseline - sh * 0.8),
                             "+",
                             size,
@@ -373,7 +325,7 @@ fn draw_at(painter: &Painter, pos: Pos2, expr: &Expr, size: f32, color: Color32)
                     }
                     BinOp::Sub => {
                         draw_text(
-                            &painter,
+                            painter,
                             Pos2::new(x, pos.y + baseline - sh * 0.8),
                             "−",
                             size,
@@ -396,7 +348,7 @@ fn draw_at(painter: &Painter, pos: Pos2, expr: &Expr, size: f32, color: Color32)
         },
         Expr::Call { name, args } => {
             if name == "sqrt" && args.len() == 1 {
-                let (rw, _) = draw_text(&painter, pos, "√", size, color);
+                let (rw, _) = draw_text(painter, pos, "√", size, color);
                 let arg_pos = Pos2::new(pos.x + rw, pos.y);
                 let (aw, ah, ab) = draw_at(painter, arg_pos, &args[0], size, color);
                 painter.line_segment(
@@ -409,7 +361,7 @@ fn draw_at(painter: &Painter, pos: Pos2, expr: &Expr, size: f32, color: Color32)
                 return (rw + aw + 2.0, ah, ab);
             }
             if name == "exp" && args.len() == 1 {
-                let (bw, bh) = draw_text(&painter, pos, "e", size, color);
+                let (bw, bh) = draw_text(painter, pos, "e", size, color);
                 let bb = bh * 0.8;
                 let exp_pos = Pos2::new(pos.x + bw, pos.y + bb - 0.45 * size);
                 let (ew, eh, eb) = draw_at(painter, exp_pos, &args[0], size * 0.7, color);
@@ -417,27 +369,21 @@ fn draw_at(painter: &Painter, pos: Pos2, expr: &Expr, size: f32, color: Color32)
                 return (bw + ew, h, bb);
             }
             if name == "abs" && args.len() == 1 {
-                let (bw, bh) = draw_text(&painter, pos, "|", size, color);
+                let (bw, bh) = draw_text(painter, pos, "|", size, color);
                 let (aw, ah, ab) =
                     draw_at(painter, Pos2::new(pos.x + bw, pos.y), &args[0], size, color);
-                draw_text(
-                    &painter,
-                    Pos2::new(pos.x + bw + aw, pos.y),
-                    "|",
-                    size,
-                    color,
-                );
+                draw_text(painter, Pos2::new(pos.x + bw + aw, pos.y), "|", size, color);
                 return (aw + 2.0 * bw, ah.max(bh), ab.max(bh * 0.8));
             }
             let label = call_label(name);
-            let (lw, lh) = draw_text(&painter, pos, label, size, color);
-            let (pw, _) = draw_text(&painter, Pos2::new(pos.x + lw, pos.y), "(", size, color);
+            let (lw, lh) = draw_text(painter, pos, label, size, color);
+            let (pw, _) = draw_text(painter, Pos2::new(pos.x + lw, pos.y), "(", size, color);
             let mut x = pos.x + lw + pw;
             let mut baseline = lh * 0.8;
             let mut h = lh;
             for (i, arg) in args.iter().enumerate() {
                 if i > 0 {
-                    let (kw, kh) = draw_text(&painter, Pos2::new(x, pos.y), ", ", size, color);
+                    let (kw, kh) = draw_text(painter, Pos2::new(x, pos.y), ", ", size, color);
                     x += kw;
                     h = h.max(kh);
                 }
@@ -453,7 +399,7 @@ fn draw_at(painter: &Painter, pos: Pos2, expr: &Expr, size: f32, color: Color32)
                 h = h.max(ah);
                 baseline = baseline.max(ab2);
             }
-            let (cw, ch) = draw_text(&painter, Pos2::new(x, pos.y), ")", size, color);
+            let (cw, ch) = draw_text(painter, Pos2::new(x, pos.y), ")", size, color);
             (x - pos.x + cw, h.max(ch), baseline)
         }
         Expr::Unit(amount, unit) => {
@@ -470,12 +416,12 @@ fn draw_at(painter: &Painter, pos: Pos2, expr: &Expr, size: f32, color: Color32)
             (aw + uw, h, ab)
         }
         Expr::Text(s) => {
-            let (w, h) = draw_text(&painter, pos, &format!("\"{s}\""), size, color);
+            let (w, h) = draw_text(painter, pos, &format!("\"{s}\""), size, color);
             (w, h, h * 0.8)
         }
         Expr::Matrix(rows) => {
             if rows.is_empty() {
-                let (w, h) = draw_text(&painter, pos, "[]", size, color);
+                let (w, h) = draw_text(painter, pos, "[]", size, color);
                 return (w, h, h * 0.8);
             }
             let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
@@ -507,11 +453,11 @@ fn draw_at(painter: &Painter, pos: Pos2, expr: &Expr, size: f32, color: Color32)
                 }
                 y += row_h[i] + 0.25 * size;
             }
-            draw_text(&painter, pos, "[", size, color);
+            draw_text(painter, pos, "[", size, color);
             let grid_w: f32 =
                 col_w.iter().sum::<f32>() + 0.3 * size * (cols.saturating_sub(1)) as f32;
             draw_text(
-                &painter,
+                painter,
                 Pos2::new(pos.x + bw + grid_w, pos.y),
                 "]",
                 size,
@@ -525,5 +471,53 @@ fn draw_at(painter: &Painter, pos: Pos2, expr: &Expr, size: f32, color: Color32)
                 row_base.first().copied().unwrap_or(size * 0.8),
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use calc_core::number::Rational;
+    use calc_core::parser::parse;
+    use eframe::egui::{Context, LayerId, Rect};
+
+    #[test]
+    fn draw_math_smoke() {
+        let ctx = Context::default();
+        // Load fonts before any layout.
+        let _ = ctx.run(eframe::egui::RawInput::default(), |_| {});
+        let painter = Painter::new(
+            ctx.clone(),
+            LayerId::background(),
+            Rect::from_min_size(Pos2::ZERO, Vec2::new(2000.0, 1000.0)),
+        );
+        let color = Color32::WHITE;
+        for src in [
+            "3 * x ^ 2 + 3",
+            "(x ^ 2 - 4) / (x + 2)",
+            "1 / 2",
+            "sqrt(x ^ 2 + 1)",
+            "sin(x) + cos(2 * x)",
+            "exp(x) + ln(x)",
+            "[[1, 2], [3, 4]]",
+            "5_m",
+            "-x ^ 2",
+            "abs(x - 1)",
+            "x ^ (1 / 2)",
+            "(x + 1) ^ 3",
+        ] {
+            let expr = parse(src).unwrap();
+            let (w, h, _) = measure(&painter, &expr, BASE_SIZE);
+            assert!(w > 0.0 && h > 0.0, "bad metrics for {src}: {w}x{h}");
+            let (w2, h2, _) = draw_at(&painter, Pos2::new(0.0, 0.0), &expr, BASE_SIZE, color);
+            assert!(
+                (w - w2).abs() < 1e-3 && (h - h2).abs() < 1e-3,
+                "measure/draw mismatch for {src}: ({w}, {h}) vs ({w2}, {h2})"
+            );
+        }
+        // Rational fraction rendering path.
+        let n = Expr::Number(Rational::from_i64(3, 2).unwrap());
+        let (w, h, _) = draw_at(&painter, Pos2::new(0.0, 0.0), &n, BASE_SIZE, color);
+        assert!(w > 0.0 && h > 0.0);
     }
 }
