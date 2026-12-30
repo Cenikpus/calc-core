@@ -393,23 +393,26 @@ fn draw_at(painter: &Painter, pos: Pos2, expr: &Expr, size: f32, color: Color32)
                 } else {
                     0.0
                 };
+                // Center every operand vertically against the tallest
+                // child (e.g. a fraction), not on the math axis.
+                let h = lh.max(rh).max(sh);
                 let baseline = lb.max(rb).max(sh * 0.8);
                 let (lw2, _, _) = draw_child(
                     painter,
-                    Pos2::new(pos.x, pos.y + baseline - lb),
+                    Pos2::new(pos.x, pos.y + (h - lh) / 2.0),
                     lhs,
                     *op,
                     true,
                     size,
                     color,
                 );
-                let _ = (lw2, lh, rw, rh);
+                let _ = (lw2, rw, rh);
                 let mut x = pos.x + lw + gap;
                 match op {
                     BinOp::Add => {
                         draw_text(
                             painter,
-                            Pos2::new(x, pos.y + baseline - sh * 0.8),
+                            Pos2::new(x, pos.y + (h - sh) / 2.0),
                             "+",
                             size,
                             color,
@@ -418,7 +421,7 @@ fn draw_at(painter: &Painter, pos: Pos2, expr: &Expr, size: f32, color: Color32)
                     BinOp::Sub => {
                         draw_text(
                             painter,
-                            Pos2::new(x, pos.y + baseline - sh * 0.8),
+                            Pos2::new(x, pos.y + (h - sh) / 2.0),
                             "−",
                             size,
                             color,
@@ -429,14 +432,13 @@ fn draw_at(painter: &Painter, pos: Pos2, expr: &Expr, size: f32, color: Color32)
                 x += sw + gap;
                 let (rw2, rh2, _) = draw_child(
                     painter,
-                    Pos2::new(x, pos.y + baseline - rb),
+                    Pos2::new(x, pos.y + (h - rh) / 2.0),
                     rhs,
                     *op,
                     false,
                     size,
                     color,
                 );
-                let _ = (rw, rh);
                 (x - pos.x + rw2, lh.max(rh2).max(sh), baseline)
             }
         },
@@ -472,29 +474,54 @@ fn draw_at(painter: &Painter, pos: Pos2, expr: &Expr, size: f32, color: Color32)
             let label = call_label(name);
             let (lw, lh) = draw_text(painter, pos, label, size, color);
             let (pw, _) = draw_text(painter, Pos2::new(pos.x + lw, pos.y), "(", size, color);
-            let mut x = pos.x + lw + pw;
-            let mut baseline = lh * 0.8;
-            let mut h = lh;
-            for (i, arg) in args.iter().enumerate() {
+            // Measure first so arguments can be box-centered
+            // against the tallest argument.
+            let arg_metrics: Vec<Metrics> =
+                args.iter().map(|a| measure(painter, a, size)).collect();
+            let (_, ph) = text_size(painter, "(", size);
+            let (_, ch) = text_size(painter, ")", size);
+            let mut h = lh.max(ph).max(ch);
+            for (i, (_, ah, _)) in arg_metrics.iter().enumerate() {
+                h = h.max(*ah);
                 if i > 0 {
-                    let (kw, kh) = draw_text(painter, Pos2::new(x, pos.y), ", ", size, color);
-                    x += kw;
+                    let (_, kh) = text_size(painter, ", ", size);
                     h = h.max(kh);
                 }
-                let (_, _, ab) = measure(painter, arg, size);
-                let (aw, ah, ab2) = draw_at(
+            }
+            let mut baseline = lh * 0.8;
+            for (_, _, ab) in &arg_metrics {
+                baseline = baseline.max(*ab);
+            }
+            let mut x = pos.x + lw + pw;
+            for (i, arg) in args.iter().enumerate() {
+                if i > 0 {
+                    let (kw, _) = draw_text(
+                        painter,
+                        Pos2::new(x, pos.y + (h - text_size(painter, ", ", size).1) / 2.0),
+                        ", ",
+                        size,
+                        color,
+                    );
+                    x += kw;
+                }
+                let (_, ah, _) = arg_metrics[i];
+                let (aw, _, _) = draw_at(
                     painter,
-                    Pos2::new(x, pos.y + baseline - ab),
+                    Pos2::new(x, pos.y + (h - ah) / 2.0),
                     arg,
                     size,
                     color,
                 );
                 x += aw;
-                h = h.max(ah);
-                baseline = baseline.max(ab2);
             }
-            let (cw, ch) = draw_text(painter, Pos2::new(x, pos.y), ")", size, color);
-            (x - pos.x + cw, h.max(ch), baseline)
+            let (cw, _) = draw_text(
+                painter,
+                Pos2::new(x, pos.y + (h - ch) / 2.0),
+                ")",
+                size,
+                color,
+            );
+            (x - pos.x + cw, h, baseline)
         }
         Expr::Unit(amount, unit) => {
             let (aw, ah, ab) = draw_at(painter, pos, amount, size, color);
