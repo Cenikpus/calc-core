@@ -77,6 +77,24 @@ fn rational_is_one(r: &Rational) -> bool {
     r.to_string() == "1"
 }
 
+/// Extract a rational exponent from `Number`, `-Number`, `p / q`,
+/// or `-(p / q)` forms.
+fn exponent_rational(e: &Expr) -> Option<(i64, i64)> {
+    match e {
+        Expr::Number(n) => rational_parts(n),
+        Expr::Neg(inner) => exponent_rational(inner).map(|(p, q)| (-p, q)),
+        Expr::BinOp {
+            op: BinOp::Div,
+            lhs,
+            rhs,
+        } => match (exponent_rational(lhs), exponent_rational(rhs)) {
+            (Some((pn, pd)), Some((qd, qe))) if pd == 1 && qe == 1 && qd != 0 => Some((pn, qd)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 fn rational_from_f64(v: f64) -> Option<Rational> {
     // Only for exact small integers in tests / coefficient construction.
     if v.fract() == 0.0 && v.abs() < 1e15 {
@@ -900,32 +918,7 @@ fn differentiate_inner(expr: &Expr, var: &str) -> Result<Expr, CalcError> {
             BinOp::Pow => {
                 // Constant rational exponent p/q (written as a
                 // literal or as `p / q`): (p/q) * x^(p/q - 1) * dx.
-                let exponent = match rhs.as_ref() {
-                    Expr::Number(n) => rational_parts(n),
-                    Expr::Neg(inner) => match inner.as_ref() {
-                        Expr::BinOp {
-                            op: BinOp::Div,
-                            lhs: a,
-                            rhs: b,
-                        } => match (is_number(a), is_number(b)) {
-                            (Some(an), Some(bn)) => {
-                                rational_parts(&an.div(&bn)?).map(|(p, q)| (-p, q))
-                            }
-                            _ => None,
-                        },
-                        Expr::Number(n) => rational_parts(n).map(|(p, q)| (-p, q)),
-                        _ => None,
-                    },
-                    Expr::BinOp {
-                        op: BinOp::Div,
-                        lhs: a,
-                        rhs: b,
-                    } => match (is_number(a), is_number(b)) {
-                        (Some(an), Some(bn)) => rational_parts(&an.div(&bn)?),
-                        _ => None,
-                    },
-                    _ => None,
-                };
+                let exponent = exponent_rational(rhs);
                 if let Some((ni, den)) = exponent {
                     if den > 0 && (-64..=64).contains(&ni) && den <= 64 {
                         let dbase = differentiate(lhs, var)?;
@@ -1064,32 +1057,7 @@ fn integrate_inner(expr: &Expr, var: &str) -> Result<Expr, CalcError> {
             // x^(p/q): q/(p+q) * x^((p+q)/q), or ln(x) when p/q = -1.
             // The exponent may be a literal or a `p / q` division.
             if matches!(lhs.as_ref(), Expr::Variable(n) if n == var) {
-                let exponent = match rhs.as_ref() {
-                    Expr::Number(n) => rational_parts(n),
-                    Expr::Neg(inner) => match inner.as_ref() {
-                        Expr::BinOp {
-                            op: BinOp::Div,
-                            lhs: a,
-                            rhs: b,
-                        } => match (is_number(a), is_number(b)) {
-                            (Some(an), Some(bn)) => {
-                                rational_parts(&an.div(&bn)?).map(|(p, q)| (-p, q))
-                            }
-                            _ => None,
-                        },
-                        Expr::Number(n) => rational_parts(n).map(|(p, q)| (-p, q)),
-                        _ => None,
-                    },
-                    Expr::BinOp {
-                        op: BinOp::Div,
-                        lhs: a,
-                        rhs: b,
-                    } => match (is_number(a), is_number(b)) {
-                        (Some(an), Some(bn)) => rational_parts(&an.div(&bn)?),
-                        _ => None,
-                    },
-                    _ => None,
-                };
+                let exponent = exponent_rational(rhs);
                 if let Some((p, q)) = exponent {
                     if q > 0 && (-64..=64).contains(&p) && q <= 64 {
                         if p == -q {
