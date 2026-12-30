@@ -8,3 +8,6 @@ license = "GPL-3.0"
 [dependencies]
 eframe = "0.32"
 calc-core = { path = "../calc-core" }
+typst = "0.15.1"
+typst-render = "0.15.1"
+typst-layout = "0.15.1"

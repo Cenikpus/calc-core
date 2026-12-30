@@ -3,6 +3,7 @@ use eframe::egui;
 mod app;
 mod keypad;
 mod math_render;
+mod typst_render;
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {

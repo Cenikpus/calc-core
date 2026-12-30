@@ -52,6 +52,7 @@ pub struct CalcApp {
     pub cas_result: String,
     pub cas_result_expr: Option<Expr>,
     pub typeset_math: bool,
+    pub math_cache: std::collections::HashMap<String, eframe::egui::TextureHandle>,
     pub cas_var: String,
     pub series_center: String,
     pub series_terms: String,
@@ -80,6 +81,7 @@ impl Default for CalcApp {
             cas_result: String::new(),
             cas_result_expr: None,
             typeset_math: true,
+            math_cache: std::collections::HashMap::new(),
             cas_var: "x".to_string(),
             series_center: "0".to_string(),
             series_terms: "4".to_string(),
@@ -1758,6 +1760,9 @@ impl CalcApp {
         });
         if self.typeset_math {
             if let Some(expr) = &self.cas_result_expr {
+                if crate::typst_render::draw_typst_math(ui, expr, &mut self.math_cache) {
+                    return;
+                }
                 crate::math_render::draw_math(ui, expr);
                 return;
             }
