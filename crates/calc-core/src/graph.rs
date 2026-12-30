@@ -94,6 +94,16 @@ const MAX_POINTS: usize = 4096;
 const PARAMETRIC_POINTS: usize = 256;
 const SEQUENCE_POINTS: usize = 100;
 
+fn value_to_f64_local(v: &Value) -> Result<f64, CalcError> {
+    match v {
+        Value::Real(r) => Ok(r.to_f64_lossy()),
+        Value::Rational(r) => Ok(r.to_real(Precision::Double).to_f64_lossy()),
+        _ => Err(CalcError::DomainError(
+            "non-numeric stored value".to_string(),
+        )),
+    }
+}
+
 fn eval_at(
     expr: &Expr,
     var: &str,
@@ -104,6 +114,11 @@ fn eval_at(
 ) -> Result<f64, CalcError> {
     if !precise {
         let mut bindings = HashMap::new();
+        for (name, value) in env.variables() {
+            if let Ok(f) = value_to_f64_local(value) {
+                bindings.insert(name.clone(), f);
+            }
+        }
         bindings.insert(var.to_string(), value);
         return eval_f64(expr, &bindings, ctx.angle_mode);
     }
@@ -186,7 +201,9 @@ fn sample_function(
             }
             Some(y) => {
                 if let Some((_, py)) = prev {
-                    if (y - py).abs() > 1.5 * height && y.signum() != py.signum() {
+                    // Break on any large jump (poles on either side),
+                    // not only sign-changing ones.
+                    if (y - py).abs() > 1.5 * height {
                         polylines.push(std::mem::take(&mut current));
                     }
                 }
@@ -314,6 +331,11 @@ fn implicit_value(expr: &Expr, x: f64, y: f64, env: &Env, ctx: &Context, precise
     // Evaluate expr(x, y) with both bindings; failure counts as no sign.
     if !precise {
         let mut bindings = HashMap::new();
+        for (name, value) in env.variables() {
+            if let Ok(f) = value_to_f64_local(value) {
+                bindings.insert(name.clone(), f);
+            }
+        }
         bindings.insert("x".to_string(), x);
         bindings.insert("y".to_string(), y);
         eval_f64(expr, &bindings, ctx.angle_mode).unwrap_or(f64::NAN)
@@ -406,17 +428,28 @@ pub fn find_roots(
     env: &Env,
     ctx: &Context,
 ) -> Result<Vec<f64>, CalcError> {
+    find_roots_var(expr, "x", vp, env, ctx)
+}
+
+/// Find roots of `expr(var) = 0` over the viewport's x-range.
+pub fn find_roots_var(
+    expr: &Expr,
+    var: &str,
+    vp: &Viewport,
+    env: &Env,
+    ctx: &Context,
+) -> Result<Vec<f64>, CalcError> {
     const INTERVALS: usize = 200;
     let mut roots = Vec::new();
     let mut prev_x = vp.xmin;
-    let mut prev_y = eval_at(expr, "x", prev_x, env, ctx, false).ok();
+    let mut prev_y = eval_at(expr, var, prev_x, env, ctx, false).ok();
     // A root exactly at the left boundary.
     if prev_y == Some(0.0) {
         roots.push(prev_x);
     }
     for i in 1..=INTERVALS {
         let x = vp.xmin + (vp.xmax - vp.xmin) * i as f64 / INTERVALS as f64;
-        let y = eval_at(expr, "x", x, env, ctx, false).ok();
+        let y = eval_at(expr, var, x, env, ctx, false).ok();
         if let (Some(a), Some(b)) = (prev_y, y) {
             if a.is_finite() && b.is_finite() && a != 0.0 && (a < 0.0) != (b < 0.0) {
                 let mut lo = prev_x;
@@ -424,7 +457,7 @@ pub fn find_roots(
                 let mut flo = a;
                 for _ in 0..60 {
                     let mid = 0.5 * (lo + hi);
-                    match eval_at(expr, "x", mid, env, ctx, false) {
+                    match eval_at(expr, var, mid, env, ctx, false) {
                         Ok(fm) if fm.is_finite() => {
                             if fm == 0.0 {
                                 lo = mid;
@@ -444,7 +477,7 @@ pub fn find_roots(
                 let root = 0.5 * (lo + hi);
                 // Reject poles: bisection converges to an asymptote
                 // too, but there the residual stays large.
-                if let Ok(residual) = eval_at(expr, "x", root, env, ctx, false) {
+                if let Ok(residual) = eval_at(expr, var, root, env, ctx, false) {
                     let scale = a.abs().max(b.abs()).max(1.0);
                     if residual.abs() <= 1e-6 * scale
                         && !roots.iter().any(|r: &f64| (r - root).abs() < 1e-9)

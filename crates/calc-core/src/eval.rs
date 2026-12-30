@@ -164,11 +164,46 @@ fn value_to_real(value: &Value, ctx: &Context) -> Result<Real, CalcError> {
 pub fn is_builtin_name(name: &str) -> bool {
     matches!(
         name,
-        "sin" | "cos" | "tan" | "exp" | "ln" | "log10" | "sqrt" | "abs" | "asin" | "acos"
-            | "atan" | "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh" | "complex"
-            | "re" | "im" | "conj" | "det" | "inv" | "transpose" | "trace" | "convert"
-            | "mean" | "variance" | "stddev" | "median" | "sum" | "product" | "normpdf"
-            | "normcdf" | "binompmf" | "poissonpmf" | "gcd" | "lcm" | "factorial" | "prime"
+        "sin"
+            | "cos"
+            | "tan"
+            | "exp"
+            | "ln"
+            | "log10"
+            | "sqrt"
+            | "abs"
+            | "asin"
+            | "acos"
+            | "atan"
+            | "sinh"
+            | "cosh"
+            | "tanh"
+            | "asinh"
+            | "acosh"
+            | "atanh"
+            | "complex"
+            | "re"
+            | "im"
+            | "conj"
+            | "det"
+            | "inv"
+            | "transpose"
+            | "trace"
+            | "convert"
+            | "mean"
+            | "variance"
+            | "stddev"
+            | "median"
+            | "sum"
+            | "product"
+            | "normpdf"
+            | "normcdf"
+            | "binompmf"
+            | "poissonpmf"
+            | "gcd"
+            | "lcm"
+            | "factorial"
+            | "prime"
     )
 }
 
@@ -238,9 +273,7 @@ pub fn eval_f64(
                     }
                     BinOp::Pow => {
                         if a == 0.0 && b == 0.0 {
-                            return Err(CalcError::DomainError(
-                                "0^0 is undefined".to_string(),
-                            ));
+                            return Err(CalcError::DomainError("0^0 is undefined".to_string()));
                         }
                         if a == 0.0 && b < 0.0 {
                             return Err(CalcError::DivisionByZero);
@@ -493,7 +526,9 @@ fn complex_pow(re: &Real, im: &Real, mut exp: i32, ctx: &Context) -> Result<Valu
             return Err(CalcError::DivisionByZero);
         }
         // Invert first, then raise to |exp|.
-        let denom = re.mul(re, ctx.precision)?.add(&im.mul(im, ctx.precision)?, ctx.precision)?;
+        let denom = re
+            .mul(re, ctx.precision)?
+            .add(&im.mul(im, ctx.precision)?, ctx.precision)?;
         let (re, im) = (
             re.div(&denom, ctx.precision)?,
             im.neg(ctx.precision)?.div(&denom, ctx.precision)?,
@@ -604,13 +639,17 @@ fn eval_binop_matrix_complex(
                 )),
                 BinOp::Div => {
                     // (s + 0i) / (re + di)
-                    let denom = re.mul(re, ctx.precision)?.add(&im.mul(im, ctx.precision)?, ctx.precision)?;
+                    let denom = re
+                        .mul(re, ctx.precision)?
+                        .add(&im.mul(im, ctx.precision)?, ctx.precision)?;
                     if denom.to_f64_lossy() == 0.0 {
                         return Err(CalcError::DivisionByZero);
                     }
                     Ok(Value::Complex(
                         s.mul(re, ctx.precision)?.div(&denom, ctx.precision)?,
-                        s.mul(im, ctx.precision)?.neg(ctx.precision)?.div(&denom, ctx.precision)?,
+                        s.mul(im, ctx.precision)?
+                            .neg(ctx.precision)?
+                            .div(&denom, ctx.precision)?,
                     ))
                 }
                 BinOp::Pow => Err(CalcError::DomainError(

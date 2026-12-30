@@ -8,7 +8,7 @@
 use crate::error::CalcError;
 use crate::eval::{eval_f64, AngleMode, Context, Env, Value};
 use crate::expr::{BinOp, Expr};
-use crate::graph::{find_roots, Viewport};
+use crate::graph::Viewport;
 use crate::number::{Precision, Rational, Real};
 use std::collections::HashMap;
 
@@ -1164,7 +1164,16 @@ fn poly_value_to_value(r: &Rational) -> Value {
     Value::Rational(r.clone())
 }
 
-pub fn solve(expr: &Expr, _var: &str) -> Result<Vec<Value>, CalcError> {
+pub fn solve(expr: &Expr, var: &str) -> Result<Vec<Value>, CalcError> {
+    // A constant expression has either no solutions or infinitely many.
+    if let Some(r) = is_number(expr) {
+        if rational_is_zero(&r) {
+            return Err(CalcError::DomainError(
+                "infinitely many solutions (expression is identically zero)".to_string(),
+            ));
+        }
+        return Ok(Vec::new());
+    }
     if let Some(p) = poly_from_expr(expr)? {
         if !p.var.is_empty() && p.degree() >= 1 {
             let (roots, remainder) = find_rational_roots(&p);
@@ -1177,7 +1186,13 @@ pub fn solve(expr: &Expr, _var: &str) -> Result<Vec<Value>, CalcError> {
                     ymin: -10.0,
                     ymax: 10.0,
                 };
-                for r in find_roots(&rem_expr, &vp, &Env::new(), &Context::default())? {
+                for r in crate::graph::find_roots_var(
+                    &rem_expr,
+                    var,
+                    &vp,
+                    &Env::new(),
+                    &Context::default(),
+                )? {
                     if let Ok(v) = Real::from_f64(r, Precision::DEFAULT) {
                         out.push(Value::Real(v));
                     }
@@ -1199,7 +1214,7 @@ pub fn solve(expr: &Expr, _var: &str) -> Result<Vec<Value>, CalcError> {
         ymax: 10.0,
     };
     let mut out = Vec::new();
-    for r in find_roots(expr, &vp, &Env::new(), &Context::default())? {
+    for r in crate::graph::find_roots_var(expr, var, &vp, &Env::new(), &Context::default())? {
         if let Ok(v) = Real::from_f64(r, Precision::DEFAULT) {
             out.push(Value::Real(v));
         }
