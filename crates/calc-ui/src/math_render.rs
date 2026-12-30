@@ -207,11 +207,27 @@ fn needs_parens(child: &Expr, parent: BinOp, is_left: bool) -> bool {
     }
 }
 
+/// Font size for a parenthesis that covers a child of height `h`.
+fn paren_size(painter: &Painter, h: f32, size: f32) -> f32 {
+    let (_, ph) = text_size(painter, "(", size);
+    if ph <= 0.0 {
+        return size;
+    }
+    (h / ph * size).clamp(size, size * 3.0)
+}
+
 /// Measure a child, adding parenthesis widths when required.
-fn measure_child(painter: &Painter, child: &Expr, parent: BinOp, is_left: bool, size: f32) -> Metrics {
+fn measure_child(
+    painter: &Painter,
+    child: &Expr,
+    parent: BinOp,
+    is_left: bool,
+    size: f32,
+) -> Metrics {
     let (w, h, b) = measure(painter, child, size);
     if needs_parens(child, parent, is_left) {
-        let (pw, ph) = text_size(painter, "(", size);
+        let ps = paren_size(painter, h, size);
+        let (pw, ph) = text_size(painter, "(", ps);
         (w + 2.0 * pw, h.max(ph), b.max(ph * 0.8))
     } else {
         (w, h, b)
@@ -230,18 +246,30 @@ fn draw_child(
     if !needs_parens(child, parent, is_left) {
         return draw_at(painter, pos, child, size, color);
     }
-    let (pw, ph) = draw_text(painter, pos, "(", size, color);
-    let (mw, mh, mb) = draw_at(painter, Pos2::new(pos.x + pw, pos.y), child, size, color);
-    let (pw2, ph2) = draw_text(painter, Pos2::new(pos.x + pw + mw, pos.y), ")", size, color);
+    let (_, mh, mb) = measure(painter, child, size);
+    let ps = paren_size(painter, mh, size);
+    let (_pw, ph) = text_size(painter, "(", ps);
+    let (pw, _) = draw_text(
+        painter,
+        Pos2::new(pos.x, pos.y + mb - ph * 0.8),
+        "(",
+        ps,
+        color,
+    );
+    let (mw2, mh2, mb2) = draw_at(painter, Pos2::new(pos.x + pw, pos.y), child, size, color);
+    let (_pw2, ph2) = text_size(painter, ")", ps);
+    let (pw2, _) = draw_text(
+        painter,
+        Pos2::new(pos.x + pw + mw2, pos.y + mb2 - ph2 * 0.8),
+        ")",
+        ps,
+        color,
+    );
     (
-        pw + mw + pw2,
-        mh.max(sh_max(ph, ph2)),
-        mb.max(sh_max(ph, ph2) * 0.8),
+        pw + mw2 + pw2,
+        mh2.max(ph).max(ph2),
+        mb2.max(ph * 0.8).max(ph2 * 0.8),
     )
-}
-
-fn sh_max(a: f32, b: f32) -> f32 {
-    a.max(b)
 }
 
 fn call_label(name: &str) -> &'static str {
@@ -281,18 +309,19 @@ fn draw_at(painter: &Painter, pos: Pos2, expr: &Expr, size: f32, color: Color32)
     match expr {
         Expr::Number(n) => match n.to_string().split_once('/') {
             Some((num, den)) => {
-                let (nw, nh) = draw_text(painter, pos, num, size, color);
+                let (nw, nh) = text_size(painter, num, size);
                 let (dw, _dh) = text_size(painter, den, size);
                 let w = nw.max(dw) + 6.0;
-                let den_pos = Pos2::new(pos.x + (w - dw) / 2.0, pos.y + nh + 2.0);
-                let (_dw2, dh2) = draw_text(painter, den_pos, den, size, color);
-                let _ = (dw, dh2);
-                let bar_y = pos.y + nh + 2.0;
+                let num_pos = Pos2::new(pos.x + (w - nw) / 2.0, pos.y);
+                let (_, nh2) = draw_text(painter, num_pos, num, size, color);
+                let den_pos = Pos2::new(pos.x + (w - dw) / 2.0, pos.y + nh2 + 2.0);
+                let (_, dh2) = draw_text(painter, den_pos, den, size, color);
+                let bar_y = pos.y + nh2 + 2.0;
                 painter.line_segment(
                     [Pos2::new(pos.x, bar_y), Pos2::new(pos.x + w, bar_y)],
                     Stroke::new(1.0_f32, color),
                 );
-                (w, nh + dh2 + 4.0, nh + 2.0)
+                (w, nh2 + dh2 + 4.0, nh2 + 2.0)
             }
             None => {
                 let (w, h) = draw_text(painter, pos, &n.to_string(), size, color);
@@ -338,17 +367,19 @@ fn draw_at(painter: &Painter, pos: Pos2, expr: &Expr, size: f32, color: Color32)
         }
         Expr::BinOp { op, lhs, rhs } => match op {
             BinOp::Div => {
-                let (nw, nh, _) = draw_at(painter, pos, lhs, size, color);
+                let (nw, nh, _) = measure(painter, lhs, size);
                 let (dw, _dh, _) = measure(painter, rhs, size);
                 let w = nw.max(dw) + 6.0;
-                let den_pos = Pos2::new(pos.x + (w - dw) / 2.0, pos.y + nh + 2.0);
+                let num_pos = Pos2::new(pos.x + (w - nw) / 2.0, pos.y);
+                let (_, nh2, _) = draw_at(painter, num_pos, lhs, size, color);
+                let den_pos = Pos2::new(pos.x + (w - dw) / 2.0, pos.y + nh2 + 2.0);
                 let (_, dh2, _) = draw_at(painter, den_pos, rhs, size, color);
-                let bar_y = pos.y + nh + 2.0;
+                let bar_y = pos.y + nh2 + 2.0;
                 painter.line_segment(
                     [Pos2::new(pos.x, bar_y), Pos2::new(pos.x + w, bar_y)],
                     Stroke::new(1.0_f32, color),
                 );
-                (w, nh + dh2 + 4.0, nh + 2.0)
+                (w, nh2 + dh2 + 4.0, nh2 + 2.0)
             }
             BinOp::Pow => {
                 let (bw, bh, bb) = draw_child(painter, pos, lhs, BinOp::Pow, true, size, color);
@@ -358,7 +389,7 @@ fn draw_at(painter: &Painter, pos: Pos2, expr: &Expr, size: f32, color: Color32)
                 (bw + ew, h, bb)
             }
             _ => {
-                let (lw, lh, lb) = draw_child(painter, pos, lhs, *op, true, size, color);
+                let (lw, lh, lb) = measure_child(painter, lhs, *op, true, size);
                 let (rw, rh, rb) = measure_child(painter, rhs, *op, false, size);
                 let (sw, sh) = match op {
                     BinOp::Add => text_size(painter, "+", size),
@@ -372,6 +403,16 @@ fn draw_at(painter: &Painter, pos: Pos2, expr: &Expr, size: f32, color: Color32)
                     0.0
                 };
                 let baseline = lb.max(rb).max(sh * 0.8);
+                let (lw2, _, _) = draw_child(
+                    painter,
+                    Pos2::new(pos.x, pos.y + baseline - lb),
+                    lhs,
+                    *op,
+                    true,
+                    size,
+                    color,
+                );
+                let _ = (lw2, lh, rw, rh);
                 let mut x = pos.x + lw + gap;
                 match op {
                     BinOp::Add => {
