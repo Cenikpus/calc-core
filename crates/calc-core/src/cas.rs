@@ -1543,13 +1543,17 @@ fn sqrt_rational(n: &Rational) -> Option<(Rational, Rational)> {
 fn rational_sum_simplify(terms: &[Expr]) -> Result<Option<Expr>, CalcError> {
     let mut parts: Vec<(Poly, Poly)> = Vec::new();
     let mut var: Option<String> = None;
+    let mut any_div = false;
     for term in terms {
         let (n, d) = match term {
             Expr::BinOp {
                 op: BinOp::Div,
                 lhs,
                 rhs,
-            } => (poly_from_expr(lhs)?, poly_from_expr(rhs)?),
+            } => {
+                any_div = true;
+                (poly_from_expr(lhs)?, poly_from_expr(rhs)?)
+            }
             _ => (poly_from_expr(term)?, None),
         };
         let (Some(num), den) = (n, d) else {
@@ -1610,6 +1614,11 @@ fn rational_sum_simplify(terms: &[Expr]) -> Result<Option<Expr>, CalcError> {
         // of all denominators).
         let factor = poly_div_exact(&common, den)?;
         total = total.add(&num.mul(&factor));
+    }
+    // A plain polynomial sum (no quotients) stays expanded, as on
+    // the HP-48: factoring is FACTOR's job, not SIMP's.
+    if !any_div {
+        return Ok(Some(poly_to_expr(&total)));
     }
     let quotient = bin(BinOp::Div, poly_to_expr(&total), poly_to_expr(&common));
     match poly_div_simplify(&poly_to_expr(&total), &poly_to_expr(&common))? {
@@ -6835,6 +6844,25 @@ mod tests {
         assert_eq!(
             simplify(&p("conj(complex(1, 2))")).unwrap().to_string(),
             "complex(1, -2)"
+        );
+    }
+
+    #[test]
+    fn simplify_keeps_polynomial_sums_expanded() {
+        // Like HP SIMP: plain polynomial sums are not factored.
+        assert_eq!(simplify(&p("6 * x + 4")).unwrap().to_string(), "6 * x + 4");
+        assert_eq!(
+            differentiate(&p("3 * x ^ 2 + 4 * x"), "x")
+                .unwrap()
+                .to_string(),
+            "6 * x + 4"
+        );
+        // Genuine quotients still cancel and factor.
+        assert_eq!(
+            simplify(&p("(x ^ 2 - 9) / (x ^ 2 + 5 * x + 6)"))
+                .unwrap()
+                .to_string(),
+            "(x - 3) / (x + 2)"
         );
     }
 
