@@ -1678,7 +1678,17 @@ fn partial_fractions(numerator: &Expr, denominator: &Expr) -> Result<Option<Expr
         return Ok(None);
     }
     let (roots, remainder) = find_rational_roots(&q);
-    if roots.len() != q.degree() || remainder.degree() != 0 {
+    if roots.len() != q.degree() {
+        // One irreducible quadratic factor left over: solve for
+        // A_i/(x - r_i) terms plus (D*x + E)/(monic quadratic).
+        if remainder.degree() == 2
+            && !roots
+                .iter()
+                .enumerate()
+                .any(|(i, r)| roots[..i].contains(r))
+        {
+            return partial_fractions_with_quadratic(&p, &q, &roots, &remainder);
+        }
         return Ok(None);
     }
     if roots
@@ -1715,6 +1725,165 @@ fn partial_fractions(numerator: &Expr, denominator: &Expr) -> Result<Option<Expr
         } else {
             bin(BinOp::Div, rat(coeff), factor)
         });
+    }
+    if terms.is_empty() {
+        return Ok(Some(num(0)));
+    }
+    let mut result = terms.remove(0);
+    for t in terms {
+        if let Expr::BinOp {
+            op: BinOp::Div,
+            lhs,
+            rhs,
+        } = &t
+        {
+            if let Some(r) = is_number(lhs) {
+                if r.to_string().starts_with('-') {
+                    result = bin(
+                        BinOp::Sub,
+                        result,
+                        bin(BinOp::Div, rat(r.neg()), (**rhs).clone()),
+                    );
+                    continue;
+                }
+            }
+        }
+        result = bin(BinOp::Add, result, t);
+    }
+    Ok(Some(result))
+}
+
+/// Solve a square linear system over the rationals by Gauss-Jordan
+/// elimination. Returns `None` when the system is singular.
+fn solve_rational_system(mat: Vec<Vec<Rational>>, rhs: Vec<Rational>) -> Option<Vec<Rational>> {
+    let n = rhs.len();
+    if mat.len() != n || mat.iter().any(|row| row.len() != n) {
+        return None;
+    }
+    let mut aug: Vec<Vec<Rational>> = mat
+        .into_iter()
+        .zip(rhs)
+        .map(|(mut row, b)| {
+            row.push(b);
+            row
+        })
+        .collect();
+    for col in 0..n {
+        let pivot = (col..n).find(|&r| !rational_is_zero(&aug[r][col]))?;
+        aug.swap(col, pivot);
+        let pv = aug[col][col].clone();
+        for entry in aug[col].iter_mut().skip(col) {
+            *entry = entry.div(&pv).ok()?;
+        }
+        for r in 0..n {
+            if r != col && !rational_is_zero(&aug[r][col]) {
+                let factor = aug[r][col].clone();
+                for j in col..=n {
+                    aug[r][j] = aug[r][j].sub(&factor.mul(&aug[col][j]).ok()?).ok()?;
+                }
+            }
+        }
+    }
+    Some(aug.into_iter().map(|row| row[n].clone()).collect())
+}
+
+/// Partial fractions when the denominator splits into distinct
+/// rational linear factors plus one irreducible quadratic.
+fn partial_fractions_with_quadratic(
+    p: &Poly,
+    q: &Poly,
+    roots: &[Rational],
+    remainder: &Poly,
+) -> Result<Option<Expr>, CalcError> {
+    let lead = remainder.coeffs[remainder.degree()].clone();
+
+    let q2 = Poly {
+        var: remainder.var.clone(),
+        coeffs: remainder
+            .coeffs
+            .iter()
+            .map(|c| c.div(&lead))
+            .collect::<Result<Vec<_>, _>>()?,
+    };
+    // Columns: q/(x - r_i) for each root, then x*q/q2 and q/q2.
+    let mut columns: Vec<Poly> = Vec::new();
+    for r in roots {
+        let factor = Poly {
+            var: q.var.clone(),
+            coeffs: vec![r.neg(), Rational::from_i64(1, 1).unwrap()],
+        };
+        let (quot, _) = poly_divmod(q, &factor)?;
+        columns.push(quot);
+    }
+    let (q_quot, _) = poly_divmod(q, &q2)?;
+    let mut xq = Poly {
+        var: q.var.clone(),
+        coeffs: vec![Rational::from_i64(0, 1).unwrap()],
+    };
+    xq.coeffs.extend(q_quot.coeffs.iter().cloned());
+    columns.push(xq);
+    columns.push(q_quot);
+    let n = q.degree();
+    let mut mat: Vec<Vec<Rational>> = Vec::new();
+    let mut rhs: Vec<Rational> = Vec::new();
+    for k in 0..n {
+        mat.push(
+            columns
+                .iter()
+                .map(|col| {
+                    col.coeffs
+                        .get(k)
+                        .cloned()
+                        .unwrap_or_else(|| Rational::from_i64(0, 1).unwrap())
+                })
+                .collect(),
+        );
+        rhs.push(
+            p.coeffs
+                .get(k)
+                .cloned()
+                .unwrap_or_else(|| Rational::from_i64(0, 1).unwrap()),
+        );
+    }
+
+    let Some(solution) = solve_rational_system(mat, rhs) else {
+        return Ok(None);
+    };
+
+    let mut terms: Vec<Expr> = Vec::new();
+    for (i, ri) in roots.iter().enumerate() {
+        let coeff = &solution[i];
+        if rational_is_zero(coeff) {
+            continue;
+        }
+        let factor = if ri.to_string().starts_with('-') {
+            bin(BinOp::Add, vexpr(&q.var), rat(ri.neg()))
+        } else {
+            bin(BinOp::Sub, vexpr(&q.var), rat(ri.clone()))
+        };
+        terms.push(if rational_is_one(coeff) {
+            bin(BinOp::Div, num(1), factor)
+        } else {
+            bin(BinOp::Div, rat(coeff.clone()), factor)
+        });
+    }
+    let (d, e) = (&solution[roots.len()], &solution[roots.len() + 1]);
+    if !rational_is_zero(d) || !rational_is_zero(e) {
+        let dx = if rational_is_one(d) {
+            vexpr(&q.var)
+        } else {
+            bin(BinOp::Mul, rat(d.clone()), vexpr(&q.var))
+        };
+        let num_expr = if rational_is_zero(d) {
+            rat(e.clone())
+        } else if rational_is_zero(e) {
+            dx
+        } else if e.to_string().starts_with('-') {
+            bin(BinOp::Sub, dx, rat(e.neg()))
+        } else {
+            bin(BinOp::Add, dx, rat(e.clone()))
+        };
+        terms.push(bin(BinOp::Div, num_expr, poly_to_expr(&q2)));
     }
     if terms.is_empty() {
         return Ok(Some(num(0)));
@@ -3126,6 +3295,85 @@ fn try_trig_product(l: &Expr, r: &Expr, var: &str) -> Result<Option<Expr>, CalcE
     Ok(None)
 }
 
+/// Antiderivative of `exp(a*var + c) * trig(b*var + d)` for sin/cos
+/// and of `exp(a*var + c) * exp(b*var + d)`, using the standard
+/// formulas. `a` and `b` must be nonzero rationals.
+/// Decompose a call `name(a*var + c)` into `(name, a, c)`.
+fn linear_call_parts<'a>(e: &'a Expr, var: &str) -> Option<(&'a str, Rational, Rational)> {
+    if let Expr::Call { name, args } = e {
+        if args.len() == 1 {
+            if let Some((a, b)) = linear_argument(&args[0], var) {
+                if let Some(bv) = const_value(&b) {
+                    if !rational_is_zero(&a) {
+                        return Some((name.as_str(), a, bv));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn try_exp_trig_product(l: &Expr, r: &Expr, var: &str) -> Result<Option<Expr>, CalcError> {
+    let (Some((n1, a1, c1)), Some((n2, a2, c2))) =
+        (linear_call_parts(l, var), linear_call_parts(r, var))
+    else {
+        return Ok(None);
+    };
+    let linear = |coeff: &Rational, constant: &Rational| -> Expr {
+        bin(
+            BinOp::Add,
+            bin(BinOp::Mul, rat(coeff.clone()), vexpr(var)),
+            rat(constant.clone()),
+        )
+    };
+    if n1 == "exp" && n2 == "exp" {
+        let total = a1.add(&a2)?;
+        let arg = linear(&total, &c1.add(&c2)?);
+        return Ok(Some(if rational_is_zero(&total) {
+            bin(BinOp::Mul, rat(c1.add(&c2)?), vexpr(var))
+        } else {
+            bin(BinOp::Div, call("exp", vec![arg]), rat(total))
+        }));
+    }
+    let (a, c0, trig_name, b, d0) = if n1 == "exp" && matches!(n2, "sin" | "cos") {
+        (a1, c1, n2, a2, c2)
+    } else if n2 == "exp" && matches!(n1, "sin" | "cos") {
+        (a2, c2, n1, a1, c1)
+    } else {
+        return Ok(None);
+    };
+    let exp_arg = linear(&a, &c0);
+    let trig_arg = linear(&b, &d0);
+    let denom = a.mul(&a)?.add(&b.mul(&b)?)?;
+    let numerator = if trig_name == "sin" {
+        bin(
+            BinOp::Sub,
+            bin(
+                BinOp::Mul,
+                rat(a.clone()),
+                call("sin", vec![trig_arg.clone()]),
+            ),
+            bin(BinOp::Mul, rat(b.clone()), call("cos", vec![trig_arg])),
+        )
+    } else {
+        bin(
+            BinOp::Add,
+            bin(
+                BinOp::Mul,
+                rat(a.clone()),
+                call("cos", vec![trig_arg.clone()]),
+            ),
+            bin(BinOp::Mul, rat(b.clone()), call("sin", vec![trig_arg])),
+        )
+    };
+    Ok(Some(bin(
+        BinOp::Div,
+        bin(BinOp::Mul, call("exp", vec![exp_arg]), numerator),
+        rat(denom),
+    )))
+}
+
 fn integrate_inner(expr: &Expr, var: &str) -> Result<Expr, CalcError> {
     integrate_inner_d(expr, var, 0)
 }
@@ -3187,6 +3435,9 @@ fn integrate_inner_d(expr: &Expr, var: &str, depth: usize) -> Result<Expr, CalcE
                 return Ok(simplified);
             }
             if let Some(simplified) = try_trig_product(lhs, rhs, var)? {
+                return Ok(simplified);
+            }
+            if let Some(simplified) = try_exp_trig_product(lhs, rhs, var)? {
                 return Ok(simplified);
             }
             Err(CalcError::Unsupported(format!(
@@ -3531,7 +3782,12 @@ fn integrate_inner_d(expr: &Expr, var: &str, depth: usize) -> Result<Expr, CalcE
                 if q.var == var && !p.var.is_empty() && p.var == q.var && q.degree() >= 1 {
                     if q.degree() >= 2 && p.degree() < q.degree() {
                         if let Ok(Some(decomposed)) = partial_fractions(lhs, rhs) {
-                            return integrate_inner_d(&decomposed, var, depth + 1);
+                            // A decomposition identical to the input
+                            // (single irreducible-quadratic term) would
+                            // recurse forever; fall through instead.
+                            if decomposed != bin(BinOp::Div, (**lhs).clone(), (**rhs).clone()) {
+                                return integrate_inner_d(&decomposed, var, depth + 1);
+                            }
                         }
                     }
                     if p.degree() >= q.degree() {
@@ -3545,6 +3801,67 @@ fn integrate_inner_d(expr: &Expr, var: &str, depth: usize) -> Result<Expr, CalcE
                                 )?;
                                 result = bin(BinOp::Add, result, rem_integral);
                             }
+                            return Ok(result);
+                        }
+                    }
+                }
+            }
+            // Linear numerator over a quadratic denominator:
+            // write p(x) = A * q'(x) + B, then integrate
+            // A * ln(q(x)) + B * (antiderivative of 1/q(x)).
+            if let (Ok(Some(p)), Ok(Some(q))) = (poly_from_expr(lhs), poly_from_expr(rhs)) {
+                if q.var == var && p.var == q.var && q.degree() == 2 && p.degree() <= 1 {
+                    let (q1, q2) = (
+                        q.coeffs
+                            .get(1)
+                            .cloned()
+                            .unwrap_or_else(|| Rational::from_i64(0, 1).unwrap()),
+                        q.coeffs
+                            .get(2)
+                            .cloned()
+                            .unwrap_or_else(|| Rational::from_i64(0, 1).unwrap()),
+                    );
+                    let (p0, p1) = (
+                        p.coeffs
+                            .first()
+                            .cloned()
+                            .unwrap_or_else(|| Rational::from_i64(0, 1).unwrap()),
+                        p.coeffs
+                            .get(1)
+                            .cloned()
+                            .unwrap_or_else(|| Rational::from_i64(0, 1).unwrap()),
+                    );
+                    if !rational_is_zero(&q2) {
+                        let a_coeff = p1.div(&q2.mul(&Rational::from_i64(2, 1).unwrap())?)?;
+                        let b_coeff = p0.sub(&a_coeff.mul(&q1)?)?;
+                        let mut result: Option<Expr> = None;
+                        if !rational_is_zero(&a_coeff) {
+                            let term = if rational_is_one(&a_coeff) {
+                                call("ln", vec![(**rhs).clone()])
+                            } else {
+                                bin(BinOp::Mul, rat(a_coeff), call("ln", vec![(**rhs).clone()]))
+                            };
+                            result = Some(term);
+                        }
+                        if !rational_is_zero(&b_coeff) {
+                            let inv = quadratic_denominator_antiderivative(
+                                rhs,
+                                var,
+                                &Rational::from_i64(1, 1).unwrap(),
+                            )?;
+                            if let Some(inv) = inv {
+                                let term = if rational_is_one(&b_coeff) {
+                                    inv
+                                } else {
+                                    bin(BinOp::Mul, rat(b_coeff), inv)
+                                };
+                                result = Some(match result {
+                                    None => term,
+                                    Some(prev) => bin(BinOp::Add, prev, term),
+                                });
+                            }
+                        }
+                        if let Some(result) = result {
                             return Ok(result);
                         }
                     }
@@ -5354,6 +5671,46 @@ mod tests {
         // Trig power with linear argument.
         let i = integrate(&p("sin(2 * x) ^ 2"), "x").unwrap();
         assert!((eval_num(&i, "x", 1.0) - (0.5 - (4.0f64).sin() / 8.0)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn partial_fractions_irreducible_quadratic() {
+        // (x + 1)/(x^2 + 1) stays as a quadratic partial fraction.
+
+        let s = simplify(&p("(x + 1) / (x ^ 2 + 1)")).unwrap().to_string();
+        assert_eq!(s, "(x + 1) / (x ^ 2 + 1)");
+
+        // (x^2 + 1)/((x - 1)(x^2 + 1)) decomposes to 1/(x - 1) + 0.
+        let s = simplify(&p("(x ^ 2 + 1) / ((x - 1) * (x ^ 2 + 1))"))
+            .unwrap()
+            .to_string();
+        assert_eq!(s, "1 / (x - 1)");
+        // Integral of a quadratic partial fraction.
+        let i = integrate(&p("(x + 1) / (x ^ 2 + 1)"), "x").unwrap();
+        assert!((eval_num(&i, "x", 1.0) - (0.5 * (2.0f64).ln() + (1.0f64).atan())).abs() < 1e-12);
+    }
+
+    #[test]
+    fn integrate_exp_trig_products() {
+        // int e^x sin(x) = e^x (sin x - cos x)/2.
+        let i = integrate(&p("exp(x) * sin(x)"), "x").unwrap();
+        assert!(
+            (eval_num(&i, "x", 1.0) - (1.0f64.exp() * (1.0f64.sin() - 1.0f64.cos())) / 2.0).abs()
+                < 1e-12
+        );
+        // int e^x cos(x) = e^x (cos x + sin x)/2.
+        let i = integrate(&p("exp(x) * cos(x)"), "x").unwrap();
+        assert!(
+            (eval_num(&i, "x", 1.0) - (1.0f64.exp() * (1.0f64.cos() + 1.0f64.sin())) / 2.0).abs()
+                < 1e-12
+        );
+        // int e^(2x) sin(3x) = e^(2x) (2 sin 3x - 3 cos 3x)/13.
+        let i = integrate(&p("exp(2 * x) * sin(3 * x)"), "x").unwrap();
+        let expected = (2.0f64.exp() * (2.0 * (3.0f64).sin() - 3.0 * (3.0f64).cos())) / 13.0;
+        assert!((eval_num(&i, "x", 1.0) - expected).abs() < 1e-12);
+        // int e^x * e^(2x) = e^(3x)/3.
+        let i = integrate(&p("exp(x) * exp(2 * x)"), "x").unwrap();
+        assert!((eval_num(&i, "x", 1.0) - (3.0f64).exp() / 3.0).abs() < 1e-12);
     }
 
     #[test]
