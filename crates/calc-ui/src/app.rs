@@ -194,8 +194,12 @@ impl CalcApp {
             KeyAction::Atan => self.entry.push_str("atan("),
             KeyAction::Pow10 => self.entry.push_str("10^("),
             KeyAction::X3 => {
-                if !self.entry.trim().is_empty() {
-                    self.flush_entry();
+                if !self.entry.trim().is_empty() && !self.flush_entry() {
+                    return;
+                }
+                if self.calc.stack.is_empty() {
+                    self.status = "Error: stack underflow".to_string();
+                    return;
                 }
                 self.calc.enter(Value::Rational(
                     calc_core::number::Rational::from_i64(3, 1).unwrap(),
@@ -206,13 +210,20 @@ impl CalcApp {
                 }
             }
             KeyAction::Recip => {
-                if !self.entry.trim().is_empty() {
-                    self.flush_entry();
+                if !self.entry.trim().is_empty() && !self.flush_entry() {
+                    return;
+                }
+                if self.calc.stack.is_empty() {
+                    self.status = "Error: stack underflow".to_string();
+                    return;
                 }
                 self.calc.enter(Value::Rational(
                     calc_core::number::Rational::from_i64(1, 1).unwrap(),
                 ));
-                self.calc.swap().ok();
+                if let Err(e) = self.calc.swap() {
+                    self.status = format!("Error: {e}");
+                    return;
+                }
                 match self.calc.binary(BinOp::Div) {
                     Ok(v) => self.status = format!("{v}"),
                     Err(e) => self.status = format!("Error: {e}"),
@@ -229,11 +240,17 @@ impl CalcApp {
                 Err(e) => self.status = format!("Error: {e}"),
             },
             KeyAction::Clear => {
+                // HP CLEAR: entry and stack only; plot definitions
+                // survive.
                 self.entry.clear();
                 self.calc.clear();
-                self.plots.clear();
                 self.status = "Cleared".to_string();
             }
+            KeyAction::Power => {
+                self.status = "ON".to_string();
+            }
+            KeyAction::Equals => self.entry.push('='),
+            KeyAction::Colon => self.entry.push(':'),
             KeyAction::ClearEntry => {
                 self.entry.clear();
                 self.status = "Entry cleared".to_string();
@@ -259,8 +276,12 @@ impl CalcApp {
             KeyAction::Acosh => self.entry.push_str("acosh("),
             KeyAction::Atanh => self.entry.push_str("atanh("),
             KeyAction::CubeRoot => {
-                if !self.entry.trim().is_empty() {
-                    self.flush_entry();
+                if !self.entry.trim().is_empty() && !self.flush_entry() {
+                    return;
+                }
+                if self.calc.stack.is_empty() {
+                    self.status = "Error: stack underflow".to_string();
+                    return;
                 }
                 self.calc.enter(Value::Rational(
                     calc_core::number::Rational::from_i64(1, 3).unwrap(),
@@ -308,8 +329,12 @@ impl CalcApp {
                 }
             }
             KeyAction::X2 => {
-                if !self.entry.trim().is_empty() {
-                    self.flush_entry();
+                if !self.entry.trim().is_empty() && !self.flush_entry() {
+                    return;
+                }
+                if self.calc.stack.is_empty() {
+                    self.status = "Error: stack underflow".to_string();
+                    return;
                 }
                 self.calc.enter(Value::Rational(
                     calc_core::number::Rational::from_i64(2, 1).unwrap(),
@@ -348,24 +373,26 @@ impl CalcApp {
                 }
             }
             KeyAction::DefineFn => {
-                let src = std::mem::take(&mut self.entry);
+                let src = self.entry.clone();
                 if !src.contains('=') {
                     self.status =
                         "Enter a definition like f(x) = x ^ 2 in the entry line".to_string();
                 } else if let Err(e) = self.calc.define_function_from_str(&src) {
                     self.status = format!("Error: {e}");
                 } else {
+                    self.entry.clear();
                     self.status = format!("Defined {src}");
                 }
                 self.mark_dirty();
             }
             KeyAction::DefineProg => {
-                let src = std::mem::take(&mut self.entry);
+                let src = self.entry.clone();
                 if src.trim().is_empty() {
                     self.status = "Enter a program like name: 1 2 + in the entry line".to_string();
                 } else if let Err(e) = self.calc.define_program_from_str(&src) {
                     self.status = format!("Error: {e}");
                 } else {
+                    self.entry.clear();
                     if let Some(name) = src.split(':').next() {
                         self.program_sources
                             .insert(name.trim().to_string(), src.clone());
@@ -383,10 +410,17 @@ impl CalcApp {
                 self.mark_dirty();
             }
             KeyAction::Store => {
-                let name = std::mem::take(&mut self.entry);
-                match self.calc.store(name.trim()) {
-                    Ok(()) => self.status = "Stored".to_string(),
-                    Err(e) => self.status = format!("Error: {e}"),
+                let name = self.entry.trim().to_string();
+                if name.is_empty() {
+                    self.status = "Enter a variable name first".to_string();
+                } else {
+                    match self.calc.store(&name) {
+                        Ok(()) => {
+                            self.entry.clear();
+                            self.status = "Stored".to_string();
+                        }
+                        Err(e) => self.status = format!("Error: {e}"),
+                    }
                 }
                 self.mark_dirty();
             }
@@ -542,8 +576,10 @@ impl CalcApp {
 
     fn load(&mut self) {
         match load_workspace(&self.path) {
-            Ok((calc, plots)) => {
+            Ok((calc, plots, sources)) => {
                 self.calc = calc;
+                self.program_sources = sources;
+                self.dirty = false;
                 self.plots = plots
                     .iter()
                     .filter_map(|s| {

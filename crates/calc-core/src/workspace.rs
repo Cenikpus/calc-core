@@ -157,7 +157,10 @@ fn capture_workspace(calc: &Calculator, plots: &[String]) -> Result<Workspace, C
     })
 }
 
-pub fn load_workspace(path: &str) -> Result<(Calculator, Vec<String>), CalcError> {
+#[allow(clippy::type_complexity)]
+pub fn load_workspace(
+    path: &str,
+) -> Result<(Calculator, Vec<String>, BTreeMap<String, String>), CalcError> {
     let text = fs::read_to_string(path).map_err(|e| CalcError::Io(e.to_string()))?;
     let ws: Workspace = serde_json::from_str(&text).map_err(|e| CalcError::Io(e.to_string()))?;
     let mut calc = Calculator::new();
@@ -184,7 +187,7 @@ pub fn load_workspace(path: &str) -> Result<(Calculator, Vec<String>), CalcError
             calc.define_program_from_str(source)?;
         }
     }
-    Ok((calc, ws.plots))
+    Ok((calc, ws.plots, ws.programs))
 }
 
 #[cfg(test)]
@@ -220,7 +223,11 @@ mod tests {
         let plots = vec!["function: x ^ 2".to_string(), "polar: 1".to_string()];
         let path = temp_path("roundtrip");
         save_workspace_with_sources(&path, &calc, &plots, &sources).unwrap();
-        let (mut loaded, loaded_plots) = load_workspace(&path).unwrap();
+        let (mut loaded, loaded_plots, loaded_sources) = load_workspace(&path).unwrap();
+        assert_eq!(
+            loaded_sources.get("sum").map(String::as_str),
+            Some(sources["sum"].as_str())
+        );
         assert_eq!(loaded.stack.len(), 2);
         assert_eq!(loaded.stack[0].to_string(), "14");
         assert_eq!(loaded.stack[1].to_string(), "1/2");

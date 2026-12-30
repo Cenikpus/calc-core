@@ -147,6 +147,9 @@ impl Calculator {
     /// Pop the top of the stack and store it as variable `name`. On
     /// underflow nothing is defined.
     pub fn store(&mut self, name: &str) -> Result<(), CalcError> {
+        if name.trim().is_empty() {
+            return Err(CalcError::DomainError("variable name is empty".to_string()));
+        }
         let value = self.pop()?;
         self.env.define_variable(name, value);
         Ok(())

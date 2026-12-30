@@ -25,6 +25,8 @@ pub enum KeyAction {
     Dot,
     LParen,
     RParen,
+    Equals,
+    Colon,
     Op(BinOp),
     Enter,
     Del,
@@ -71,6 +73,7 @@ pub enum KeyAction {
     Store,
     Recall,
     VarX,
+    Power,
     SaveKey,
     LoadKey,
     SoftMenu(SoftMenu),
@@ -212,7 +215,7 @@ pub fn keypad() -> Vec<Vec<Key>> {
             wide: true,
         }
     }
-    let mut rows = vec![
+    let rows = vec![
         vec![
             ka("STO", Store, Normal, 'N'),
             k("RCL", Recall, Normal, None, None),
@@ -227,7 +230,7 @@ pub fn keypad() -> Vec<Vec<Key>> {
             k("CST", SoftMenuAction::Cas.into(), Normal, None, None),
             k("VAR", SoftMenuAction::Calc.into(), Normal, None, None),
             k("^", Cursor(CursorDir::Up), Normal, None, None),
-            k("NXT", NextMenu, Normal, None, None),
+            k("=", Equals, Normal, None, None),
         ],
         vec![
             k("(", LParen, Normal, None, None),
@@ -288,7 +291,7 @@ pub fn keypad() -> Vec<Vec<Key>> {
             ka("5", Digit('5'), Normal, 'K'),
             ka("6", Digit('6'), Normal, 'L'),
             ka("*", Op(BinOp::Mul), Normal, 'U'),
-            k("MODES", Modes, Normal, None, None),
+            k(":", Colon, Normal, None, None),
         ],
         vec![
             k("g", ShiftG, Green, None, None),
@@ -299,7 +302,7 @@ pub fn keypad() -> Vec<Vec<Key>> {
             k("LOAD", LoadKey, Normal, None, None),
         ],
         vec![
-            k("ON", Clear, Red, None, None),
+            k("ON", Power, Red, None, None),
             ka("0", Digit('0'), Normal, 'Q'),
             ka(".", Dot, Normal, 'T'),
             ka("SPC", Space, Normal, 'S'),
@@ -307,26 +310,6 @@ pub fn keypad() -> Vec<Vec<Key>> {
             k("SAVE", SaveKey, Normal, None, None),
         ],
     ];
-    // Assign alpha letters A-Z in row-major order to eligible keys
-    // (skipping shift keys and arrows), so they read alphabetically
-    // across the keypad. Keys past Z get no alpha letter.
-    let mut next = b'A';
-    for row in rows.iter_mut() {
-        for key in row.iter_mut() {
-            if matches!(
-                key.action,
-                KeyAction::ShiftF | KeyAction::ShiftG | KeyAction::Cursor(_)
-            ) {
-                continue;
-            }
-            if next > b'Z' {
-                key.alpha = None;
-            } else {
-                key.alpha = Some(next as char);
-                next += 1;
-            }
-        }
-    }
     rows
 }
 
