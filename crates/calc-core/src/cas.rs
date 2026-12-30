@@ -2683,28 +2683,36 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
 // ---------- differentiation ----------
 
 pub fn differentiate(expr: &Expr, var: &str) -> Result<Expr, CalcError> {
-    simplify(&differentiate_inner(expr, var)?)
+    differentiate_with_angle(expr, var, AngleMode::Radians)
 }
 
-fn differentiate_inner(expr: &Expr, var: &str) -> Result<Expr, CalcError> {
+pub fn differentiate_with_angle(
+    expr: &Expr,
+    var: &str,
+    angle: AngleMode,
+) -> Result<Expr, CalcError> {
+    simplify(&differentiate_inner(expr, var, angle)?)
+}
+
+fn differentiate_inner(expr: &Expr, var: &str, angle: AngleMode) -> Result<Expr, CalcError> {
     match expr {
         Expr::Variable(name) => Ok(num(if name == var { 1 } else { 0 })),
         Expr::Number(_) | Expr::Constant(_) => Ok(num(0)),
-        Expr::Neg(inner) => Ok(neg(differentiate(inner, var)?)),
+        Expr::Neg(inner) => Ok(neg(differentiate_inner(inner, var, angle)?)),
         Expr::BinOp { op, lhs, rhs } => match op {
             BinOp::Add => Ok(bin(
                 BinOp::Add,
-                differentiate(lhs, var)?,
-                differentiate(rhs, var)?,
+                differentiate_inner(lhs, var, angle)?,
+                differentiate_inner(rhs, var, angle)?,
             )),
             BinOp::Sub => Ok(bin(
                 BinOp::Sub,
-                differentiate(lhs, var)?,
-                differentiate(rhs, var)?,
+                differentiate_inner(lhs, var, angle)?,
+                differentiate_inner(rhs, var, angle)?,
             )),
             BinOp::Mul => {
-                let dl = differentiate(lhs, var)?;
-                let dr = differentiate(rhs, var)?;
+                let dl = differentiate_inner(lhs, var, angle)?;
+                let dr = differentiate_inner(rhs, var, angle)?;
                 Ok(bin(
                     BinOp::Add,
                     bin(BinOp::Mul, dl, (**rhs).clone()),
@@ -2712,8 +2720,8 @@ fn differentiate_inner(expr: &Expr, var: &str) -> Result<Expr, CalcError> {
                 ))
             }
             BinOp::Div => {
-                let dl = differentiate(lhs, var)?;
-                let dr = differentiate(rhs, var)?;
+                let dl = differentiate_inner(lhs, var, angle)?;
+                let dr = differentiate_inner(rhs, var, angle)?;
                 let numerator = bin(
                     BinOp::Sub,
                     bin(BinOp::Mul, dl, (**rhs).clone()),
@@ -2731,7 +2739,7 @@ fn differentiate_inner(expr: &Expr, var: &str) -> Result<Expr, CalcError> {
                 let exponent = exponent_rational(rhs);
                 if let Some((ni, den)) = exponent {
                     if den > 0 && (-64..=64).contains(&ni) && den <= 64 {
-                        let dbase = differentiate(lhs, var)?;
+                        let dbase = differentiate_inner(lhs, var, angle)?;
                         let coeff = Rational::from_i64(ni, den)?;
                         let new_exp = Rational::from_i64(ni - den, den)?;
                         let term = bin(
@@ -2745,7 +2753,7 @@ fn differentiate_inner(expr: &Expr, var: &str) -> Result<Expr, CalcError> {
                 // Constant base a^x: a^x * ln(a) * dx
                 if let Some(a) = is_number(lhs) {
                     let _ = a;
-                    let dexp = differentiate(rhs, var)?;
+                    let dexp = differentiate_inner(rhs, var, angle)?;
                     let term = bin(
                         BinOp::Mul,
                         bin(BinOp::Pow, (**lhs).clone(), (**rhs).clone()),
@@ -2754,8 +2762,8 @@ fn differentiate_inner(expr: &Expr, var: &str) -> Result<Expr, CalcError> {
                     return Ok(bin(BinOp::Mul, term, dexp));
                 }
                 // General power u^v: u^v * (v' ln u + v * u'/u).
-                let du = differentiate(lhs, var)?;
-                let dv = differentiate(rhs, var)?;
+                let du = differentiate_inner(lhs, var, angle)?;
+                let dv = differentiate_inner(rhs, var, angle)?;
                 let bracket = bin(
                     BinOp::Add,
                     bin(BinOp::Mul, dv, call("ln", vec![(**lhs).clone()])),
@@ -2780,7 +2788,7 @@ fn differentiate_inner(expr: &Expr, var: &str) -> Result<Expr, CalcError> {
                 )));
             }
             let u = &args[0];
-            let du = differentiate(u, var)?;
+            let du = differentiate_inner(u, var, angle)?;
             let inner: Expr = match name.as_str() {
                 "sin" => call("cos", vec![u.clone()]),
                 "cos" => neg(call("sin", vec![u.clone()])),
@@ -2861,20 +2869,32 @@ fn differentiate_inner(expr: &Expr, var: &str) -> Result<Expr, CalcError> {
                     num(1),
                     bin(BinOp::Sub, num(1), bin(BinOp::Pow, u.clone(), num(2))),
                 ),
-                "abs" => return Err(CalcError::Unsupported("differentiating abs".to_string())),
+                "abs" => bin(BinOp::Div, u.clone(), call("abs", vec![u.clone()])),
                 _ => {
                     return Err(CalcError::Unsupported(format!(
                         "differentiation of unknown function {name}"
                     )))
                 }
             };
-            // tan derivative: (1 + tan(u)^2) * du  (the Pow form above is
-            // tan^2, so use 1 + tan^2 instead)
-            if name == "tan" {
-                let one_plus = bin(BinOp::Add, num(1), inner);
-                return Ok(bin(BinOp::Mul, one_plus, du));
+            let mut result = bin(BinOp::Mul, inner, du);
+            // In Degrees mode, trig functions take degrees, so the
+            // derivative picks up pi/180; inverse trig returns
+            // degrees, so it picks up the reciprocal factor.
+            if angle == AngleMode::Degrees {
+                let factor = match name.as_str() {
+                    "sin" | "cos" | "tan" | "sec" | "csc" | "cot" => {
+                        Some(bin(BinOp::Div, Expr::Constant(Constant::Pi), num(180)))
+                    }
+                    "asin" | "acos" | "atan" => {
+                        Some(bin(BinOp::Div, num(180), Expr::Constant(Constant::Pi)))
+                    }
+                    _ => None,
+                };
+                if let Some(factor) = factor {
+                    result = bin(BinOp::Mul, result, factor);
+                }
             }
-            Ok(bin(BinOp::Mul, inner, du))
+            Ok(result)
         }
         Expr::Text(_) | Expr::Matrix(_) | Expr::Unit(..) => Err(CalcError::Unsupported(
             "differentiation of non-scalar expression".to_string(),
@@ -2924,7 +2944,7 @@ fn try_substitution(
             }
             _ => continue,
         };
-        let du = simplify(&differentiate_inner(&inner, var)?)?;
+        let du = simplify(&differentiate_inner(&inner, var, AngleMode::Radians)?)?;
         // other == c * du, comparing (coefficient, base) pairs.
         let (dc, dbase) = split_term(&du);
         if rational_is_zero(&dc) {
@@ -2981,7 +3001,8 @@ fn try_by_parts(l: &Expr, r: &Expr, var: &str, depth: usize) -> Result<Option<Ex
         if dv_sign < 0.0 {
             v = neg(v);
         }
-        let Ok(du) = differentiate_inner(u, var).and_then(|d| simplify(&d)) else {
+        let Ok(du) = differentiate_inner(u, var, AngleMode::Radians).and_then(|d| simplify(&d))
+        else {
             continue;
         };
         // Simplify V*du first: e.g. (x^2/2) * (1/x) becomes x/2.
@@ -4814,6 +4835,41 @@ mod tests {
             "1 / x"
         );
         assert_eq!(differentiate(&p("5"), "x").unwrap().to_string(), "0");
+    }
+
+    #[test]
+    fn differentiate_degrees_and_abs() {
+        // In Degrees mode, d/dx sin(x) = cos(x) * pi/180.
+        let d = differentiate_with_angle(&p("sin(x)"), "x", AngleMode::Degrees).unwrap();
+        let mut b = HashMap::new();
+        b.insert("x".to_string(), 30.0);
+        let v = eval_f64(&d, &b, AngleMode::Degrees).unwrap();
+        assert!((v - (3.0f64).sqrt() / 2.0 * std::f64::consts::PI / 180.0).abs() < 1e-12);
+        // Inverse trig in Degrees mode scales by 180/pi.
+        let d = differentiate_with_angle(&p("asin(x)"), "x", AngleMode::Degrees).unwrap();
+        let mut b = HashMap::new();
+        b.insert("x".to_string(), 0.5);
+        let v = eval_f64(&d, &b, AngleMode::Radians).unwrap();
+        assert!((v - (180.0 / std::f64::consts::PI) / (0.75f64).sqrt()).abs() < 1e-12);
+        // Radians mode is unchanged.
+        assert_eq!(
+            differentiate_with_angle(&p("sin(x)"), "x", AngleMode::Radians)
+                .unwrap()
+                .to_string(),
+            "cos(x)"
+        );
+        // abs differentiates to u/abs(u) * du.
+        assert_eq!(
+            differentiate(&p("abs(x)"), "x").unwrap().to_string(),
+            "x / abs(x)"
+        );
+        let d = differentiate(&p("abs(2 * x - 1)"), "x").unwrap();
+        assert!((eval_num(&d, "x", 2.0) - 2.0).abs() < 1e-12);
+        let d = differentiate(&p("abs(x ^ 2)"), "x").unwrap();
+        assert!((eval_num(&d, "x", 2.0) - 4.0).abs() < 1e-12);
+        // tan derivative is 1 + tan^2 (not 2 + tan^2).
+        let d = differentiate(&p("tan(x)"), "x").unwrap();
+        assert!((eval_num(&d, "x", 0.7) - 1.0 / 0.7f64.cos().powi(2)).abs() < 1e-12);
     }
 
     #[test]

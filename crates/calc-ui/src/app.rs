@@ -1601,7 +1601,7 @@ impl CalcApp {
             }
         };
         let result = match idx {
-            0 => cas::differentiate(&parsed, "x"),
+            0 => cas::differentiate_with_angle(&parsed, "x", self.calc.ctx.angle_mode),
             1 => cas::integrate(&parsed, "x"),
             2 => cas::simplify(&parsed),
             3 => cas::expand(&parsed),
