@@ -351,7 +351,7 @@ mod tests {
             bin(BinOp::Add, var("x"), num(1)),
             bin(BinOp::Add, var("x"), num(2)),
         );
-        assert_eq!(e.to_latex(), "(x+1)(x+2)");
+        assert_eq!(e.to_latex(), "(x + 1)(x + 2)");
     }
 
     #[test]
