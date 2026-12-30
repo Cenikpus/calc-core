@@ -140,11 +140,18 @@ fn capture_workspace(calc: &Calculator, plots: &[String]) -> Result<Workspace, C
             format!("{name}({}) = {}", func.params.join(", "), func.body),
         );
     }
+    let programs = calc
+        .env
+        .program_sources()
+        .iter()
+        .filter(|(_, s)| !s.is_empty())
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
     Ok(Workspace {
         stack,
         variables,
         functions,
-        programs: BTreeMap::new(),
+        programs,
         plots: plots.to_vec(),
         precision_digits: match calc.ctx.precision {
             Precision::Double => 0,
@@ -236,10 +243,7 @@ mod tests {
         assert_eq!(loaded.env.lookup_variable("x").unwrap().to_string(), "7/2");
         assert_eq!(loaded.enter_expr("f(3)").unwrap().to_string(), "9");
         loaded.run_program("sum").unwrap();
-        assert_eq!(
-            loaded.env.lookup_variable("sum").unwrap().to_string(),
-            "15"
-        );
+        assert_eq!(loaded.env.lookup_variable("sum").unwrap().to_string(), "15");
         assert_eq!(loaded_plots, plots);
         let _ = fs::remove_file(&path);
     }

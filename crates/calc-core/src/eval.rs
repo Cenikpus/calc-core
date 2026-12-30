@@ -83,6 +83,7 @@ pub struct Env {
     variables: HashMap<String, Value>,
     functions: HashMap<String, UserFunction>,
     programs: HashMap<String, crate::programs::Program>,
+    program_sources: HashMap<String, String>,
 }
 
 impl Env {
@@ -100,6 +101,16 @@ impl Env {
 
     pub fn define_program(&mut self, program: crate::programs::Program) {
         self.programs.insert(program.name.clone(), program);
+    }
+
+    pub fn define_program_with_source(&mut self, program: crate::programs::Program, source: &str) {
+        self.program_sources
+            .insert(program.name.clone(), source.to_string());
+        self.programs.insert(program.name.clone(), program);
+    }
+
+    pub fn program_sources(&self) -> &HashMap<String, String> {
+        &self.program_sources
     }
 
     pub fn lookup_program(&self, name: &str) -> Option<&crate::programs::Program> {
@@ -1119,6 +1130,75 @@ fn eval_extended_builtin(
                 return Err(arity_error(name, 1, 0));
             }
             let v = eval_args(args.len())?;
+            // Exact path when every input is rational.
+            if v.iter().all(|x| matches!(x, Value::Rational(_))) {
+                let rs: Vec<Rational> = v
+                    .iter()
+                    .map(|x| match x {
+                        Value::Rational(r) => r.clone(),
+                        _ => unreachable!(),
+                    })
+                    .collect();
+                let zero = Rational::from_i64(0, 1).unwrap();
+                let mut sum = zero.clone();
+                for r in &rs {
+                    sum = sum.add(r)?;
+                }
+                match name {
+                    "sum" => return Ok(Value::Rational(sum)),
+                    "product" => {
+                        let mut acc = Rational::from_i64(1, 1).unwrap();
+                        for r in &rs {
+                            acc = acc.mul(r)?;
+                        }
+                        return Ok(Value::Rational(acc));
+                    }
+                    "mean" => {
+                        return Ok(Value::Rational(
+                            sum.div(&Rational::from_i64(rs.len() as i64, 1).unwrap())?,
+                        ));
+                    }
+                    "median" => {
+                        let mut s = rs.clone();
+                        s.sort_by(|a, b| {
+                            a.to_real(Precision::Double)
+                                .to_f64_lossy()
+                                .partial_cmp(&b.to_real(Precision::Double).to_f64_lossy())
+                                .unwrap_or(std::cmp::Ordering::Equal)
+                        });
+                        let n = s.len();
+                        return Ok(Value::Rational(if n % 2 == 1 {
+                            s[n / 2].clone()
+                        } else {
+                            s[n / 2 - 1]
+                                .add(&s[n / 2])?
+                                .div(&Rational::from_i64(2, 1).unwrap())?
+                        }));
+                    }
+                    "variance" => {
+                        let mean = sum.div(&Rational::from_i64(rs.len() as i64, 1).unwrap())?;
+                        let mut acc = zero.clone();
+                        for r in &rs {
+                            acc = acc.add(&r.sub(&mean)?.mul(&r.sub(&mean)?)?)?;
+                        }
+                        return Ok(Value::Rational(
+                            acc.div(&Rational::from_i64(rs.len() as i64, 1).unwrap())?,
+                        ));
+                    }
+                    "stddev" => {
+                        let mean = sum.div(&Rational::from_i64(rs.len() as i64, 1).unwrap())?;
+                        let mut acc = zero.clone();
+                        for r in &rs {
+                            acc = acc.add(&r.sub(&mean)?.mul(&r.sub(&mean)?)?)?;
+                        }
+                        let var = acc.div(&Rational::from_i64(rs.len() as i64, 1).unwrap())?;
+                        return Ok(Value::Real(
+                            Real::from_rational(&var, ctx.precision).sqrt(ctx.precision)?,
+                        ));
+                    }
+                    _ => unreachable!(),
+                }
+            }
             let xs: Vec<f64> = v.iter().map(value_as_f64).collect::<Result<_, _>>()?;
             let out = match name {
                 "sum" => xs.iter().sum(),
@@ -1848,7 +1928,7 @@ mod tests {
         let v = eval_str(r#"convert(32, "F", "C")"#, &Env::new(), &ctx()).unwrap();
         assert_eq!(rational_str_or_real(&v), "0");
         let v = eval_str("mean(1, 2, 3, 4)", &Env::new(), &ctx()).unwrap();
-        assert_eq!(rational_str_or_real(&v), "2.5");
+        assert_eq!(rational_str_or_real(&v), "5/2");
         let v = eval_str("factorial(5)", &Env::new(), &ctx()).unwrap();
         assert_eq!(rational_str(v), "120");
     }

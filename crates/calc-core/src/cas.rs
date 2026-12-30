@@ -95,15 +95,6 @@ fn exponent_rational(e: &Expr) -> Option<(i64, i64)> {
     }
 }
 
-fn rational_from_f64(v: f64) -> Option<Rational> {
-    // Only for exact small integers in tests / coefficient construction.
-    if v.fract() == 0.0 && v.abs() < 1e15 {
-        Rational::from_i64(v as i64, 1).ok()
-    } else {
-        None
-    }
-}
-
 /// Rationalize a float via continued fractions (denominator <= 1000).
 /// Returns `None` when no convergent is within 1e-12.
 fn rationalize(v: f64) -> Option<Rational> {
@@ -385,6 +376,81 @@ pub fn poly_to_expr(p: &Poly) -> Expr {
     result
 }
 
+/// Extract `a` from a linear argument `a*var + b` (or `a*var`,
+/// `var`, or a constant multiple of the variable).
+fn linear_argument(arg: &Expr, var: &str) -> Option<(Rational, Expr)> {
+    match arg {
+        Expr::Variable(n) if n == var => Some((Rational::from_i64(1, 1).unwrap(), num(0))),
+        Expr::BinOp {
+            op: BinOp::Mul,
+            lhs,
+            rhs,
+        } => {
+            if let Some(a) = is_number(lhs) {
+                if matches!(rhs.as_ref(), Expr::Variable(n) if n == var) {
+                    return Some((a, num(0)));
+                }
+            }
+            if let Some(a) = is_number(rhs) {
+                if matches!(lhs.as_ref(), Expr::Variable(n) if n == var) {
+                    return Some((a, num(0)));
+                }
+            }
+            None
+        }
+        Expr::BinOp {
+            op: BinOp::Add,
+            lhs,
+            rhs,
+        } => {
+            if let Some((a, _)) = linear_argument(lhs, var) {
+                if is_number(rhs).is_some() {
+                    return Some((a, (**rhs).clone()));
+                }
+            }
+            if let Some((a, _)) = linear_argument(rhs, var) {
+                if is_number(lhs).is_some() {
+                    return Some((a, (**lhs).clone()));
+                }
+            }
+            None
+        }
+        Expr::Neg(inner) => linear_argument(inner, var).map(|(a, b)| (a.neg(), neg(b))),
+        _ => None,
+    }
+}
+
+/// Replace every occurrence of `Variable(var)` with `replacement`.
+fn substitute_var(expr: &Expr, var: &str, replacement: &Expr) -> Expr {
+    match expr {
+        Expr::Variable(n) if n == var => replacement.clone(),
+        Expr::Neg(inner) => neg(substitute_var(inner, var, replacement)),
+        Expr::BinOp { op, lhs, rhs } => bin(
+            *op,
+            substitute_var(lhs, var, replacement),
+            substitute_var(rhs, var, replacement),
+        ),
+        Expr::Call { name, args } => call(
+            name,
+            args.iter()
+                .map(|a| substitute_var(a, var, replacement))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+fn gcd_i64(mut a: i64, mut b: i64) -> i64 {
+    a = a.abs();
+    b = b.abs();
+    while b != 0 {
+        let t = b;
+        b = a % b;
+        a = t;
+    }
+    a
+}
+
 fn divisors(n: i64) -> Vec<i64> {
     let mut out = Vec::new();
     if n == 0 {
@@ -408,14 +474,24 @@ fn rational_root_candidates(p: &Poly) -> Vec<Rational> {
     if d == 0 {
         return Vec::new();
     }
-    let (c_num, _) = match rational_parts(&p.coeffs[0]) {
-        Some(v) => v,
-        None => return Vec::new(),
-    };
-    let (a_num, _) = match rational_parts(&p.coeffs[d]) {
-        Some(v) => v,
-        None => return Vec::new(),
-    };
+    // Clear denominators first: scale every coefficient by the lcm
+    // of their denominators so the rational-root theorem applies
+    // to an integer polynomial (candidates p/q with p | constant,
+    // q | leading coefficient of the *cleared* polynomial).
+    let mut denom_lcm: i64 = 1;
+    let mut parts: Vec<(i64, i64)> = Vec::new();
+    for c in &p.coeffs {
+        match rational_parts(c) {
+            Some((n, den)) => {
+                parts.push((n, den));
+                denom_lcm = denom_lcm / gcd_i64(denom_lcm, den) * den;
+            }
+            None => return Vec::new(),
+        }
+    }
+    let cleared: Vec<i64> = parts.iter().map(|(n, den)| n * (denom_lcm / den)).collect();
+    let c_num = cleared[0];
+    let a_num = cleared[d];
     if c_num == 0 || a_num == 0 {
         return Vec::new();
     }
@@ -570,18 +646,36 @@ pub fn factor(expr: &Expr) -> Result<Expr, CalcError> {
             )))
         }
     };
-    let (roots, remainder) = find_rational_roots(&p);
-    let mut factors: Vec<Expr> = roots
-        .iter()
-        .map(|r| {
-            // (x - r), or (x + |r|) when r is negative.
-            if r.to_string().starts_with('-') {
-                bin(BinOp::Add, vexpr(&p.var), rat(r.neg()))
-            } else {
-                bin(BinOp::Sub, vexpr(&p.var), rat(r.clone()))
-            }
-        })
-        .collect();
+    // Factor out x^k when the constant term is zero.
+    let mut leading_power = 0usize;
+    while leading_power < p.coeffs.len() && rational_is_zero(&p.coeffs[leading_power]) {
+        leading_power += 1;
+    }
+    let mut factors: Vec<Expr> = Vec::new();
+    if leading_power > 0 {
+        factors.push(if leading_power == 1 {
+            vexpr(&p.var)
+        } else {
+            bin(BinOp::Pow, vexpr(&p.var), num(leading_power as i64))
+        });
+    }
+    let shifted = if leading_power > 0 {
+        Poly {
+            var: p.var.clone(),
+            coeffs: p.coeffs[leading_power..].to_vec(),
+        }
+    } else {
+        p.clone()
+    };
+    let (roots, remainder) = find_rational_roots(&shifted);
+    factors.extend(roots.iter().map(|r| {
+        // (x - r), or (x + |r|) when r is negative.
+        if r.to_string().starts_with('-') {
+            bin(BinOp::Add, vexpr(&p.var), rat(r.neg()))
+        } else {
+            bin(BinOp::Sub, vexpr(&p.var), rat(r.clone()))
+        }
+    }));
     if remainder.degree() >= 1 {
         factors.push(poly_to_expr(&remainder));
     } else if let Some(c) = remainder.coeffs.first() {
@@ -943,9 +1037,23 @@ fn differentiate_inner(expr: &Expr, var: &str) -> Result<Expr, CalcError> {
                     );
                     return Ok(bin(BinOp::Mul, term, dexp));
                 }
-                Err(CalcError::Unsupported(format!(
-                    "differentiation of general power: {expr}"
-                )))
+                // General power u^v: u^v * (v' ln u + v * u'/u).
+                let du = differentiate(lhs, var)?;
+                let dv = differentiate(rhs, var)?;
+                let bracket = bin(
+                    BinOp::Add,
+                    bin(BinOp::Mul, dv, call("ln", vec![(**lhs).clone()])),
+                    bin(
+                        BinOp::Mul,
+                        (**rhs).clone(),
+                        bin(BinOp::Div, du, (**lhs).clone()),
+                    ),
+                );
+                Ok(bin(
+                    BinOp::Mul,
+                    bin(BinOp::Pow, (**lhs).clone(), (**rhs).clone()),
+                    bracket,
+                ))
             }
         },
         Expr::Call { name, args } => {
@@ -972,6 +1080,55 @@ fn differentiate_inner(expr: &Expr, var: &str) -> Result<Expr, CalcError> {
                     BinOp::Div,
                     num(1),
                     bin(BinOp::Mul, num(2), call("sqrt", vec![u.clone()])),
+                ),
+                "asin" => bin(
+                    BinOp::Div,
+                    num(1),
+                    call(
+                        "sqrt",
+                        vec![bin(BinOp::Sub, num(1), bin(BinOp::Pow, u.clone(), num(2)))],
+                    ),
+                ),
+                "acos" => neg(bin(
+                    BinOp::Div,
+                    num(1),
+                    call(
+                        "sqrt",
+                        vec![bin(BinOp::Sub, num(1), bin(BinOp::Pow, u.clone(), num(2)))],
+                    ),
+                )),
+                "atan" => bin(
+                    BinOp::Div,
+                    num(1),
+                    bin(BinOp::Add, num(1), bin(BinOp::Pow, u.clone(), num(2))),
+                ),
+                "sinh" => call("cosh", vec![u.clone()]),
+                "cosh" => call("sinh", vec![u.clone()]),
+                "tanh" => bin(
+                    BinOp::Sub,
+                    num(1),
+                    bin(BinOp::Pow, call("tanh", vec![u.clone()]), num(2)),
+                ),
+                "asinh" => bin(
+                    BinOp::Div,
+                    num(1),
+                    call(
+                        "sqrt",
+                        vec![bin(BinOp::Add, num(1), bin(BinOp::Pow, u.clone(), num(2)))],
+                    ),
+                ),
+                "acosh" => bin(
+                    BinOp::Div,
+                    num(1),
+                    call(
+                        "sqrt",
+                        vec![bin(BinOp::Sub, bin(BinOp::Pow, u.clone(), num(2)), num(1))],
+                    ),
+                ),
+                "atanh" => bin(
+                    BinOp::Div,
+                    num(1),
+                    bin(BinOp::Sub, num(1), bin(BinOp::Pow, u.clone(), num(2))),
                 ),
                 "abs" => return Err(CalcError::Unsupported("differentiating abs".to_string())),
                 _ => {
@@ -1124,7 +1281,26 @@ fn integrate_inner(expr: &Expr, var: &str) -> Result<Expr, CalcError> {
             )))
         }
         Expr::Call { name, args } => {
-            if args.len() != 1 || !matches!(args[0], Expr::Variable(ref n) if n == var) {
+            if args.len() != 1 {
+                return Err(CalcError::Unsupported(format!(
+                    "integration of {name}: {expr}"
+                )));
+            }
+            // Linear substitution: f(a*var + b) integrates to
+            // (1/a) * F(a*var + b) for the table functions.
+            if !matches!(args[0], Expr::Variable(ref n) if n == var) {
+                if let Some((a, _b)) = linear_argument(&args[0], var) {
+                    if matches!(name.as_str(), "sin" | "cos" | "exp") {
+                        let inner = integrate_inner(&call(name, vec![vexpr(var)]), var)?;
+                        // Substitute u = a*var + b into F(u), then
+                        // divide by a.
+                        let substituted = substitute_var(&inner, var, &args[0]);
+                        return Ok(bin(BinOp::Div, substituted, rat(a)));
+                    }
+                    return Err(CalcError::Unsupported(format!(
+                        "integration of {name}: {expr}"
+                    )));
+                }
                 return Err(CalcError::Unsupported(format!(
                     "integration of {name}: {expr}"
                 )));
@@ -1313,7 +1489,7 @@ pub fn series(expr: &Expr, var: &str, center: f64, terms: usize) -> Result<Expr,
         if k > 0 {
             let offset = if center == 0.0 {
                 vexpr(var)
-            } else if let Some(r) = rational_from_f64(center) {
+            } else if let Some(r) = rationalize(center) {
                 bin(BinOp::Sub, vexpr(var), rat(r))
             } else {
                 return Err(CalcError::Unsupported(

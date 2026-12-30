@@ -136,7 +136,7 @@ impl Calculator {
     /// On a parse error nothing is stored.
     pub fn define_program_from_str(&mut self, input: &str) -> Result<(), CalcError> {
         let program = crate::programs::parse_program(input)?;
-        self.env.define_program(program);
+        self.env.define_program_with_source(program, input);
         Ok(())
     }
 
