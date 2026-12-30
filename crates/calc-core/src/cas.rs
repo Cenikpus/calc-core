@@ -911,7 +911,7 @@ fn pow_exp(e: &Expr) -> Option<Expr> {
     }
 }
 
-fn call_arg<'a>(e: &'a Expr) -> Option<&'a Expr> {
+fn call_arg(e: &Expr) -> Option<&Expr> {
     match e {
         Expr::Call { args, .. } if args.len() == 1 => Some(&args[0]),
         _ => None,
