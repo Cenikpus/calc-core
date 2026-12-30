@@ -1273,8 +1273,9 @@ fn sqrt_rational(n: &Rational) -> Option<(Rational, Rational)> {
     };
     let (fn_, rn) = square_factor(num);
     let (fd, rd) = square_factor(den);
+    // sqrt(num/den) = sqrt(num*den)/den.
     Some((
-        Rational::from_i64(fn_ / fd, 1).ok()?,
+        Rational::from_i64(fn_ * fd, den).ok()?,
         Rational::from_i64(rn * rd, 1).ok()?,
     ))
 }
@@ -2825,8 +2826,8 @@ fn integrate_inner_d(expr: &Expr, var: &str, depth: usize) -> Result<Expr, CalcE
                     call("atan", vec![vexpr(var)]),
                 ));
             }
-            // const / sqrt(quadratic radicand): trig substitution.
-            if let Some(c) = const_value(lhs) {
+            // Numerator over sqrt(quadratic radicand): trig substitution.
+            {
                 let inner = match &**rhs {
                     Expr::Call { name, args } if name == "sqrt" && args.len() == 1 => {
                         Some(args[0].clone())
@@ -2845,8 +2846,69 @@ fn integrate_inner_d(expr: &Expr, var: &str, depth: usize) -> Result<Expr, CalcE
                     _ => None,
                 };
                 if let Some(inner) = inner {
-                    if let Some(f) = trig_sub_antiderivative(&inner, var, Some(&c))? {
-                        return Ok(f);
+                    if let Some(c) = const_value(lhs) {
+                        if let Some(f) = trig_sub_antiderivative(&inner, var, Some(&c))? {
+                            return Ok(f);
+                        }
+                        if let Some(f) = quadratic_sqrt_antiderivative(&inner, var, true)? {
+                            return Ok(f);
+                        }
+                    }
+                    // x / sqrt(radicand) and x^2 / sqrt(radicand)
+                    // for the three standard radicand shapes.
+                    if let Some((coeff, power)) = poly_numerator_degree(lhs, var) {
+                        if let Some((kind, a2)) = radicand_pattern(&inner, var) {
+                            if let Some(a) = a_expr_from_a2(&a2) {
+                                let sqrt_inner = call("sqrt", vec![inner.clone()]);
+                                let fname = match kind {
+                                    RadKind::Minus => "asin",
+                                    RadKind::Plus => "asinh",
+                                    RadKind::Diff => "acosh",
+                                };
+                                let f = call(fname, vec![bin(BinOp::Div, vexpr(var), a)]);
+                                let result = match (kind, power) {
+                                    (RadKind::Minus, 1) => {
+                                        bin(BinOp::Mul, rat(coeff.clone().neg()), sqrt_inner)
+                                    }
+                                    (RadKind::Minus, 2) => bin(
+                                        BinOp::Div,
+                                        bin(
+                                            BinOp::Sub,
+                                            bin(BinOp::Mul, rat(a2), f),
+                                            bin(BinOp::Mul, vexpr(var), sqrt_inner),
+                                        ),
+                                        num(2),
+                                    ),
+                                    (RadKind::Plus, 1) => bin(BinOp::Mul, rat(coeff.clone()), sqrt_inner),
+                                    (RadKind::Plus, 2) => bin(
+                                        BinOp::Div,
+                                        bin(
+                                            BinOp::Sub,
+                                            bin(BinOp::Mul, vexpr(var), sqrt_inner),
+                                            bin(BinOp::Mul, rat(a2), f),
+                                        ),
+                                        num(2),
+                                    ),
+                                    (RadKind::Diff, 1) => bin(BinOp::Mul, rat(coeff.clone()), sqrt_inner),
+                                    (RadKind::Diff, 2) => bin(
+                                        BinOp::Div,
+                                        bin(
+                                            BinOp::Add,
+                                            bin(BinOp::Mul, vexpr(var), sqrt_inner),
+                                            bin(BinOp::Mul, rat(a2), f),
+                                        ),
+                                        num(2),
+                                    ),
+                                    _ => unreachable!(),
+                                };
+                                let result = if power == 2 && !rational_is_one(&coeff) {
+                                    bin(BinOp::Mul, rat(coeff), result)
+                                } else {
+                                    result
+                                };
+                                return Ok(result);
+                            }
+                        }
                     }
                 }
             }
@@ -2896,6 +2958,9 @@ fn integrate_inner_d(expr: &Expr, var: &str, depth: usize) -> Result<Expr, CalcE
             if !matches!(args[0], Expr::Variable(ref n) if n == var) {
                 if name == "sqrt" {
                     if let Some(f) = trig_sub_antiderivative(&args[0], var, None)? {
+                        return Ok(f);
+                    }
+                    if let Some(f) = quadratic_sqrt_antiderivative(&args[0], var, false)? {
                         return Ok(f);
                     }
                 }
@@ -3138,6 +3203,268 @@ fn trig_sub_antiderivative(
     Ok(Some(inner_integral))
 }
 
+type Cpx = (f64, f64);
+
+fn cpx_mul(a: Cpx, b: Cpx) -> Cpx {
+    (a.0 * b.0 - a.1 * b.1, a.0 * b.1 + a.1 * b.0)
+}
+
+fn cpx_div(a: Cpx, b: Cpx) -> Cpx {
+    let d = b.0 * b.0 + b.1 * b.1;
+    ((a.0 * b.0 + a.1 * b.1) / d, (a.1 * b.0 - a.0 * b.1) / d)
+}
+
+fn cpx_abs(a: Cpx) -> f64 {
+    (a.0 * a.0 + a.1 * a.1).sqrt()
+}
+
+/// Evaluate a polynomial (ascending rational coefficients) at a
+/// complex point.
+fn poly_eval_cpx(coeffs: &[Rational], z: Cpx) -> Cpx {
+    let mut acc: Cpx = (0.0, 0.0);
+    for c in coeffs.iter().rev() {
+        acc = cpx_mul(acc, z);
+        acc.0 += rational_to_f64(c);
+    }
+    acc
+}
+
+/// Durand-Kerner iteration for all roots of a polynomial with
+/// rational coefficients. Returns `None` when it does not converge
+/// (e.g. repeated roots), so callers can fall back.
+fn durand_kerner(coeffs: &[Rational]) -> Option<Vec<Cpx>> {
+    let n = coeffs.len() - 1;
+    if n < 1 || coeffs[n].to_string() == "0" {
+        return None;
+    }
+    let lead = rational_to_f64(&coeffs[n]);
+    let radius = 1.0
+        + coeffs[..n]
+            .iter()
+            .map(|c| rational_to_f64(c).abs() / lead.abs())
+            .fold(0.0, f64::max);
+    let mut roots: Vec<Cpx> = (0..n)
+        .map(|k| {
+            let theta = 2.0 * std::f64::consts::PI * k as f64 / n as f64 + 0.4;
+            (radius * theta.cos(), radius * theta.sin())
+        })
+        .collect();
+    for _ in 0..500 {
+        let mut max_delta: f64 = 0.0;
+        for k in 0..n {
+            let mut denom: Cpx = (1.0, 0.0);
+            for j in 0..n {
+                if j != k {
+                    denom = cpx_mul(denom, (roots[k].0 - roots[j].0, roots[k].1 - roots[j].1));
+                }
+            }
+            if cpx_abs(denom) < 1e-14 {
+                roots[k].1 += 1e-6;
+                continue;
+            }
+            let delta = cpx_div(poly_eval_cpx(coeffs, roots[k]), denom);
+            roots[k].0 -= delta.0;
+            roots[k].1 -= delta.1;
+            max_delta = max_delta.max(cpx_abs(delta));
+        }
+        if max_delta < 1e-13 {
+            break;
+        }
+    }
+    if roots
+        .iter()
+        .any(|&z| cpx_abs(poly_eval_cpx(coeffs, z)) > 1e-8)
+    {
+        return None;
+    }
+    Some(roots)
+}
+
+/// Parse a numerator of the form `c * var^p` (p = 1 or 2) into
+/// `(c, p)`, or `None` for other shapes.
+fn poly_numerator_degree(e: &Expr, var: &str) -> Option<(Rational, u32)> {
+    let one = Rational::from_i64(1, 1).unwrap();
+    match e {
+        Expr::Variable(n) if n == var => Some((one, 1)),
+        Expr::BinOp {
+            op: BinOp::Pow,
+            lhs,
+            rhs,
+        } if matches!(lhs.as_ref(), Expr::Variable(n) if n == var)
+            && matches!(rhs.as_ref(), Expr::Number(r) if matches!(r.to_string().as_str(), "1" | "2")) =>
+        {
+            Some((
+                one,
+                if matches!(rhs.as_ref(), Expr::Number(r) if r.to_string() == "1") {
+                    1
+                } else {
+                    2
+                },
+            ))
+        }
+        Expr::BinOp {
+            op: BinOp::Mul,
+            lhs,
+            rhs,
+        } => {
+            if let Some(c) = const_value(lhs) {
+                if let Some((c2, p)) = poly_numerator_degree(rhs, var) {
+                    if rational_is_one(&c2) {
+                        return Some((c, p));
+                    }
+                }
+            }
+            if let Some(c) = const_value(rhs) {
+                if let Some((c2, p)) = poly_numerator_degree(lhs, var) {
+                    if rational_is_one(&c2) {
+                        return Some((c, p));
+                    }
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// Antiderivative of `sqrt(a*x^2 + b*x + c)` (reciprocal=false) or
+/// `1/sqrt(a*x^2 + b*x + c)` (reciprocal=true) by completing the
+/// square: the radicand is `A * ((x + h)^2 + k)`.
+fn quadratic_sqrt_antiderivative(
+    inner: &Expr,
+    var: &str,
+    reciprocal: bool,
+) -> Result<Option<Expr>, CalcError> {
+    let Ok(Some(p)) = poly_from_expr(inner) else {
+        return Ok(None);
+    };
+    if p.var != var || p.degree() != 2 || p.coeffs.len() != 3 {
+        return Ok(None);
+    }
+    let (c0, c1, c2) = (
+        p.coeffs[0].clone(),
+        p.coeffs[1].clone(),
+        p.coeffs[2].clone(),
+    );
+    if rational_is_zero(&c2) {
+        return Ok(None);
+    }
+    let two = Rational::from_i64(2, 1).unwrap();
+    let four = Rational::from_i64(4, 1).unwrap();
+    let h = c1.div(&c2.mul(&two)?)?;
+    let k = c0
+        .mul(&four)?
+        .mul(&c2)?
+        .sub(&c1.mul(&c1)?)?
+        .div(&c2.mul(&c2)?.mul(&four)?)?;
+    let u_expr = if rational_is_zero(&h) {
+        vexpr(var)
+    } else {
+        bin(BinOp::Add, vexpr(var), rat(h))
+    };
+    let sqrt_of = |r: &Rational| -> Expr {
+        match sqrt_rational(r) {
+            Some((kk, rem)) if rational_is_one(&rem) => rat(kk),
+            Some((kk, rem)) if rational_is_one(&kk) => call("sqrt", vec![rat(rem)]),
+            Some((kk, rem)) => bin(BinOp::Mul, rat(kk), call("sqrt", vec![rat(rem)])),
+            None => call("sqrt", vec![rat(r.clone())]),
+        }
+    };
+    // Normalize to A > 0 times (u^2 + k), or A times (m^2 - u^2).
+    let (a_pos, minus_form) = if c2.to_string().starts_with('-') {
+        if !k.to_string().starts_with('-') {
+            return Ok(None);
+        }
+        (c2.neg(), true)
+    } else {
+        (c2.clone(), false)
+    };
+    let sqrt_a = sqrt_of(&a_pos);
+    let scaled = |body: Expr| -> Expr {
+        if rational_is_one(&a_pos) {
+            bin(BinOp::Div, body, num(2))
+        } else {
+            bin(BinOp::Div, bin(BinOp::Mul, sqrt_a.clone(), body), num(2))
+        }
+    };
+    if minus_form {
+        let m2 = k.neg();
+        let m = sqrt_of(&m2);
+        let radicand = bin(BinOp::Sub, rat(m2.clone()), bin(BinOp::Pow, u_expr.clone(), num(2)));
+        if reciprocal {
+            let f = call("asin", vec![bin(BinOp::Div, u_expr, m)]);
+            return Ok(Some(if rational_is_one(&a_pos) {
+                f
+            } else {
+                bin(BinOp::Div, f, sqrt_a)
+            }));
+        }
+        let body = bin(
+            BinOp::Add,
+            bin(BinOp::Mul, u_expr.clone(), call("sqrt", vec![radicand])),
+            bin(
+                BinOp::Mul,
+                rat(m2),
+                call("asin", vec![bin(BinOp::Div, u_expr, m)]),
+            ),
+        );
+        return Ok(Some(scaled(body)));
+    }
+    if rational_is_zero(&k) {
+        if reciprocal {
+            let f = call("ln", vec![call("abs", vec![u_expr])]);
+            return Ok(Some(if rational_is_one(&a_pos) {
+                f
+            } else {
+                bin(BinOp::Div, f, sqrt_a)
+            }));
+        }
+        let body = bin(BinOp::Mul, u_expr.clone(), call("abs", vec![u_expr]));
+        return Ok(Some(scaled(body)));
+    }
+    let root_k = sqrt_of(&k.abs());
+    if reciprocal {
+        let fname = if k.to_string().starts_with('-') {
+            "acosh"
+        } else {
+            "asinh"
+        };
+        let f = call(fname, vec![bin(BinOp::Div, u_expr, root_k)]);
+        return Ok(Some(if rational_is_one(&a_pos) {
+            f
+        } else {
+            bin(BinOp::Div, f, sqrt_a)
+        }));
+    }
+    let radicand = bin(
+        BinOp::Add,
+        bin(BinOp::Pow, u_expr.clone(), num(2)),
+        rat(k.clone()),
+    );
+    let body = if k.to_string().starts_with('-') {
+        bin(
+            BinOp::Sub,
+            bin(BinOp::Mul, u_expr.clone(), call("sqrt", vec![radicand])),
+            bin(
+                BinOp::Mul,
+                rat(k.neg()),
+                call("acosh", vec![bin(BinOp::Div, u_expr, root_k)]),
+            ),
+        )
+    } else {
+        bin(
+            BinOp::Add,
+            bin(BinOp::Mul, u_expr.clone(), call("sqrt", vec![radicand])),
+            bin(
+                BinOp::Mul,
+                rat(k.clone()),
+                call("asinh", vec![bin(BinOp::Div, u_expr, root_k)]),
+            ),
+        )
+    };
+    Ok(Some(scaled(body)))
+}
+
 /// Closed-form solutions of `f(a*var + b) = c` for trig/exp/ln
 /// functions, restricted to the principal range ([0, 2π) for
 /// sin/cos, [0, π) for tan). Returns `Some` (possibly empty) when
@@ -3178,18 +3505,49 @@ fn solve_trig_exp(expr: &Expr, var: &str) -> Option<Vec<Value>> {
         return None;
     }
     let pi = std::f64::consts::PI;
+    // |c| > 1 for sin/cos has only complex solutions:
+    // sin(x) = c -> pi/2 +/- i*acosh(c) (c > 1) or
+    // -pi/2 +/- i*acosh(-c) (c < -1); cos(x) = c -> +/- i*acosh(c)
+    // (c > 1) or pi +/- i*acosh(-c) (c < -1).
+    if matches!(name.as_str(), "sin" | "cos") && c.abs() > 1.0 {
+        let (base, imag) = if c > 1.0 {
+            if name == "sin" {
+                (pi / 2.0, c.acosh())
+            } else {
+                (0.0, c.acosh())
+            }
+        } else if name == "sin" {
+            (-pi / 2.0, (-c).acosh())
+        } else {
+            (pi, (-c).acosh())
+        };
+        let mut roots: Vec<Value> = Vec::new();
+        for s in [1.0, -1.0] {
+            let u = ((base - b) / a, s * imag / a);
+            if let (Ok(re_r), Ok(im_r)) = (
+                Real::from_f64(u.0, Precision::DEFAULT),
+                Real::from_f64(u.1, Precision::DEFAULT),
+            ) {
+                roots.push(Value::Complex(re_r, im_r));
+            }
+        }
+        roots.sort_by(|x, y| {
+            let key = |v: &Value| match v {
+                Value::Complex(re, im) => (re.to_f64_lossy(), im.to_f64_lossy()),
+                _ => (0.0, 0.0),
+            };
+            key(x)
+                .partial_cmp(&key(y))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        return Some(roots);
+    }
     let mut u_solutions: Vec<f64> = match name.as_str() {
         "sin" => {
-            if c.abs() > 1.0 {
-                return Some(Vec::new());
-            }
             let alpha = c.asin();
             vec![alpha, pi - alpha]
         }
         "cos" => {
-            if c.abs() > 1.0 {
-                return Some(Vec::new());
-            }
             let alpha = c.acos();
             let mut v = vec![alpha];
             if alpha != 0.0 && alpha != pi {
@@ -3272,6 +3630,51 @@ pub fn solve(expr: &Expr, var: &str) -> Result<Vec<Value>, CalcError> {
                                 Value::Complex(re_r, im_r.neg(Precision::DEFAULT)?),
                             ]);
                         }
+                    }
+                }
+            }
+            // Cubics and quartics: Durand-Kerner finds all roots,
+            // including complex ones the real scan cannot.
+            if (3..=4).contains(&p.degree()) {
+                if let Some(cpx_roots) = durand_kerner(&p.coeffs) {
+                    let mut out: Vec<Value> = Vec::new();
+                    for (re, im) in cpx_roots {
+                        if im.abs() < 1e-9 {
+                            if let Ok(v) = Real::from_f64(re, Precision::DEFAULT) {
+                                out.push(Value::Real(v));
+                            }
+                        } else if let (Ok(re_r), Ok(im_r)) = (
+                            Real::from_f64(re, Precision::DEFAULT),
+                            Real::from_f64(im, Precision::DEFAULT),
+                        ) {
+                            out.push(Value::Complex(re_r, im_r));
+                        }
+                    }
+                    let real_part = |v: &Value| match v {
+                        Value::Real(r) => r.to_f64_lossy(),
+                        Value::Complex(re, _) => re.to_f64_lossy(),
+                        Value::Rational(r) => rational_to_f64(r),
+                        _ => 0.0,
+                    };
+                    out.sort_by(|a, b| {
+                        let ka = (
+                            real_part(a),
+                            match a {
+                                Value::Complex(_, im) => im.to_f64_lossy(),
+                                _ => 0.0,
+                            },
+                        );
+                        let kb = (
+                            real_part(b),
+                            match b {
+                                Value::Complex(_, im) => im.to_f64_lossy(),
+                                _ => 0.0,
+                            },
+                        );
+                        ka.partial_cmp(&kb).unwrap_or(std::cmp::Ordering::Equal)
+                    });
+                    if out.len() == p.degree() {
+                        return Ok(out);
                     }
                 }
             }
@@ -4017,6 +4420,43 @@ mod tests {
     }
 
     #[test]
+    fn integrate_second_degree_and_general_quadratic() {
+        // int x^2/sqrt(1 - x^2) = (asin(x) - x*sqrt(1 - x^2)) / 2.
+        let i = integrate(&p("x ^ 2 / sqrt(1 - x ^ 2)"), "x").unwrap();
+        assert!(
+            (eval_num(&i, "x", 0.5) - (0.5f64.asin() - 0.5 * (0.75f64).sqrt()) / 2.0).abs() < 1e-12
+        );
+        // int x^2/sqrt(1 + x^2) = (x*sqrt(1 + x^2) - asinh(x)) / 2.
+        let i = integrate(&p("x ^ 2 / sqrt(1 + x ^ 2)"), "x").unwrap();
+        assert!((eval_num(&i, "x", 1.0) - ((2.0f64).sqrt() - 1.0f64.asinh()) / 2.0).abs() < 1e-12);
+        // int x^2/sqrt(x^2 - 1) = (x*sqrt(x^2 - 1) + acosh(x)) / 2.
+        let i = integrate(&p("x ^ 2 / sqrt(x ^ 2 - 1)"), "x").unwrap();
+        assert!(
+            (eval_num(&i, "x", 2.0) - (2.0 * (3.0f64).sqrt() + 2.0f64.acosh()) / 2.0).abs() < 1e-12
+        );
+        // int x/sqrt(1 - x^2) = -sqrt(1 - x^2).
+        let i = integrate(&p("x / sqrt(1 - x ^ 2)"), "x").unwrap();
+        assert!((eval_num(&i, "x", 0.5) - (-(0.75f64).sqrt())).abs() < 1e-12);
+        // General quadratic: int sqrt(x^2 + 2x + 2) dx, u = x + 1.
+        let i = integrate(&p("sqrt(x ^ 2 + 2 * x + 2)"), "x").unwrap();
+        let u = 2.0f64;
+        assert!(
+            (eval_num(&i, "x", 1.0) - (u * (u * u + 1.0).sqrt() + u.asinh()) / 2.0).abs() < 1e-12
+        );
+        // int sqrt(2x^2 + 1) dx = sqrt(2) * (x*sqrt(x^2 + 1/2) + (1/2)*asinh(x*sqrt(2))) / 2.
+        let i = integrate(&p("sqrt(2 * x ^ 2 + 1)"), "x").unwrap();
+        let expected =
+            (2.0f64).sqrt() * (1.0 * (1.5f64).sqrt() + 0.5 * (2.0f64).sqrt().asinh()) / 2.0;
+        assert!((eval_num(&i, "x", 1.0) - expected).abs() < 1e-12);
+        // int dx/sqrt(x^2 + 2x + 2) = asinh(x + 1).
+        let i = integrate(&p("1 / sqrt(x ^ 2 + 2 * x + 2)"), "x").unwrap();
+        assert!((eval_num(&i, "x", 1.0) - 2.0f64.asinh()).abs() < 1e-12);
+        // int sqrt(x^2 - 2x) dx, u = x - 1, k = -1: (u*sqrt(u^2 - 1) - acosh(u)) / 2.
+        let i = integrate(&p("sqrt(x ^ 2 - 2 * x)"), "x").unwrap();
+        assert!((eval_num(&i, "x", 2.0) - (1.0f64 * 0.0f64 - 1.0f64.acosh()) / 2.0).abs() < 1e-12);
+    }
+
+    #[test]
     fn integrate_trig_substitution() {
         // int dx/sqrt(1 - x^2) = asin(x).
         let i = integrate(&p("1 / sqrt(1 - x ^ 2)"), "x").unwrap();
@@ -4098,8 +4538,43 @@ mod tests {
         assert_eq!(roots.len(), 2);
         assert!((value_to_f64(&roots[0]) - std::f64::consts::PI / 12.0).abs() < 1e-9);
         assert!((value_to_f64(&roots[1]) - 5.0 * std::f64::consts::PI / 12.0).abs() < 1e-9);
-        // No solutions: sin(x) = 2.
-        assert!(solve(&p("sin(x) - 2"), "x").unwrap().is_empty());
+    }
+
+    #[test]
+    fn solve_trig_complex_values() {
+        // sin(x) = 2 -> pi/2 +/- i*acosh(2).
+        let roots = solve(&p("sin(x) - 2"), "x").unwrap();
+        assert_eq!(roots.len(), 2);
+        let im = 2.0f64.acosh();
+        assert!(roots.iter().any(|r| match r {
+            Value::Complex(re, i) =>
+                (re.to_f64_lossy() - std::f64::consts::FRAC_PI_2).abs() < 1e-9
+                    && (i.to_f64_lossy() - im).abs() < 1e-9,
+            _ => false,
+        }));
+        assert!(roots.iter().any(|r| match r {
+            Value::Complex(re, i) =>
+                (re.to_f64_lossy() - std::f64::consts::FRAC_PI_2).abs() < 1e-9
+                    && (i.to_f64_lossy() + im).abs() < 1e-9,
+            _ => false,
+        }));
+        // cos(x) = 2 -> +/- i*acosh(2).
+        let roots = solve(&p("cos(x) - 2"), "x").unwrap();
+        assert_eq!(roots.len(), 2);
+        assert!(roots.iter().any(|r| match r {
+            Value::Complex(re, i) =>
+                re.to_f64_lossy().abs() < 1e-9 && (i.to_f64_lossy() - im).abs() < 1e-9,
+            _ => false,
+        }));
+        // sin(x) = -2 -> -pi/2 +/- i*acosh(2).
+        let roots = solve(&p("sin(x) + 2"), "x").unwrap();
+        assert_eq!(roots.len(), 2);
+        assert!(roots.iter().any(|r| match r {
+            Value::Complex(re, i) =>
+                (re.to_f64_lossy() + std::f64::consts::FRAC_PI_2).abs() < 1e-9
+                    && (i.to_f64_lossy() - im).abs() < 1e-9,
+            _ => false,
+        }));
     }
 
     #[test]
@@ -4134,6 +4609,42 @@ mod tests {
         let roots = solve(&p("x ^ 2 - 4"), "x").unwrap();
         assert_eq!(roots.len(), 2);
         assert!(matches!(&roots[0], Value::Rational(r) if r.to_string() == "-2"));
+    }
+
+    #[test]
+    fn solve_cubic_quartic_complex_roots() {
+        // x^3 - 1 -> 1, -1/2 +/- i*sqrt(3)/2.
+        let roots = solve(&p("x ^ 3 - 1"), "x").unwrap();
+        assert_eq!(roots.len(), 3);
+        assert!(roots
+            .iter()
+            .any(|r| matches!(r, Value::Real(v) if (v.to_f64_lossy() - 1.0).abs() < 1e-8)));
+        assert!(roots.iter().any(|r| match r {
+            Value::Complex(re, im) =>
+                (re.to_f64_lossy() + 0.5).abs() < 1e-8
+                    && (im.to_f64_lossy() - (3.0f64).sqrt() / 2.0).abs() < 1e-8,
+            _ => false,
+        }));
+        // x^3 + x -> 0, +/- i.
+        let roots = solve(&p("x ^ 3 + x"), "x").unwrap();
+        assert_eq!(roots.len(), 3);
+        assert!(roots
+            .iter()
+            .any(|r| matches!(r, Value::Real(v) if v.to_f64_lossy().abs() < 1e-8)));
+        assert!(roots.iter().any(|r| matches!(r, Value::Complex(re, im) if re.to_f64_lossy().abs() < 1e-8 && (im.to_f64_lossy() - 1.0).abs() < 1e-8)));
+        // x^4 - 1 -> 1, -1, i, -i.
+        let roots = solve(&p("x ^ 4 - 1"), "x").unwrap();
+        assert_eq!(roots.len(), 4);
+        assert!(roots.iter().any(|r| matches!(r, Value::Complex(re, im) if re.to_f64_lossy().abs() < 1e-8 && (im.to_f64_lossy() - 1.0).abs() < 1e-8)));
+        // x^4 + 1 -> exp(i*pi/4) family: re = +/- sqrt(2)/2, im = +/- sqrt(2)/2.
+        let roots = solve(&p("x ^ 4 + 1"), "x").unwrap();
+        assert_eq!(roots.len(), 4);
+        let s = (2.0f64).sqrt() / 2.0;
+        assert!(roots.iter().any(|r| match r {
+            Value::Complex(re, im) =>
+                (re.to_f64_lossy() - s).abs() < 1e-8 && (im.to_f64_lossy() - s).abs() < 1e-8,
+            _ => false,
+        }));
     }
 
     #[test]
