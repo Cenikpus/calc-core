@@ -11,6 +11,7 @@ pub mod graph;
 pub mod number;
 pub mod parser;
 pub mod programs;
+pub mod special;
 pub mod stack;
 pub mod units;
 pub mod workspace;

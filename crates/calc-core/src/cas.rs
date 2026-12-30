@@ -3050,6 +3050,48 @@ fn differentiate_inner(expr: &Expr, var: &str, angle: AngleMode) -> Result<Expr,
                     num(1),
                     bin(BinOp::Sub, num(1), bin(BinOp::Pow, u.clone(), num(2))),
                 ),
+                "erf" => bin(
+                    BinOp::Mul,
+                    bin(
+                        BinOp::Div,
+                        num(2),
+                        call("sqrt", vec![Expr::Constant(Constant::Pi)]),
+                    ),
+                    call("exp", vec![neg(bin(BinOp::Pow, u.clone(), num(2)))]),
+                ),
+                "erfi" => bin(
+                    BinOp::Mul,
+                    bin(
+                        BinOp::Div,
+                        num(2),
+                        call("sqrt", vec![Expr::Constant(Constant::Pi)]),
+                    ),
+                    call("exp", vec![bin(BinOp::Pow, u.clone(), num(2))]),
+                ),
+                "ei" => bin(BinOp::Div, call("exp", vec![u.clone()]), u.clone()),
+                "si" => bin(BinOp::Div, call("sin", vec![u.clone()]), u.clone()),
+                "ci" => bin(BinOp::Div, call("cos", vec![u.clone()]), u.clone()),
+                "fresnels" => call(
+                    "sin",
+                    vec![bin(
+                        BinOp::Mul,
+                        bin(BinOp::Div, Expr::Constant(Constant::Pi), num(2)),
+                        bin(BinOp::Pow, u.clone(), num(2)),
+                    )],
+                ),
+                "fresnelc" => call(
+                    "cos",
+                    vec![bin(
+                        BinOp::Mul,
+                        bin(BinOp::Div, Expr::Constant(Constant::Pi), num(2)),
+                        bin(BinOp::Pow, u.clone(), num(2)),
+                    )],
+                ),
+                "gamma" => bin(
+                    BinOp::Mul,
+                    call("gamma", vec![u.clone()]),
+                    call("digamma", vec![u.clone()]),
+                ),
                 "abs" => bin(BinOp::Div, u.clone(), call("abs", vec![u.clone()])),
                 _ => {
                     return Err(CalcError::Unsupported(format!(
@@ -3597,6 +3639,19 @@ fn integrate_inner_d(expr: &Expr, var: &str, depth: usize) -> Result<Expr, CalcE
             if is_one(lhs) && matches!(rhs.as_ref(), Expr::Variable(n) if n == var) {
                 return Ok(call("ln", vec![vexpr(var)]));
             }
+            // exp(x)/x, sin(x)/x, cos(x)/x.
+            if matches!(rhs.as_ref(), Expr::Variable(n) if n == var) {
+                if let Expr::Call { name, args } = &**lhs {
+                    if args.len() == 1 && matches!(args[0], Expr::Variable(ref n) if n == var) {
+                        match name.as_str() {
+                            "exp" => return Ok(call("ei", vec![vexpr(var)])),
+                            "sin" => return Ok(call("si", vec![vexpr(var)])),
+                            "cos" => return Ok(call("ci", vec![vexpr(var)])),
+                            _ => {}
+                        }
+                    }
+                }
+            }
             // const / (x^2 + a^2): (c/a) * atan(x/a);
             // const / (x^2 - a^2) and const / (a^2 - x^2):
             // (c/a) * atanh(x/a).
@@ -3882,6 +3937,60 @@ fn integrate_inner_d(expr: &Expr, var: &str, depth: usize) -> Result<Expr, CalcE
                 return Err(CalcError::Unsupported(format!(
                     "integration of {name}: {expr}"
                 )));
+            }
+            // Gaussian / Fresnel integrals of quadratic arguments.
+            if let Some(c) = quadratic_coeff(&args[0], var) {
+                if name == "exp" && !rational_is_zero(&c) {
+                    let ac = c.abs();
+                    let factor = bin(
+                        BinOp::Div,
+                        call("sqrt", vec![Expr::Constant(Constant::Pi)]),
+                        bin(BinOp::Mul, num(2), call("sqrt", vec![rat(ac.clone())])),
+                    );
+                    let arg = bin(BinOp::Mul, call("sqrt", vec![rat(ac)]), vexpr(var));
+                    let f = if c.to_string().starts_with('-') {
+                        call("erf", vec![arg])
+                    } else {
+                        call("erfi", vec![arg])
+                    };
+                    return Ok(bin(BinOp::Mul, factor, f));
+                }
+                if matches!(name.as_str(), "sin" | "cos") && !rational_is_zero(&c) {
+                    let ac = c.abs();
+                    let factor = call(
+                        "sqrt",
+                        vec![bin(
+                            BinOp::Div,
+                            Expr::Constant(Constant::Pi),
+                            bin(BinOp::Mul, num(2), rat(ac.clone())),
+                        )],
+                    );
+                    let arg = bin(
+                        BinOp::Mul,
+                        call(
+                            "sqrt",
+                            vec![bin(
+                                BinOp::Div,
+                                bin(BinOp::Mul, num(2), rat(ac)),
+                                Expr::Constant(Constant::Pi),
+                            )],
+                        ),
+                        vexpr(var),
+                    );
+                    let f = call(
+                        if name == "sin" {
+                            "fresnels"
+                        } else {
+                            "fresnelc"
+                        },
+                        vec![arg],
+                    );
+                    return Ok(if name == "sin" && c.to_string().starts_with('-') {
+                        neg(bin(BinOp::Mul, factor, f))
+                    } else {
+                        bin(BinOp::Mul, factor, f)
+                    });
+                }
             }
             // Linear substitution: f(a*var + b) integrates to
             // (1/a) * F(a*var + b) for the table functions.
@@ -4398,6 +4507,44 @@ fn quadratic_denominator_antiderivative(
         bin(BinOp::Div, rat(c.mul(&factor)?), root_mk),
         call("ln", vec![call("abs", vec![ratio])]),
     )))
+}
+
+/// Coefficient `c` when `arg` is `c * var^2` (including the bare
+/// `var^2` and negated forms).
+fn quadratic_coeff(arg: &Expr, var: &str) -> Option<Rational> {
+    let is_var_sq = |e: &Expr| {
+        matches!(
+            e,
+            Expr::BinOp {
+                op: BinOp::Pow,
+                lhs,
+                rhs,
+            } if matches!(lhs.as_ref(), Expr::Variable(n) if n == var)
+                && matches!(rhs.as_ref(), Expr::Number(r) if r.to_string() == "2")
+        )
+    };
+    match arg {
+        Expr::Neg(inner) if is_var_sq(inner) => Some(Rational::from_i64(-1, 1).unwrap()),
+        _ if is_var_sq(arg) => Some(Rational::from_i64(1, 1).unwrap()),
+        Expr::BinOp {
+            op: BinOp::Mul,
+            lhs,
+            rhs,
+        } => {
+            if let Some(c) = const_value(lhs) {
+                if is_var_sq(rhs) {
+                    return Some(c);
+                }
+            }
+            if let Some(c) = const_value(rhs) {
+                if is_var_sq(lhs) {
+                    return Some(c);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
 }
 
 /// Antiderivative of `sqrt(a*x^2 + b*x + c)` (reciprocal=false) or
@@ -5763,6 +5910,53 @@ mod tests {
         assert!((eval_num(&i, "x", 0.5) - 0.5f64.asin()).abs() < 1e-12);
         let i = integrate(&p("(x ^ 2 - 1) ^ (-1/2)"), "x").unwrap();
         assert!((eval_num(&i, "x", 2.0) - 2.0f64.acosh()).abs() < 1e-12);
+    }
+
+    #[test]
+    fn special_function_cas_rules() {
+        // Derivatives (numeric checks).
+        let d = differentiate(&p("erf(x)"), "x").unwrap();
+        assert!((eval_num(&d, "x", 0.0) - 2.0 / std::f64::consts::PI.sqrt()).abs() < 1e-12);
+        let d = differentiate(&p("erfi(x)"), "x").unwrap();
+        assert!(
+            (eval_num(&d, "x", 1.0) - 2.0 / std::f64::consts::PI.sqrt() * (1.0f64).exp()).abs()
+                < 1e-12
+        );
+        let d = differentiate(&p("ei(x)"), "x").unwrap();
+        assert!((eval_num(&d, "x", 2.0) - (2.0f64).exp() / 2.0).abs() < 1e-12);
+        let d = differentiate(&p("si(x)"), "x").unwrap();
+        assert!((eval_num(&d, "x", 1.0) - 1.0f64.sin()).abs() < 1e-12);
+        let d = differentiate(&p("ci(x)"), "x").unwrap();
+        assert!((eval_num(&d, "x", 1.0) - 1.0f64.cos()).abs() < 1e-12);
+        let d = differentiate(&p("fresnels(x)"), "x").unwrap();
+        assert!((eval_num(&d, "x", 1.0) - (std::f64::consts::PI / 2.0).sin()).abs() < 1e-12);
+        let d = differentiate(&p("fresnelc(x)"), "x").unwrap();
+        assert!((eval_num(&d, "x", 1.0) - (std::f64::consts::PI / 2.0).cos()).abs() < 1e-12);
+        // Integrals.
+        let i = integrate(&p("exp(-x ^ 2)"), "x").unwrap();
+        assert!(
+            (eval_num(&i, "x", 1.0) - std::f64::consts::PI.sqrt() / 2.0 * 0.8427007929497149).abs()
+                < 1e-12
+        );
+        let i = integrate(&p("exp(x ^ 2)"), "x").unwrap();
+        assert!(
+            (eval_num(&i, "x", 1.0) - std::f64::consts::PI.sqrt() / 2.0 * 1.6504257587975428).abs()
+                < 1e-12
+        );
+        let i = integrate(&p("sin(x ^ 2)"), "x").unwrap();
+        // sqrt(pi/2) * S(sqrt(2/pi)) evaluated numerically via the
+        // integral itself: derivative check at x = 1.
+        let d = differentiate(&i, "x").unwrap();
+        assert!((eval_num(&d, "x", 1.0) - 1.0f64.sin()).abs() < 1e-12);
+        let i = integrate(&p("cos(x ^ 2)"), "x").unwrap();
+        let d = differentiate(&i, "x").unwrap();
+        assert!((eval_num(&d, "x", 1.0) - 1.0f64.cos()).abs() < 1e-12);
+        let i = integrate(&p("exp(x) / x"), "x").unwrap();
+        assert_eq!(i.to_string(), "ei(x)");
+        let i = integrate(&p("sin(x) / x"), "x").unwrap();
+        assert_eq!(i.to_string(), "si(x)");
+        let i = integrate(&p("cos(x) / x"), "x").unwrap();
+        assert_eq!(i.to_string(), "ci(x)");
     }
 
     #[test]

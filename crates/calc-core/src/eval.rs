@@ -233,6 +233,15 @@ pub fn is_builtin_name(name: &str) -> bool {
             | "factorial"
             | "prime"
             | "pfact"
+            | "erf"
+            | "erfi"
+            | "fresnels"
+            | "fresnelc"
+            | "ei"
+            | "ci"
+            | "si"
+            | "gamma"
+            | "digamma"
     )
 }
 
@@ -319,7 +328,8 @@ pub fn eval_f64(
             Expr::Call { name, args } => match name.as_str() {
                 "sin" | "cos" | "tan" | "sec" | "csc" | "cot" | "exp" | "ln" | "log10" | "sqrt"
                 | "abs" | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "asinh"
-                | "acosh" | "atanh" => {
+                | "acosh" | "atanh" | "erf" | "erfi" | "fresnels" | "fresnelc" | "ei" | "ci"
+                | "si" | "gamma" | "digamma" => {
                     if args.len() != 1 {
                         return Err(arity_error(name, 1, args.len()));
                     }
@@ -423,6 +433,15 @@ pub fn eval_f64(
                             }
                             arg.atanh()
                         }
+                        "erf" => crate::special::erf_f64(arg),
+                        "erfi" => crate::special::erfi_f64(arg),
+                        "fresnels" => crate::special::fresnels_f64(arg),
+                        "fresnelc" => crate::special::fresnelc_f64(arg),
+                        "ei" => crate::special::ei_f64(arg),
+                        "ci" => crate::special::ci_f64(arg)?,
+                        "si" => crate::special::si_f64(arg),
+                        "gamma" => crate::special::gamma_f64(arg)?,
+                        "digamma" => crate::special::digamma_f64(arg)?,
                         _ => unreachable!(),
                     };
                     let result = if matches!(name.as_str(), "asin" | "acos" | "atan")
@@ -1193,9 +1212,29 @@ fn eval_call(
 ) -> Result<Value, CalcError> {
     match name {
         "sin" | "cos" | "tan" | "sec" | "csc" | "cot" | "exp" | "ln" | "log10" | "sqrt" | "abs"
-        | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh" => {
+        | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh"
+        | "erf" | "erfi" | "fresnels" | "fresnelc" | "ei" | "ci" | "si" | "gamma" | "digamma" => {
             if args.len() != 1 {
                 return Err(arity_error(name, 1, args.len()));
+            }
+            if matches!(
+                name,
+                "erf" | "erfi" | "fresnels" | "fresnelc" | "ei" | "ci" | "si" | "gamma" | "digamma"
+            ) {
+                let arg = value_to_real(&eval_inner(&args[0], env, ctx, depth)?, ctx)?;
+                let result = match name {
+                    "erf" => crate::special::erf_real(&arg, ctx.precision)?,
+                    "erfi" => crate::special::erfi_real(&arg, ctx.precision)?,
+                    "fresnels" => crate::special::fresnels_real(&arg, ctx.precision)?,
+                    "fresnelc" => crate::special::fresnelc_real(&arg, ctx.precision)?,
+                    "ei" => crate::special::ei_real(&arg, ctx.precision)?,
+                    "ci" => crate::special::ci_real(&arg, ctx.precision)?,
+                    "si" => crate::special::si_real(&arg, ctx.precision)?,
+                    "gamma" => crate::special::gamma_real(&arg, ctx.precision)?,
+                    "digamma" => crate::special::digamma_real(&arg, ctx.precision)?,
+                    _ => unreachable!(),
+                };
+                return Ok(Value::Real(result));
             }
             if matches!(name, "asin" | "acos" | "atan" | "asinh" | "acosh" | "atanh") {
                 let arg = value_to_real(&eval_inner(&args[0], env, ctx, depth)?, ctx)?;
@@ -2270,6 +2309,40 @@ mod tests {
             eval_str("1_m + 1_kg", &Env::new(), &ctx()),
             Err(CalcError::DomainError(_))
         ));
+    }
+
+    #[test]
+    fn special_functions_values() {
+        let close = |s: &str, expected: f64| {
+            let v = eval_str(s, &Env::new(), &ctx()).unwrap();
+            assert!(
+                (v.to_string().parse::<f64>().unwrap() - expected).abs() < 1e-12,
+                "{s} = {v}, expected {expected}"
+            );
+        };
+        close("erf(0)", 0.0);
+        close("erf(1)", 0.8427007929497149);
+        close("erf(-1)", -0.8427007929497149);
+        close("erf(2)", 0.9953222650189527);
+        close("erf(4)", 0.999999984582742);
+        close("erfi(1)", 1.6504257587975428);
+        close("erfi(2)", 18.564802414575553);
+        close("ei(1)", 1.8951178163559368);
+        close("ei(-1)", -0.2193839343955205);
+        close("ei(5)", 40.18527535580317);
+        close("si(1)", 0.946083070367183);
+        close("si(3.14159265358979)", 1.8519370519824665);
+        close("ci(1)", 0.33740392290096816);
+        close("fresnelc(1)", 0.7798934003768228);
+        close("fresnels(1)", 0.4382591473903548);
+        close("gamma(0.5)", std::f64::consts::PI.sqrt());
+        close("gamma(5)", 24.0);
+        close("gamma(1.5)", 0.5 * std::f64::consts::PI.sqrt());
+        close("digamma(1)", -std::f64::consts::EULER_GAMMA);
+        close(
+            "digamma(0.5)",
+            -std::f64::consts::EULER_GAMMA - 2.0 * std::f64::consts::LN_2,
+        );
     }
 
     #[test]
