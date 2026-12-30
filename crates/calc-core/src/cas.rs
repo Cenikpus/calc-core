@@ -3028,6 +3028,104 @@ fn try_by_parts(l: &Expr, r: &Expr, var: &str, depth: usize) -> Result<Option<Ex
     Ok(None)
 }
 
+/// Antiderivative of a product of two trig/hyperbolic functions of
+/// the same argument `u` (possibly a linear expression in `var`).
+fn try_trig_product(l: &Expr, r: &Expr, var: &str) -> Result<Option<Expr>, CalcError> {
+    let (Expr::Call { name: n1, args: a1 }, Expr::Call { name: n2, args: a2 }) = (l, r) else {
+        return Ok(None);
+    };
+    if a1.len() != 1 || a2.len() != 1 || a1[0] != a2[0] {
+        return Ok(None);
+    }
+    let u = vexpr(var);
+    let two_u = bin(BinOp::Mul, num(2), u.clone());
+    let pair = |a: &str, b: &str| {
+        (n1.as_str() == a && n2.as_str() == b) || (n1.as_str() == b && n2.as_str() == a)
+    };
+    let bare: Option<Expr> = if pair("sin", "cos") {
+        Some(bin(BinOp::Div, neg(call("cos", vec![two_u])), num(4)))
+    } else if pair("sin", "sin") {
+        Some(bin(
+            BinOp::Sub,
+            bin(BinOp::Div, u.clone(), num(2)),
+            bin(BinOp::Div, call("sin", vec![two_u]), num(4)),
+        ))
+    } else if pair("cos", "cos") {
+        Some(bin(
+            BinOp::Add,
+            bin(BinOp::Div, u.clone(), num(2)),
+            bin(BinOp::Div, call("sin", vec![two_u]), num(4)),
+        ))
+    } else if pair("sin", "tan") {
+        Some(neg(call(
+            "ln",
+            vec![call("abs", vec![call("cos", vec![u])])],
+        )))
+    } else if pair("cos", "tan") || pair("sin", "cot") {
+        Some(call("sin", vec![u]))
+    } else if pair("tan", "cot") || pair("sec", "cos") || pair("csc", "sin") {
+        Some(u)
+    } else if pair("sec", "tan") {
+        Some(call(
+            "ln",
+            vec![call(
+                "abs",
+                vec![bin(
+                    BinOp::Add,
+                    call("sec", vec![u.clone()]),
+                    call("tan", vec![u]),
+                )],
+            )],
+        ))
+    } else if pair("csc", "cot") {
+        Some(neg(call(
+            "ln",
+            vec![call(
+                "abs",
+                vec![bin(
+                    BinOp::Sub,
+                    call("csc", vec![u.clone()]),
+                    call("cot", vec![u]),
+                )],
+            )],
+        )))
+    } else if pair("sinh", "cosh") {
+        Some(bin(BinOp::Div, call("cosh", vec![two_u]), num(4)))
+    } else if pair("sinh", "sinh") {
+        Some(bin(
+            BinOp::Sub,
+            bin(BinOp::Div, call("cosh", vec![two_u]), num(4)),
+            bin(BinOp::Div, u.clone(), num(2)),
+        ))
+    } else if pair("cosh", "cosh") {
+        Some(bin(
+            BinOp::Add,
+            bin(BinOp::Div, call("cosh", vec![two_u]), num(4)),
+            bin(BinOp::Div, u.clone(), num(2)),
+        ))
+    } else if pair("tanh", "cosh") {
+        Some(call("sinh", vec![u]))
+    } else {
+        None
+    };
+    let Some(bare) = bare else {
+        return Ok(None);
+    };
+    if matches!(a1[0], Expr::Variable(ref n) if n == var) {
+        return Ok(Some(bare));
+    }
+    if let Some((a, _)) = linear_argument(&a1[0], var) {
+        if !rational_is_zero(&a) {
+            return Ok(Some(bin(
+                BinOp::Div,
+                substitute_var(&bare, var, &a1[0]),
+                rat(a),
+            )));
+        }
+    }
+    Ok(None)
+}
+
 fn integrate_inner(expr: &Expr, var: &str) -> Result<Expr, CalcError> {
     integrate_inner_d(expr, var, 0)
 }
@@ -3086,6 +3184,9 @@ fn integrate_inner_d(expr: &Expr, var: &str, depth: usize) -> Result<Expr, CalcE
                 return Ok(simplified);
             }
             if let Some(simplified) = try_by_parts(lhs, rhs, var, depth)? {
+                return Ok(simplified);
+            }
+            if let Some(simplified) = try_trig_product(lhs, rhs, var)? {
                 return Ok(simplified);
             }
             Err(CalcError::Unsupported(format!(
@@ -3218,6 +3319,17 @@ fn integrate_inner_d(expr: &Expr, var: &str, depth: usize) -> Result<Expr, CalcE
             // (quadratic radicand)^(1/2): trig substitution.
             if const_value(rhs).is_some_and(|r| r.to_string() == "1/2") {
                 if let Some(f) = trig_sub_antiderivative(lhs, var, None)? {
+                    return Ok(f);
+                }
+            }
+            // (quadratic radicand)^(-1/2): reciprocal trig substitution.
+            if const_value(rhs).is_some_and(|r| r.to_string() == "-1/2") {
+                if let Some(f) =
+                    trig_sub_antiderivative(lhs, var, Some(&Rational::from_i64(1, 1).unwrap()))?
+                {
+                    return Ok(f);
+                }
+                if let Some(f) = quadratic_sqrt_antiderivative(lhs, var, true)? {
                     return Ok(f);
                 }
             }
@@ -3413,12 +3525,35 @@ fn integrate_inner_d(expr: &Expr, var: &str, depth: usize) -> Result<Expr, CalcE
                 }
             }
             // Partial fractions: decompose p(x)/q(x) (deg q >= 2),
-            // then integrate each linear term.
+            // then integrate each linear term. Improper quotients
+            // get polynomial division first.
             if let (Ok(Some(p)), Ok(Some(q))) = (poly_from_expr(lhs), poly_from_expr(rhs)) {
-                if q.var == var && q.degree() >= 2 && p.degree() < q.degree() {
-                    if let Ok(Some(decomposed)) = partial_fractions(lhs, rhs) {
-                        return integrate_inner_d(&decomposed, var, depth + 1);
+                if q.var == var && !p.var.is_empty() && p.var == q.var && q.degree() >= 1 {
+                    if q.degree() >= 2 && p.degree() < q.degree() {
+                        if let Ok(Some(decomposed)) = partial_fractions(lhs, rhs) {
+                            return integrate_inner_d(&decomposed, var, depth + 1);
+                        }
                     }
+                    if p.degree() >= q.degree() {
+                        if let Ok((quot, rem)) = poly_divmod(&p, &q) {
+                            let mut result = integrate_inner_d(&poly_to_expr(&quot), var, depth)?;
+                            if !rem.coeffs.iter().all(rational_is_zero) {
+                                let rem_integral = integrate_inner_d(
+                                    &bin(BinOp::Div, poly_to_expr(&rem), poly_to_expr(&q)),
+                                    var,
+                                    depth + 1,
+                                )?;
+                                result = bin(BinOp::Add, result, rem_integral);
+                            }
+                            return Ok(result);
+                        }
+                    }
+                }
+            }
+            // General quadratic denominator: complete the square.
+            if let Some(c) = const_value(lhs) {
+                if let Some(f) = quadratic_denominator_antiderivative(rhs, var, &c)? {
+                    return Ok(f);
                 }
             }
             Err(CalcError::Unsupported(format!(
@@ -3434,6 +3569,25 @@ fn integrate_inner_d(expr: &Expr, var: &str, depth: usize) -> Result<Expr, CalcE
             // Linear substitution: f(a*var + b) integrates to
             // (1/a) * F(a*var + b) for the table functions.
             if !matches!(args[0], Expr::Variable(ref n) if n == var) {
+                // int |a*var + b| dx = (a*var + b) * |a*var + b| / (2a).
+                if name == "abs" {
+                    if let Some((a, _)) = linear_argument(&args[0], var) {
+                        if !rational_is_zero(&a) {
+                            return Ok(bin(
+                                BinOp::Div,
+                                bin(
+                                    BinOp::Mul,
+                                    args[0].clone(),
+                                    call("abs", vec![args[0].clone()]),
+                                ),
+                                bin(BinOp::Mul, num(2), rat(a)),
+                            ));
+                        }
+                    }
+                    return Err(CalcError::Unsupported(format!(
+                        "integration of {name}: {expr}"
+                    )));
+                }
                 if name == "sqrt" {
                     if let Some(f) = trig_sub_antiderivative(&args[0], var, None)? {
                         return Ok(f);
@@ -3524,6 +3678,11 @@ fn integrate_inner_d(expr: &Expr, var: &str, depth: usize) -> Result<Expr, CalcE
                             vec![bin(BinOp::Add, num(1), bin(BinOp::Pow, vexpr(var), num(2)))],
                         ),
                     ),
+                )),
+                "abs" => Ok(bin(
+                    BinOp::Div,
+                    bin(BinOp::Mul, vexpr(var), call("abs", vec![vexpr(var)])),
+                    num(2),
                 )),
                 "sinh" => Ok(call("cosh", vec![vexpr(var)])),
                 "cosh" => Ok(call("sinh", vec![vexpr(var)])),
@@ -3853,6 +4012,75 @@ fn poly_numerator_degree(e: &Expr, var: &str) -> Option<(Rational, u32)> {
         }
         _ => None,
     }
+}
+
+/// Antiderivative of `c / (a*x^2 + b*x + c0)` by completing the
+/// square: the denominator is `a * ((x + h)^2 + k)`.
+fn quadratic_denominator_antiderivative(
+    den: &Expr,
+    var: &str,
+    c: &Rational,
+) -> Result<Option<Expr>, CalcError> {
+    let Ok(Some(p)) = poly_from_expr(den) else {
+        return Ok(None);
+    };
+    if p.var != var || p.degree() != 2 || p.coeffs.len() != 3 {
+        return Ok(None);
+    }
+    let (c0, c1, c2) = (
+        p.coeffs[0].clone(),
+        p.coeffs[1].clone(),
+        p.coeffs[2].clone(),
+    );
+    if rational_is_zero(&c2) {
+        return Ok(None);
+    }
+    let two = Rational::from_i64(2, 1).unwrap();
+    let four = Rational::from_i64(4, 1).unwrap();
+    let h = c1.div(&c2.mul(&two)?)?;
+    let k = c0
+        .mul(&four)?
+        .mul(&c2)?
+        .sub(&c1.mul(&c1)?)?
+        .div(&c2.mul(&c2)?.mul(&four)?)?;
+    let u_expr = if rational_is_zero(&h) {
+        vexpr(var)
+    } else {
+        bin(BinOp::Add, vexpr(var), rat(h))
+    };
+    let one_over_a = Rational::from_i64(1, 1).unwrap().div(&c2)?;
+    if rational_is_zero(&k) {
+        // c / (a * u^2) -> -c / (a * u).
+        return Ok(Some(bin(
+            BinOp::Mul,
+            bin(BinOp::Div, rat(c.mul(&one_over_a)?), u_expr),
+            num(-1),
+        )));
+    }
+    if !k.to_string().starts_with('-') {
+        let root_k = a_expr_from_a2(&k)
+            .ok_or_else(|| CalcError::Unsupported(format!("quadratic denominator {den}")))?;
+        // (c/a) * (1/sqrt(k)) * atan(u/sqrt(k))
+        return Ok(Some(bin(
+            BinOp::Mul,
+            bin(BinOp::Div, rat(c.mul(&one_over_a)?), root_k.clone()),
+            call("atan", vec![bin(BinOp::Div, u_expr, root_k)]),
+        )));
+    }
+    // k < 0: (c/(2*a*sqrt(-k))) * ln|(u - sqrt(-k))/(u + sqrt(-k))|
+    let root_mk = a_expr_from_a2(&k.neg())
+        .ok_or_else(|| CalcError::Unsupported(format!("quadratic denominator {den}")))?;
+    let factor = one_over_a.div(&Rational::from_i64(2, 1).unwrap())?;
+    let ratio = bin(
+        BinOp::Div,
+        bin(BinOp::Sub, u_expr.clone(), root_mk.clone()),
+        bin(BinOp::Add, u_expr, root_mk.clone()),
+    );
+    Ok(Some(bin(
+        BinOp::Mul,
+        bin(BinOp::Div, rat(c.mul(&factor)?), root_mk),
+        call("ln", vec![call("abs", vec![ratio])]),
+    )))
 }
 
 /// Antiderivative of `sqrt(a*x^2 + b*x + c)` (reciprocal=false) or
@@ -5126,6 +5354,58 @@ mod tests {
         // Trig power with linear argument.
         let i = integrate(&p("sin(2 * x) ^ 2"), "x").unwrap();
         assert!((eval_num(&i, "x", 1.0) - (0.5 - (4.0f64).sin() / 8.0)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn integrate_remaining_gaps() {
+        // General quadratic denominator: 1/(2x^2 + 1).
+        let i = integrate(&p("1 / (2 * x ^ 2 + 1)"), "x").unwrap();
+        assert!(
+            (eval_num(&i, "x", 1.0) - (1.0 / (2.0f64).sqrt()) * (1.0 * (2.0f64).sqrt()).atan())
+                .abs()
+                < 1e-12
+        );
+        // 1/(x^2 + 2x + 2) = atan(x + 1).
+        let i = integrate(&p("1 / (x ^ 2 + 2 * x + 2)"), "x").unwrap();
+        assert!((eval_num(&i, "x", 1.0) - 2.0f64.atan()).abs() < 1e-12);
+        // 1/(2x^2 - 2x - 1) via completed square (log form).
+        let i = integrate(&p("1 / (2 * x ^ 2 - 2 * x - 1)"), "x").unwrap();
+        let v = eval_num(&i, "x", 2.0);
+        // Antiderivative: (1/(2*sqrt(3))) * ln|(2x - 1 - sqrt(3))/(2x - 1 + sqrt(3))|
+        let s3 = (3.0f64).sqrt();
+        let expected = (1.0 / (2.0 * s3)) * ((3.0 - s3) / (3.0 + s3)).ln();
+        assert!((v - expected).abs() < 1e-12);
+        // Improper rational: (x^2 + 1)/(x^2 + 4) = 1 - 3/(x^2 + 4).
+        let i = integrate(&p("(x ^ 2 + 1) / (x ^ 2 + 4)"), "x").unwrap();
+        assert!((eval_num(&i, "x", 2.0) - (2.0 - 1.5 * (1.0f64).atan())).abs() < 1e-12);
+        // Same-argument trig products.
+        let i = integrate(&p("sin(x) * cos(x)"), "x").unwrap();
+        assert!((eval_num(&i, "x", 1.0) - (-(2.0f64).cos() / 4.0)).abs() < 1e-12);
+        let i = integrate(&p("sin(2 * x) * cos(2 * x)"), "x").unwrap();
+        assert!((eval_num(&i, "x", 1.0) - (-(4.0f64).cos() / 8.0)).abs() < 1e-12);
+        let i = integrate(&p("sin(x) * tan(x)"), "x").unwrap();
+        assert!((eval_num(&i, "x", 1.0) - (-1.0f64.cos().ln())).abs() < 1e-12);
+        let i = integrate(&p("cos(x) * tan(x)"), "x").unwrap();
+        assert!((eval_num(&i, "x", 1.0) - 1.0f64.sin()).abs() < 1e-12);
+        let i = integrate(&p("sinh(x) * cosh(x)"), "x").unwrap();
+        assert!((eval_num(&i, "x", 1.0) - (2.0f64).cosh() / 4.0).abs() < 1e-12);
+        let i = integrate(&p("sec(x) * tan(x)"), "x").unwrap();
+        assert!(
+            (eval_num(&i, "x", 1.0) - ((1.0 / 1.0f64.cos()) + 1.0f64.tan()).ln()).abs() < 1e-12
+        );
+        // abs integral.
+        let i = integrate(&p("abs(x)"), "x").unwrap();
+        assert!((eval_num(&i, "x", 2.0) - 2.0).abs() < 1e-12);
+        assert!((eval_num(&i, "x", -2.0) - (-2.0)).abs() < 1e-12);
+        let i = integrate(&p("abs(2 * x - 1)"), "x").unwrap();
+        assert!((eval_num(&i, "x", 2.0) - (3.0f64).powi(2) / 4.0).abs() < 1e-12);
+        // Negative half-powers.
+        let i = integrate(&p("(1 + x ^ 2) ^ (-1/2)"), "x").unwrap();
+        assert!((eval_num(&i, "x", 1.0) - 1.0f64.asinh()).abs() < 1e-12);
+        let i = integrate(&p("(1 - x ^ 2) ^ (-1/2)"), "x").unwrap();
+        assert!((eval_num(&i, "x", 0.5) - 0.5f64.asin()).abs() < 1e-12);
+        let i = integrate(&p("(x ^ 2 - 1) ^ (-1/2)"), "x").unwrap();
+        assert!((eval_num(&i, "x", 2.0) - 2.0f64.acosh()).abs() < 1e-12);
     }
 
     #[test]
