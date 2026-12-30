@@ -334,10 +334,32 @@ pub fn poly_from_expr(expr: &Expr) -> Result<Option<Poly>, CalcError> {
                     }
                     Ok(Some(result))
                 }
+                (BinOp::Div, Some(a), Some(b)) => {
+                    // Division by a nonzero constant scales coefficients.
+                    if b.var.is_empty() && b.coeffs.len() == 1 && !rational_is_zero(&b.coeffs[0]) {
+                        Ok(Some(a.scaled_by(&b.coeffs[0])?))
+                    } else {
+                        Ok(None)
+                    }
+                }
                 _ => Ok(None),
             }
         }
         _ => Ok(None),
+    }
+}
+
+impl Poly {
+    /// Divide every coefficient by a nonzero constant.
+    fn scaled_by(&self, d: &Rational) -> Result<Poly, CalcError> {
+        let mut coeffs = Vec::with_capacity(self.coeffs.len());
+        for c in &self.coeffs {
+            coeffs.push(c.div(d)?);
+        }
+        Ok(Poly {
+            var: self.var.clone(),
+            coeffs,
+        })
     }
 }
 
@@ -783,53 +805,148 @@ fn expand_mul(a: &Expr, b: &Expr) -> Result<Expr, CalcError> {
     simplify(&result)
 }
 
-/// Factor a polynomial over the rationals.
+/// Factor a polynomial over the integers into a content factor
+/// times primitive linear factors `(n*x - m)` and an irreducible
+/// remainder, e.g. `6x^2 + 9x + 3 -> 3 * (x + 1) * (2x + 1)`.
 pub fn factor(expr: &Expr) -> Result<Expr, CalcError> {
     let p = match poly_from_expr(expr)? {
-        Some(p) if !p.var.is_empty() && p.degree() >= 1 => p,
-        _ => {
+        Some(p) => p,
+        None => {
             return Err(CalcError::Unsupported(format!(
                 "factoring non-polynomial expression: {expr}"
             )))
         }
     };
-    // Factor out x^k when the constant term is zero.
-    let mut leading_power = 0usize;
-    while leading_power < p.coeffs.len() && rational_is_zero(&p.coeffs[leading_power]) {
-        leading_power += 1;
+    if p.degree() == 0 || p.var.is_empty() {
+        return Ok(poly_to_expr(&p));
+    }
+    // Clear denominators to an integer polynomial.
+    let mut lcm: i64 = 1;
+    for c in &p.coeffs {
+        if let Some((_, d)) = rational_parts(c) {
+            lcm = lcm / gcd_i64(lcm, d) * d;
+        }
+    }
+    let mut coeffs: Vec<Rational> = Vec::new();
+    for c in &p.coeffs {
+        coeffs.push(c.mul(&Rational::from_i64(lcm, 1).unwrap())?);
+    }
+    // Positive leading coefficient, then extract the content gcd.
+    let mut sign: i64 = 1;
+    if coeffs
+        .last()
+        .map(|c| c.to_string().starts_with('-'))
+        .unwrap_or(false)
+    {
+        sign = -1;
+        for c in coeffs.iter_mut() {
+            *c = c.neg();
+        }
+    }
+    let mut content: i64 = 0;
+    for c in &coeffs {
+        if let Some((n, _)) = rational_parts(c) {
+            content = gcd_i64(content, n);
+        }
     }
     let mut factors: Vec<Expr> = Vec::new();
+    let scale = Rational::from_i64(sign * content, lcm).unwrap();
+    if !rational_is_one(&scale) {
+        factors.push(rat(scale));
+    }
+    if content != 0 {
+        for c in coeffs.iter_mut() {
+            *c = c.div(&Rational::from_i64(content, 1).unwrap())?;
+        }
+    }
+    let mut current = Poly {
+        var: p.var.clone(),
+        coeffs,
+    };
+    // Factor out x^k when the constant term is zero.
+    let mut leading_power = 0usize;
+    while leading_power < current.coeffs.len() && rational_is_zero(&current.coeffs[leading_power]) {
+        leading_power += 1;
+    }
     if leading_power > 0 {
         factors.push(if leading_power == 1 {
             vexpr(&p.var)
         } else {
             bin(BinOp::Pow, vexpr(&p.var), num(leading_power as i64))
         });
-    }
-    let shifted = if leading_power > 0 {
-        Poly {
+        current = Poly {
             var: p.var.clone(),
-            coeffs: p.coeffs[leading_power..].to_vec(),
+            coeffs: current.coeffs[leading_power..].to_vec(),
+        };
+    }
+    // Extract rational roots as primitive factors (n*x - m).
+    loop {
+        if current.degree() < 1 {
+            break;
         }
-    } else {
-        p.clone()
-    };
-    let (roots, remainder) = find_rational_roots(&shifted);
-    factors.extend(roots.iter().map(|r| {
-        // (x - r), or (x + |r|) when r is negative.
-        if r.to_string().starts_with('-') {
-            bin(BinOp::Add, vexpr(&p.var), rat(r.neg()))
+        let mut found: Option<(i64, i64)> = None;
+        for cand in rational_root_candidates(&current) {
+            if rational_is_zero(&current.eval_at(&cand)) {
+                if let Some((m, n)) = rational_parts(&cand) {
+                    if n > 0 {
+                        found = Some((m, n));
+                        break;
+                    }
+                }
+            }
+        }
+        let Some((m, n)) = found else { break };
+        // (n*x - m), or (n*x + |m|) when m is negative.
+        factors.push(if m > 0 {
+            bin(
+                BinOp::Sub,
+                if n == 1 {
+                    vexpr(&p.var)
+                } else {
+                    bin(
+                        BinOp::Mul,
+                        rat(Rational::from_i64(n, 1).unwrap()),
+                        vexpr(&p.var),
+                    )
+                },
+                rat(Rational::from_i64(m, 1).unwrap()),
+            )
+        } else if m < 0 {
+            bin(
+                BinOp::Add,
+                if n == 1 {
+                    vexpr(&p.var)
+                } else {
+                    bin(
+                        BinOp::Mul,
+                        rat(Rational::from_i64(n, 1).unwrap()),
+                        vexpr(&p.var),
+                    )
+                },
+                rat(Rational::from_i64(-m, 1).unwrap()),
+            )
         } else {
-            bin(BinOp::Sub, vexpr(&p.var), rat(r.clone()))
-        }
-    }));
-    if remainder.degree() >= 1 {
-        factors.push(poly_to_expr(&remainder));
-    } else if let Some(c) = remainder.coeffs.first() {
-        // Keep the leading coefficient (and any constant factor).
+            vexpr(&p.var)
+        });
+        let factor_poly = Poly {
+            var: p.var.clone(),
+            coeffs: vec![
+                Rational::from_i64(-m, 1).unwrap(),
+                Rational::from_i64(n, 1).unwrap(),
+            ],
+        };
+        let (quotient, _) = poly_divmod(&current, &factor_poly)?;
+        current = quotient;
+    }
+    if current.degree() >= 1 {
+        factors.push(poly_to_expr(&current));
+    } else if let Some(c) = current.coeffs.first() {
         if !rational_is_one(c) {
-            factors.insert(0, rat(c.clone()));
+            factors.push(rat(c.clone()));
         }
+    }
+    if factors.is_empty() {
+        return Ok(num(1));
     }
     let mut result = factors.remove(0);
     for f in factors {
@@ -5863,10 +5980,33 @@ mod tests {
             factor(&p("2 * x ^ 2 - 8")).unwrap().to_string(),
             "2 * (x - 2) * (x + 2)"
         );
+        // Primitive linear polynomials stay as-is.
+        assert_eq!(factor(&p("2 * x - 1")).unwrap().to_string(), "2 * x - 1");
+    }
+
+    #[test]
+    fn factor_integer_content_canonical() {
+        // Content 3 extracted; roots give primitive factors.
         assert_eq!(
-            factor(&p("2 * x - 1")).unwrap().to_string(),
-            "2 * (x - 1/2)"
+            factor(&p("6 * x ^ 2 + 9 * x + 3")).unwrap().to_string(),
+            "3 * (x + 1) * (2 * x + 1)"
         );
+        assert_eq!(
+            factor(&p("4 * x ^ 2 - 4")).unwrap().to_string(),
+            "4 * (x - 1) * (x + 1)"
+        );
+        // Rational coefficients clear denominators first.
+        assert_eq!(
+            factor(&p("(1 / 2) * x ^ 2 - (1 / 2)")).unwrap().to_string(),
+            "1/2 * (x - 1) * (x + 1)"
+        );
+    }
+
+    #[test]
+    fn factor_constants() {
+        assert_eq!(factor(&p("5")).unwrap().to_string(), "5");
+        assert_eq!(factor(&p("0")).unwrap().to_string(), "0");
+        assert_eq!(factor(&p("-3")).unwrap().to_string(), "-3");
     }
 
     #[test]
