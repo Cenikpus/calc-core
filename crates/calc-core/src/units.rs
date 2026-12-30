@@ -144,7 +144,7 @@ pub fn parse_compound(unit: &str) -> Option<(BTreeMap<String, i32>, Rational)> {
 pub fn format_compound(exponents: &BTreeMap<String, i32>) -> Option<String> {
     let mut numerator: Vec<String> = Vec::new();
     let mut denominator: Vec<String> = Vec::new();
-    let mut push =
+    let push =
         |name: &str, e: i32, numerator: &mut Vec<String>, denominator: &mut Vec<String>| {
             if e > 0 {
                 numerator.push(if e == 1 {
