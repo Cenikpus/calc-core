@@ -931,7 +931,7 @@ fn call_arg(e: &Expr) -> Option<&Expr> {
 }
 
 /// Argument of the function call inside a squared term.
-fn sq_arg<'a>(e: &'a Expr) -> Option<&'a Expr> {
+fn sq_arg(e: &Expr) -> Option<&Expr> {
     match e {
         Expr::BinOp {
             op: BinOp::Pow,
