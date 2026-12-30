@@ -700,6 +700,69 @@ pub fn factor(expr: &Expr) -> Result<Expr, CalcError> {
 
 // ---------- simplify ----------
 
+/// Polynomial division with remainder over the rationals.
+fn poly_divmod(n: &Poly, d: &Poly) -> Result<(Poly, Poly), CalcError> {
+    if d.coeffs.iter().all(rational_is_zero) {
+        return Err(CalcError::DivisionByZero);
+    }
+    let mut rem = n.clone();
+    let mut quotient = Poly {
+        var: n.var.clone(),
+        coeffs: vec![Rational::from_i64(0, 1).unwrap()],
+    };
+    let dd = d.degree();
+    while rem.degree() >= dd && !rem.coeffs.iter().all(rational_is_zero) {
+        let rd = rem.degree();
+        let coeff = rem.coeffs[rd].div(&d.coeffs[dd])?;
+        let shift = rd - dd;
+        if quotient.coeffs.len() <= shift {
+            quotient
+                .coeffs
+                .resize(shift + 1, Rational::from_i64(0, 1).unwrap());
+        }
+        quotient.coeffs[shift] = quotient.coeffs[shift].add(&coeff)?;
+        let mut sub = Poly {
+            var: n.var.clone(),
+            coeffs: vec![Rational::from_i64(0, 1).unwrap(); shift + d.coeffs.len()],
+        };
+        for (i, c) in d.coeffs.iter().enumerate() {
+            sub.coeffs[shift + i] = coeff.mul(c)?;
+        }
+        for i in 0..rem.coeffs.len().min(sub.coeffs.len()) {
+            rem.coeffs[i] = rem.coeffs[i].sub(&sub.coeffs[i])?;
+        }
+        rem.trim();
+    }
+    quotient.trim();
+    Ok((quotient, rem))
+}
+
+/// Monic polynomial GCD via the Euclidean algorithm.
+fn poly_gcd(a: &Poly, b: &Poly) -> Result<Poly, CalcError> {
+    let (mut a, mut b) = (a.clone(), b.clone());
+    loop {
+        if b.coeffs.iter().all(rational_is_zero) {
+            break;
+        }
+        let (_, r) = poly_divmod(&a, &b)?;
+        a = b;
+        b = r;
+    }
+    let d = a.degree();
+    if d == 0 {
+        return Ok(Poly {
+            var: a.var.clone(),
+            coeffs: vec![Rational::from_i64(1, 1).unwrap()],
+        });
+    }
+    let lead = a.coeffs[d].clone();
+    let mut monic = a.clone();
+    for c in monic.coeffs.iter_mut() {
+        *c = c.div(&lead)?;
+    }
+    Ok(monic)
+}
+
 /// Simplify a quotient of two polynomials by cancelling common
 /// rational linear factors: `(x^2 - 9) / (x^2 + 5x + 6)` becomes
 /// `(x - 3) / (x + 2)`. Returns `None` when neither side is a
@@ -732,8 +795,19 @@ fn poly_div_simplify(numerator: &Expr, denominator: &Expr) -> Result<Option<Expr
         var: p.var.clone(),
         coeffs: p.coeffs[shift..].to_vec(),
     };
-    let pa = shifted(&pa, cancel);
-    let pb = shifted(&pb, cancel);
+    let mut pa = shifted(&pa, cancel);
+    let mut pb = shifted(&pb, cancel);
+    // Cancel the full polynomial GCD first, so irreducible common
+    // factors (not just rational linear ones) are removed.
+    if pa.degree() >= 1 && pb.degree() >= 1 {
+        let g = poly_gcd(&pa, &pb)?;
+        if g.degree() >= 1 {
+            let (qa, _) = poly_divmod(&pa, &g)?;
+            let (qb, _) = poly_divmod(&pb, &g)?;
+            pa = qa;
+            pb = qb;
+        }
+    }
     let (mut roots_a, rem_a) = find_rational_roots(&pa);
     let (mut roots_b, rem_b) = find_rational_roots(&pb);
     // Cancel common roots (one occurrence each).
@@ -944,6 +1018,171 @@ fn sq_arg(e: &Expr) -> Option<&Expr> {
             ..
         } => call_arg(lhs),
         _ => None,
+    }
+}
+
+/// Denest `sqrt(a + b*sqrt(c))` (and the `a - b*sqrt(c)` form) into
+/// `sqrt(m) +/- sqrt(n)` when the discriminant is a perfect square.
+/// Returns `None` when the form does not apply.
+fn denest_sqrt(arg: &Expr) -> Result<Option<Expr>, CalcError> {
+    let (a, b, c, sign) = match arg {
+        Expr::BinOp {
+            op: BinOp::Add,
+            lhs,
+            rhs,
+        } => {
+            if let (Some(a), Some((b, c))) = (is_number(lhs), sqrt_term(rhs)) {
+                (a, b, c, 1)
+            } else if let (Some(a), Some((b, c))) = (is_number(rhs), sqrt_term(lhs)) {
+                (a, b, c, 1)
+            } else {
+                return Ok(None);
+            }
+        }
+        Expr::BinOp {
+            op: BinOp::Sub,
+            lhs,
+            rhs,
+        } => {
+            if let (Some(a), Some((b, c))) = (is_number(lhs), sqrt_term(rhs)) {
+                (a, b, c, -1)
+            } else {
+                return Ok(None);
+            }
+        }
+        _ => return Ok(None),
+    };
+    // (sqrt(m) + sqrt(n))^2 = (m + n) + 2*sqrt(mn)
+    // So m + n = a and m*n = b^2 * c / 4.
+    let disc = a.mul(&a)?.sub(&b.mul(&b)?.mul(&c)?)?;
+    let (sqrt_disc_num, sqrt_disc_den) = match rational_parts(&disc) {
+        Some((dn, dd)) if dn >= 0 && dd > 0 => (dn, dd),
+        _ => return Ok(None),
+    };
+    let d_num = isqrt(sqrt_disc_num);
+    let d_den = isqrt(sqrt_disc_den);
+    if d_num * d_num != sqrt_disc_num || d_den * d_den != sqrt_disc_den {
+        return Ok(None);
+    }
+    // m, n are the roots of t^2 - a t + b^2*c/4 = 0.
+    let four = Rational::from_i64(4, 1).unwrap();
+    let prod_num = b.mul(&b)?.mul(&c)?.div(&four)?;
+    let (pn, pd) = match rational_parts(&prod_num) {
+        Some(v) => v,
+        None => return Ok(None),
+    };
+    // m = (a + sqrt(disc))/2, n = (a - sqrt(disc))/2, as rationals
+    // after clearing denominators: use integer arithmetic on the
+    // scaled values a_num/a_den and d_num/d_den.
+    let (a_num, a_den) = match rational_parts(&a) {
+        Some(v) => v,
+        None => return Ok(None),
+    };
+    // m = (a_num/a_den + d_num/d_den)/2 ; n = (a_num/a_den - d_num/d_den)/2
+    let common = a_den * d_den;
+    let m_num = a_num * d_den + d_num * a_den;
+    let n_num = a_num * d_den - d_num * a_den;
+    let m = Rational::from_i64(m_num, 2 * common)?;
+    let n = Rational::from_i64(n_num, 2 * common)?;
+    if m.to_string().starts_with('-') || n.to_string().starts_with('-') {
+        return Ok(None);
+    }
+    let _ = pn;
+    let _ = pd;
+    let first = if rational_is_one(&m) {
+        num(1)
+    } else {
+        call("sqrt", vec![rat(m)])
+    };
+    let second = if rational_is_one(&n) {
+        num(1)
+    } else {
+        call("sqrt", vec![rat(n)])
+    };
+    Ok(Some(if sign > 0 {
+        bin(BinOp::Add, first, second)
+    } else {
+        bin(BinOp::Sub, first, second)
+    }))
+}
+
+/// Extract `(coeff, radicand)` from `coeff * sqrt(radicand)` or
+/// a bare `sqrt(radicand)`.
+fn sqrt_term(e: &Expr) -> Option<(Rational, Rational)> {
+    match e {
+        Expr::Call { name, args } if name == "sqrt" && args.len() == 1 => {
+            is_number(&args[0]).map(|r| (Rational::from_i64(1, 1).unwrap(), r))
+        }
+        Expr::BinOp {
+            op: BinOp::Mul,
+            lhs,
+            rhs,
+        } => {
+            if let Some(c) = is_number(lhs) {
+                if let Some((_, r)) = sqrt_term(rhs) {
+                    return Some((c, r));
+                }
+            }
+            if let Some(c) = is_number(rhs) {
+                if let Some((_, r)) = sqrt_term(lhs) {
+                    return Some((c, r));
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn isqrt(v: i64) -> i64 {
+    let mut r = (v as f64).sqrt() as i64;
+    while (r + 1) * (r + 1) <= v {
+        r += 1;
+    }
+    while r * r > v {
+        r -= 1;
+    }
+    r
+}
+
+/// Simplify arithmetic on literal `complex(a, b)` values.
+fn complex_literal_op(op: BinOp, l: &Expr, r: &Expr) -> Result<Option<Expr>, CalcError> {
+    let parse_complex = |e: &Expr| -> Option<(Rational, Rational)> {
+        match e {
+            Expr::Call { name, args } if name == "complex" && args.len() == 2 => {
+                Some((is_number(&args[0])?, is_number(&args[1])?))
+            }
+            _ => None,
+        }
+    };
+    let (Some((a, b)), Some((c, d))) = (parse_complex(l), parse_complex(r)) else {
+        return Ok(None);
+    };
+    let mk = |re: Rational, im: Rational| -> Expr {
+        if rational_is_zero(&im) {
+            rat(re)
+        } else {
+            call("complex", vec![rat(re), rat(im)])
+        }
+    };
+    match op {
+        BinOp::Add => Ok(Some(mk(a.add(&c)?, b.add(&d)?))),
+        BinOp::Sub => Ok(Some(mk(a.sub(&c)?, b.sub(&d)?))),
+        BinOp::Mul => Ok(Some(mk(
+            a.mul(&c)?.sub(&b.mul(&d)?)?,
+            a.mul(&d)?.add(&b.mul(&c)?)?,
+        ))),
+        BinOp::Div => {
+            let denom = c.mul(&c)?.add(&d.mul(&d)?)?;
+            if rational_is_zero(&denom) {
+                return Err(CalcError::DivisionByZero);
+            }
+            Ok(Some(mk(
+                a.mul(&c)?.add(&b.mul(&d)?)?.div(&denom)?,
+                b.mul(&c)?.sub(&a.mul(&d)?)?.div(&denom)?,
+            )))
+        }
+        _ => Ok(None),
     }
 }
 
@@ -1175,6 +1414,9 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
         Expr::BinOp { op, lhs, rhs } => {
             let l = simplify(lhs)?;
             let r = simplify(rhs)?;
+            if let Some(simplified) = complex_literal_op(*op, &l, &r)? {
+                return Ok(simplified);
+            }
             if *op == BinOp::Div {
                 if let Some(simplified) = poly_div_simplify(&l, &r)? {
                     return Ok(simplified);
@@ -1206,6 +1448,20 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
                 BinOp::Mul if is_one(&l) => Ok(r),
                 BinOp::Mul if is_one(&r) => Ok(l),
                 BinOp::Mul => {
+                    // sin(u) * cos(u) -> sin(2u) / 2.
+                    if let (Expr::Call { name: n1, args: a1 }, Expr::Call { name: n2, args: a2 }) =
+                        (&l, &r)
+                    {
+                        if a1.len() == 1 && a2.len() == 1 && a1[0] == a2[0] {
+                            if (n1 == "sin" && n2 == "cos") || (n1 == "cos" && n2 == "sin") {
+                                return Ok(bin(
+                                    BinOp::Div,
+                                    call("sin", vec![bin(BinOp::Mul, num(2), a1[0].clone())]),
+                                    num(2),
+                                ));
+                            }
+                        }
+                    }
                     // Power combining: x^a * x^b -> x^(a+b), and
                     // x * x^a -> x^(a+1).
                     if let (Some(base), Some(e1), Some(base2), Some(e2)) =
@@ -1226,6 +1482,22 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
                 BinOp::Pow if is_one(&r) => Ok(l),
                 BinOp::Pow if is_zero(&r) => Ok(num(1)),
                 BinOp::Pow => {
+                    // Double-angle: sin^2(u) -> (1 - cos(2u))/2,
+                    // cos^2(u) -> (1 + cos(2u))/2.
+                    if let Expr::Call { name, args } = &**lhs {
+                        if args.len() == 1
+                            && matches!(r, Expr::Number(ref n) if n.to_string() == "2")
+                            && matches!(name.as_str(), "sin" | "cos")
+                        {
+                            let two_u = bin(BinOp::Mul, num(2), args[0].clone());
+                            let cos2 = call("cos", vec![two_u]);
+                            return Ok(if name == "sin" {
+                                bin(BinOp::Div, bin(BinOp::Sub, num(1), cos2), num(2))
+                            } else {
+                                bin(BinOp::Div, bin(BinOp::Add, num(1), cos2), num(2))
+                            });
+                        }
+                    }
                     // e^(ln(x)) -> x and ln(e^x) -> x.
                     if matches!(l, Expr::Constant(Constant::E))
                         && matches!(r, Expr::Call { ref name, ref args } if name == "ln" && args.len() == 1)
@@ -1273,6 +1545,11 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
             }
             Ok(neg(inner))
         }
+        Expr::Matrix(rows) => Ok(Expr::Matrix(
+            rows.iter()
+                .map(|row| row.iter().map(simplify).collect::<Result<_, _>>())
+                .collect::<Result<_, _>>()?,
+        )),
         Expr::Call { name, args } => {
             let args: Vec<Expr> = args.iter().map(simplify).collect::<Result<_, _>>()?;
             // Trig addition formulas: sin(a +/- b), cos(a +/- b).
@@ -1369,6 +1646,10 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
                     _ => {}
                 },
                 "sqrt" if args.len() == 1 => {
+                    // Denest sqrt(a +/- b*sqrt(c)) into sqrt(m) +/- sqrt(n).
+                    if let Some(denested) = denest_sqrt(&args[0])? {
+                        return Ok(denested);
+                    }
                     if let Some(n) = is_number(&args[0]) {
                         if let Some((k, m)) = sqrt_rational(&n) {
                             if rational_is_one(&m) {
@@ -2289,6 +2570,38 @@ mod tests {
         assert_eq!(
             simplify(&p("sin(x + y)")).unwrap().to_string(),
             "sin(x) * cos(y) + cos(x) * sin(y)"
+        );
+    }
+
+    #[test]
+    fn simplify_double_angle_and_denesting() {
+        assert_eq!(
+            simplify(&p("sin(x) * cos(x)")).unwrap().to_string(),
+            "sin(2 * x) / 2"
+        );
+        assert_eq!(
+            simplify(&p("sin(x) ^ 2")).unwrap().to_string(),
+            "(1 - cos(2 * x)) / 2"
+        );
+        assert_eq!(
+            simplify(&p("cos(x) ^ 2")).unwrap().to_string(),
+            "(1 + cos(2 * x)) / 2"
+        );
+        assert_eq!(
+            simplify(&p("sqrt(5 + 2 * sqrt(6))")).unwrap().to_string(),
+            "sqrt(3) + sqrt(2)"
+        );
+        assert_eq!(
+            simplify(&p("complex(1, 2) * complex(3, 4)"))
+                .unwrap()
+                .to_string(),
+            "complex(-5, 10)"
+        );
+        assert_eq!(
+            simplify(&p("(x ^ 2 + 1) / (x ^ 2 + 1)"))
+                .unwrap()
+                .to_string(),
+            "1"
         );
     }
 
