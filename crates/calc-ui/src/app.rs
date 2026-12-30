@@ -1043,6 +1043,46 @@ fn draw_legend(
         );
         return;
     }
+    // cubrt: like sqrt, plus a small 3 in the crook of the radical.
+    if text == "cubrt" {
+        let stroke = egui::Stroke::new(size * 0.12, color);
+        painter.line_segment(
+            [
+                egui::pos2(pos.x, pos.y + size * 0.55),
+                egui::pos2(pos.x + size * 0.45, pos.y + size * 0.85),
+            ],
+            stroke,
+        );
+        painter.line_segment(
+            [
+                egui::pos2(pos.x + size * 0.45, pos.y + size * 0.85),
+                egui::pos2(pos.x + size * 0.65, pos.y + size * 0.15 + 2.0),
+            ],
+            stroke,
+        );
+        painter.line_segment(
+            [
+                egui::pos2(pos.x + size * 0.65, pos.y + size * 0.15 + 2.0),
+                egui::pos2(pos.x + size * 1.35, pos.y + size * 0.15 + 2.0),
+            ],
+            stroke,
+        );
+        painter.text(
+            egui::pos2(pos.x + size * 0.22, pos.y + size * 0.02),
+            egui::Align2::LEFT_TOP,
+            "3",
+            egui::FontId::proportional(size * 0.55),
+            color,
+        );
+        painter.text(
+            egui::pos2(pos.x + size * 0.75, pos.y + size * 0.25),
+            egui::Align2::LEFT_TOP,
+            "x",
+            egui::FontId::proportional(size * 0.9),
+            color,
+        );
+        return;
+    }
     // 1/x: draw a stacked fraction with a vinculum. Both digits
     // are centred on the line, the "1" sitting just above it and
     // the "x" just below it, at the same horizontal centre.
