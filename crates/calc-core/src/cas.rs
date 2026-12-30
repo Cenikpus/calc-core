@@ -7,7 +7,7 @@
 
 use crate::error::CalcError;
 use crate::eval::{eval_f64, AngleMode, Context, Env, Value};
-use crate::expr::{BinOp, Expr};
+use crate::expr::{BinOp, Constant, Expr};
 use crate::graph::Viewport;
 use crate::number::{Precision, Rational, Real};
 use std::collections::HashMap;
@@ -865,12 +865,246 @@ fn split_term(e: &Expr) -> (Rational, Option<Expr>) {
     }
 }
 
+/// `true` when `e` is `sin(u)^2` or `sin(u) * sin(u)` (likewise cos).
+fn is_sq_call(e: &Expr, name: &str) -> bool {
+    match e {
+        Expr::BinOp {
+            op: BinOp::Pow,
+            lhs,
+            rhs,
+        } => {
+            matches!(lhs.as_ref(), Expr::Call { name: n, args } if n == name && args.len() == 1)
+                && matches!(rhs.as_ref(), Expr::Number(r) if r.to_string() == "2")
+        }
+        Expr::BinOp {
+            op: BinOp::Mul,
+            lhs,
+            rhs,
+        } => {
+            matches!(lhs.as_ref(), Expr::Call { name: n1, args: a1 } if n1 == name && a1.len() == 1)
+                && matches!(rhs.as_ref(), Expr::Call { name: n2, args: a2 } if n2 == name && a2.len() == 1)
+                && lhs == rhs
+        }
+        _ => false,
+    }
+}
+
+fn pow_base(e: &Expr) -> Option<Expr> {
+    match e {
+        Expr::BinOp {
+            op: BinOp::Pow,
+            lhs,
+            ..
+        } => Some((**lhs).clone()),
+        _ => Some(e.clone()),
+    }
+}
+
+fn pow_exp(e: &Expr) -> Option<Expr> {
+    match e {
+        Expr::BinOp {
+            op: BinOp::Pow,
+            rhs,
+            ..
+        } => Some((**rhs).clone()),
+        _ => Some(num(1)),
+    }
+}
+
+fn call_arg<'a>(e: &'a Expr) -> Option<&'a Expr> {
+    match e {
+        Expr::Call { args, .. } if args.len() == 1 => Some(&args[0]),
+        _ => None,
+    }
+}
+
+/// `sqrt(n)` for a rational `n`: returns `(k, m)` with `sqrt(n) = k*sqrt(m)`
+/// and `m` square-free (or `m = 1` when `n` is a perfect square).
+fn sqrt_rational(n: &Rational) -> Option<(Rational, Rational)> {
+    let (num, den) = rational_parts(n)?;
+    if den <= 0 || num < 0 {
+        return None;
+    }
+    let square_factor = |v: i64| -> (i64, i64) {
+        let mut f: i64 = 1;
+        let mut m = v;
+        let mut p = 2i64;
+        while p * p <= m {
+            let mut count = 0;
+            while m % p == 0 {
+                m /= p;
+                count += 1;
+            }
+            f *= p.pow(count / 2);
+            p += if p == 2 { 1 } else { 2 };
+        }
+        (f, m)
+    };
+    let (fn_, rn) = square_factor(num);
+    let (fd, rd) = square_factor(den);
+    Some((
+        Rational::from_i64(fn_ / fd, 1).ok()?,
+        Rational::from_i64(rn * rd, 1).ok()?,
+    ))
+}
+
+/// Combine a sum of polynomial fractions over a common denominator
+/// and cancel. Returns `None` when not all terms are polynomial
+/// fractions in the same variable.
+fn rational_sum_simplify(terms: &[Expr]) -> Result<Option<Expr>, CalcError> {
+    let mut parts: Vec<(Poly, Poly)> = Vec::new();
+    let mut var: Option<String> = None;
+    for term in terms {
+        let (n, d) = match term {
+            Expr::BinOp {
+                op: BinOp::Div,
+                lhs,
+                rhs,
+            } => (poly_from_expr(lhs)?, poly_from_expr(rhs)?),
+            _ => (poly_from_expr(term)?, None),
+        };
+        let (Some(num), den) = (n, d) else {
+            return Ok(None);
+        };
+        let den = match den {
+            Some(d) => d,
+            None => Poly {
+                var: num.var.clone(),
+                coeffs: vec![Rational::from_i64(1, 1).unwrap()],
+            },
+        };
+        if den.degree() == 0 && rational_is_zero(&den.coeffs[0]) {
+            return Err(CalcError::DivisionByZero);
+        }
+        if var.is_none() {
+            var = Some(if num.var.is_empty() {
+                den.var.clone()
+            } else {
+                num.var.clone()
+            });
+        }
+        let v = var.clone().unwrap();
+        if v.is_empty() {
+            return Ok(None);
+        }
+        if !num.var.is_empty() && num.var != v {
+            return Ok(None);
+        }
+        if !den.var.is_empty() && den.var != v {
+            return Ok(None);
+        }
+        parts.push((
+            Poly {
+                var: v.clone(),
+                coeffs: num.coeffs,
+            },
+            Poly {
+                var: v,
+                coeffs: den.coeffs,
+            },
+        ));
+    }
+    if parts.is_empty() {
+        return Ok(None);
+    }
+    // Common denominator = product of all denominators.
+    let mut common = parts[0].1.clone();
+    for (_, d) in &parts[1..] {
+        common = common.mul(d);
+    }
+    let mut total = Poly {
+        var: common.var.clone(),
+        coeffs: vec![Rational::from_i64(0, 1).unwrap()],
+    };
+    for (num, den) in &parts {
+        // factor = common / den (exact, since common is a product
+        // of all denominators).
+        let factor = poly_div_exact(&common, den)?;
+        total = total.add(&num.mul(&factor));
+    }
+    let quotient = bin(BinOp::Div, poly_to_expr(&total), poly_to_expr(&common));
+    match poly_div_simplify(&poly_to_expr(&total), &poly_to_expr(&common))? {
+        Some(simplified) => Ok(Some(simplified)),
+        None => Ok(Some(quotient)),
+    }
+}
+
+/// Exact polynomial division (quotient only); errors if `d` does
+/// not divide `n` exactly.
+fn poly_div_exact(n: &Poly, d: &Poly) -> Result<Poly, CalcError> {
+    let mut rem = n.clone();
+    let mut quotient = Poly {
+        var: n.var.clone(),
+        coeffs: vec![Rational::from_i64(0, 1).unwrap()],
+    };
+    let dd = d.degree();
+    while rem.degree() >= dd && !rem.coeffs.iter().all(rational_is_zero) {
+        let rd = rem.degree();
+        let coeff = rem.coeffs[rd]
+            .div(&d.coeffs[dd])?
+            .div(&Rational::from_i64(1, 1).unwrap())?;
+        let shift = rd - dd;
+        if quotient.coeffs.len() <= shift {
+            quotient
+                .coeffs
+                .resize(shift + 1, Rational::from_i64(0, 1).unwrap());
+        }
+        quotient.coeffs[shift] = quotient.coeffs[shift].add(&coeff)?;
+        let mut sub = Poly {
+            var: n.var.clone(),
+            coeffs: vec![Rational::from_i64(0, 1).unwrap(); shift + d.coeffs.len()],
+        };
+        for (i, c) in d.coeffs.iter().enumerate() {
+            sub.coeffs[shift + i] = coeff.mul(c)?;
+        }
+        let mut new_rem = rem.clone();
+        for i in 0..new_rem.coeffs.len().min(sub.coeffs.len()) {
+            new_rem.coeffs[i] = new_rem.coeffs[i].sub(&sub.coeffs[i])?;
+        }
+        rem = new_rem;
+        rem.trim();
+    }
+    if !rem.coeffs.iter().all(rational_is_zero) {
+        return Err(CalcError::Unsupported(
+            "inexact polynomial division".to_string(),
+        ));
+    }
+    quotient.trim();
+    Ok(quotient)
+}
+
 pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
     match expr {
         Expr::BinOp {
             op: BinOp::Add | BinOp::Sub,
             ..
         } => {
+            // sin^2 + cos^2 = 1, and 1 + tan^2 = 1/cos^2.
+            let raw_terms = split_add(expr);
+            if raw_terms.len() == 2 {
+                let (a, b) = (&raw_terms[0], &raw_terms[1]);
+                if (is_sq_call(a, "sin") && is_sq_call(b, "cos"))
+                    || (is_sq_call(a, "cos") && is_sq_call(b, "sin"))
+                {
+                    if let (Some(u), Some(v)) = (call_arg(a), call_arg(b)) {
+                        if u == v {
+                            return Ok(num(1));
+                        }
+                    }
+                }
+                if is_one(a) && is_sq_call(b, "tan") {
+                    if let Some(u) = call_arg(b) {
+                        return Ok(bin(
+                            BinOp::Div,
+                            num(1),
+                            bin(BinOp::Pow, call("cos", vec![u.clone()]), num(2)),
+                        ));
+                    }
+                }
+            }
+            if let Some(simplified) = rational_sum_simplify(&raw_terms)? {
+                return Ok(simplified);
+            }
             let mut terms = split_add(expr);
             terms = terms.iter().map(simplify).collect::<Result<_, _>>()?;
             // Combine like terms by base display.
@@ -944,12 +1178,59 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
                 BinOp::Mul if is_zero(&l) || is_zero(&r) => Ok(num(0)),
                 BinOp::Mul if is_one(&l) => Ok(r),
                 BinOp::Mul if is_one(&r) => Ok(l),
+                BinOp::Mul => {
+                    // Power combining: x^a * x^b -> x^(a+b), and
+                    // x * x^a -> x^(a+1).
+                    if let (Some(base), Some(e1), Some(base2), Some(e2)) =
+                        (pow_base(&l), pow_exp(&l), pow_base(&r), pow_exp(&r))
+                    {
+                        if base == base2 {
+                            if let (Some(a), Some(b)) = (is_number(&e1), is_number(&e2)) {
+                                return Ok(bin(BinOp::Pow, base.clone(), rat(a.add(&b)?)));
+                            }
+                        }
+                    }
+                    Ok(bin(BinOp::Mul, l, r))
+                }
                 BinOp::Add if is_zero(&l) => Ok(r),
                 BinOp::Add if is_zero(&r) => Ok(l),
                 BinOp::Sub if is_zero(&r) => Ok(l),
                 BinOp::Sub if is_zero(&l) => Ok(neg(r)),
                 BinOp::Pow if is_one(&r) => Ok(l),
                 BinOp::Pow if is_zero(&r) => Ok(num(1)),
+                BinOp::Pow => {
+                    // e^(ln(x)) -> x and ln(e^x) -> x.
+                    if matches!(l, Expr::Constant(Constant::E))
+                        && matches!(r, Expr::Call { ref name, ref args } if name == "ln" && args.len() == 1)
+                    {
+                        if let Expr::Call { args, .. } = &r {
+                            return Ok(args[0].clone());
+                        }
+                    }
+                    // (x^a)^b -> x^(a*b); (a+b)^n expands for
+                    // small integer n.
+                    if let (Some(base), Some(e1)) = (pow_base(&l), pow_exp(&l)) {
+                        if let (Some(a), Some(e2)) = (is_number(&e1), is_number(&r)) {
+                            return Ok(bin(BinOp::Pow, base.clone(), rat(a.mul(&e2)?)));
+                        }
+                    }
+                    if matches!(
+                        l,
+                        Expr::BinOp {
+                            op: BinOp::Add | BinOp::Sub,
+                            ..
+                        }
+                    ) {
+                        if let Some(e) = is_number(&r) {
+                            if let Some((n, _)) = rational_parts(&e) {
+                                if (0..=8).contains(&n) {
+                                    return expand(&bin(BinOp::Pow, l, r));
+                                }
+                            }
+                        }
+                    }
+                    Ok(bin(BinOp::Pow, l, r))
+                }
                 _ => Ok(bin(*op, l, r)),
             }
         }
@@ -963,10 +1244,136 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
             }
             Ok(neg(inner))
         }
-        Expr::Call { name, args } => Ok(call(
-            name,
-            args.iter().map(simplify).collect::<Result<_, _>>()?,
-        )),
+        Expr::Call { name, args } => {
+            let args: Vec<Expr> = args.iter().map(simplify).collect::<Result<_, _>>()?;
+            // Trig addition formulas: sin(a +/- b), cos(a +/- b).
+            if matches!(name.as_str(), "sin" | "cos") && args.len() == 1 {
+                if let Expr::BinOp { op, lhs, rhs } = &args[0] {
+                    if matches!(op, BinOp::Add | BinOp::Sub) {
+                        let (a, b) = ((**lhs).clone(), (**rhs).clone());
+                        let s = |f: &str, e: Expr| call(f, vec![e]);
+                        let expanded = match (name.as_str(), op) {
+                            ("sin", BinOp::Add) => bin(
+                                BinOp::Add,
+                                bin(BinOp::Mul, s("sin", a.clone()), s("cos", b.clone())),
+                                bin(BinOp::Mul, s("cos", a), s("sin", b)),
+                            ),
+                            ("sin", BinOp::Sub) => bin(
+                                BinOp::Sub,
+                                bin(BinOp::Mul, s("sin", a.clone()), s("cos", b.clone())),
+                                bin(BinOp::Mul, s("cos", a), s("sin", b)),
+                            ),
+                            ("cos", BinOp::Add) => bin(
+                                BinOp::Sub,
+                                bin(BinOp::Mul, s("cos", a.clone()), s("cos", b.clone())),
+                                bin(BinOp::Mul, s("sin", a), s("sin", b)),
+                            ),
+                            ("cos", BinOp::Sub) => bin(
+                                BinOp::Add,
+                                bin(BinOp::Mul, s("cos", a.clone()), s("cos", b.clone())),
+                                bin(BinOp::Mul, s("sin", a), s("sin", b)),
+                            ),
+                            _ => unreachable!(),
+                        };
+                        return simplify(&expanded);
+                    }
+                }
+            }
+            // exp(a +/- b), ln(x * y), ln(x / y), ln(x^a).
+            match name.as_str() {
+                "exp" if args.len() == 1 => {
+                    if let Expr::BinOp { op, lhs, rhs } = &args[0] {
+                        if matches!(op, BinOp::Add | BinOp::Sub) {
+                            return Ok(if *op == BinOp::Add {
+                                bin(
+                                    BinOp::Mul,
+                                    call("exp", vec![(**lhs).clone()]),
+                                    call("exp", vec![(**rhs).clone()]),
+                                )
+                            } else {
+                                bin(
+                                    BinOp::Div,
+                                    call("exp", vec![(**lhs).clone()]),
+                                    call("exp", vec![(**rhs).clone()]),
+                                )
+                            });
+                        }
+                    }
+                }
+                "ln" if args.len() == 1 => match &args[0] {
+                    Expr::Call { name, args: inner } if name == "exp" && inner.len() == 1 => {
+                        return Ok(inner[0].clone());
+                    }
+                    Expr::BinOp {
+                        op: BinOp::Mul,
+                        lhs,
+                        rhs,
+                    } => {
+                        return Ok(bin(
+                            BinOp::Add,
+                            call("ln", vec![(**lhs).clone()]),
+                            call("ln", vec![(**rhs).clone()]),
+                        ));
+                    }
+                    Expr::BinOp {
+                        op: BinOp::Div,
+                        lhs,
+                        rhs,
+                    } => {
+                        return Ok(bin(
+                            BinOp::Sub,
+                            call("ln", vec![(**lhs).clone()]),
+                            call("ln", vec![(**rhs).clone()]),
+                        ));
+                    }
+                    Expr::BinOp {
+                        op: BinOp::Pow,
+                        lhs,
+                        rhs,
+                    } if is_number(rhs).is_some() => {
+                        return Ok(bin(
+                            BinOp::Mul,
+                            (**rhs).clone(),
+                            call("ln", vec![(**lhs).clone()]),
+                        ));
+                    }
+                    _ => {}
+                },
+                "sqrt" if args.len() == 1 => {
+                    if let Some(n) = is_number(&args[0]) {
+                        if let Some((k, m)) = sqrt_rational(&n) {
+                            if rational_is_one(&m) {
+                                return Ok(rat(k));
+                            }
+                            return Ok(bin(BinOp::Mul, rat(k), call("sqrt", vec![rat(m)])));
+                        }
+                    }
+                    if let Expr::BinOp {
+                        op: BinOp::Pow,
+                        lhs,
+                        rhs,
+                    } = &args[0]
+                    {
+                        if let Some(e) = is_number(rhs) {
+                            if let Some((p, q)) = rational_parts(&e) {
+                                if q == 1 && p % 2 == 0 && p > 0 {
+                                    return Ok(call(
+                                        "abs",
+                                        vec![bin(BinOp::Pow, (**lhs).clone(), num(p / 2))],
+                                    ));
+                                }
+                                if q == 1 && p % 2 != 0 {
+                                    // sqrt(x^(2k+1)) = |x|^k * sqrt(x)
+                                    let _ = p;
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+            Ok(call(name, args))
+        }
         other => Ok(other.clone()),
     }
 }
