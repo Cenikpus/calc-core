@@ -581,13 +581,25 @@ pub fn expand(expr: &Expr) -> Result<Expr, CalcError> {
             if let Some(e) = is_number(rhs) {
                 if e.is_integer() {
                     if let Some((exp, _)) = rational_parts(&e) {
-                        if (0..=32).contains(&exp) {
-                            let mut result = num(1);
+                        if (0..=128).contains(&exp) {
                             let base = expand(lhs)?;
-                            for _ in 0..exp {
-                                result = expand_mul(&result, &base)?;
+                            // Expand algebraic sums/products by repeated
+                            // multiplication; powers of functions stay
+                            // factored (as on HP).
+                            if matches!(
+                                base,
+                                Expr::BinOp {
+                                    op: BinOp::Add | BinOp::Sub | BinOp::Mul,
+                                    ..
+                                }
+                            ) {
+                                let mut result = num(1);
+                                for _ in 0..exp {
+                                    result = expand_mul(&result, &base)?;
+                                }
+                                return Ok(result);
                             }
-                            return Ok(result);
+                            return Ok(bin(BinOp::Pow, base, expand(rhs)?));
                         }
                     }
                 }
@@ -596,10 +608,120 @@ pub fn expand(expr: &Expr) -> Result<Expr, CalcError> {
         }
         Expr::BinOp { op, lhs, rhs } => Ok(bin(*op, expand(lhs)?, expand(rhs)?)),
         Expr::Neg(inner) => Ok(neg(expand(inner)?)),
-        Expr::Call { name, args } => Ok(call(
-            name,
-            args.iter().map(expand).collect::<Result<_, _>>()?,
-        )),
+        Expr::Call { name, args } => {
+            if args.len() == 1 {
+                if let Expr::BinOp { op, lhs, rhs } = &args[0] {
+                    let (a, b) = (expand(lhs)?, expand(rhs)?);
+                    let s = |f: &str, e: Expr| call(f, vec![e]);
+                    let expanded = match (name.as_str(), op) {
+                        ("sin", BinOp::Add) => bin(
+                            BinOp::Add,
+                            bin(BinOp::Mul, s("sin", a.clone()), s("cos", b.clone())),
+                            bin(BinOp::Mul, s("cos", a), s("sin", b)),
+                        ),
+                        ("sin", BinOp::Sub) => bin(
+                            BinOp::Sub,
+                            bin(BinOp::Mul, s("sin", a.clone()), s("cos", b.clone())),
+                            bin(BinOp::Mul, s("cos", a), s("sin", b)),
+                        ),
+                        ("cos", BinOp::Add) => bin(
+                            BinOp::Sub,
+                            bin(BinOp::Mul, s("cos", a.clone()), s("cos", b.clone())),
+                            bin(BinOp::Mul, s("sin", a), s("sin", b)),
+                        ),
+                        ("cos", BinOp::Sub) => bin(
+                            BinOp::Add,
+                            bin(BinOp::Mul, s("cos", a.clone()), s("cos", b.clone())),
+                            bin(BinOp::Mul, s("sin", a), s("sin", b)),
+                        ),
+                        ("sinh", BinOp::Add) => bin(
+                            BinOp::Add,
+                            bin(BinOp::Mul, s("sinh", a.clone()), s("cosh", b.clone())),
+                            bin(BinOp::Mul, s("cosh", a), s("sinh", b)),
+                        ),
+                        ("sinh", BinOp::Sub) => bin(
+                            BinOp::Sub,
+                            bin(BinOp::Mul, s("sinh", a.clone()), s("cosh", b.clone())),
+                            bin(BinOp::Mul, s("cosh", a), s("sinh", b)),
+                        ),
+                        ("cosh", BinOp::Add) => bin(
+                            BinOp::Add,
+                            bin(BinOp::Mul, s("cosh", a.clone()), s("cosh", b.clone())),
+                            bin(BinOp::Mul, s("sinh", a), s("sinh", b)),
+                        ),
+                        ("cosh", BinOp::Sub) => bin(
+                            BinOp::Sub,
+                            bin(BinOp::Mul, s("cosh", a.clone()), s("cosh", b.clone())),
+                            bin(BinOp::Mul, s("sinh", a), s("sinh", b)),
+                        ),
+                        ("exp", BinOp::Add) => bin(BinOp::Mul, s("exp", a), s("exp", b)),
+                        ("exp", BinOp::Sub) => bin(BinOp::Div, s("exp", a), s("exp", b)),
+                        ("ln", BinOp::Mul) => bin(BinOp::Add, s("ln", a), s("ln", b)),
+                        ("ln", BinOp::Div) => bin(BinOp::Sub, s("ln", a), s("ln", b)),
+                        ("ln", BinOp::Pow) => {
+                            if let Some(e) = is_number(rhs) {
+                                return Ok(bin(BinOp::Mul, rat(e), call("ln", vec![expand(lhs)?])));
+                            }
+                            return Ok(call(
+                                name,
+                                args.iter().map(expand).collect::<Result<_, _>>()?,
+                            ));
+                        }
+                        ("tan", BinOp::Add) => bin(
+                            BinOp::Div,
+                            bin(BinOp::Add, s("tan", a.clone()), s("tan", b.clone())),
+                            bin(
+                                BinOp::Sub,
+                                num(1),
+                                bin(BinOp::Mul, s("tan", a), s("tan", b)),
+                            ),
+                        ),
+                        ("tan", BinOp::Sub) => bin(
+                            BinOp::Div,
+                            bin(BinOp::Sub, s("tan", a.clone()), s("tan", b.clone())),
+                            bin(
+                                BinOp::Add,
+                                num(1),
+                                bin(BinOp::Mul, s("tan", a), s("tan", b)),
+                            ),
+                        ),
+                        ("tanh", BinOp::Add) => bin(
+                            BinOp::Div,
+                            bin(BinOp::Add, s("tanh", a.clone()), s("tanh", b.clone())),
+                            bin(
+                                BinOp::Add,
+                                num(1),
+                                bin(BinOp::Mul, s("tanh", a), s("tanh", b)),
+                            ),
+                        ),
+                        ("tanh", BinOp::Sub) => bin(
+                            BinOp::Div,
+                            bin(BinOp::Sub, s("tanh", a.clone()), s("tanh", b.clone())),
+                            bin(
+                                BinOp::Add,
+                                num(1),
+                                bin(BinOp::Mul, s("tanh", a), s("tanh", b)),
+                            ),
+                        ),
+                        _ => {
+                            return Ok(call(
+                                name,
+                                args.iter().map(expand).collect::<Result<_, _>>()?,
+                            ));
+                        }
+                    };
+                    // Return directly: re-expanding would let
+                    // simplify's exp-combining / tan-normalization
+                    // rules undo the expansion. `a` and `b` are
+                    // already expanded.
+                    return Ok(expanded);
+                }
+            }
+            Ok(call(
+                name,
+                args.iter().map(expand).collect::<Result<_, _>>()?,
+            ))
+        }
         other => Ok(other.clone()),
     }
 }
@@ -644,7 +766,13 @@ fn expand_mul(a: &Expr, b: &Expr) -> Result<Expr, CalcError> {
     let mut total: Option<Expr> = None;
     for ta in sum_terms(a) {
         for tb in sum_terms(b) {
-            let prod = bin(BinOp::Mul, ta.clone(), tb);
+            // Canonical factor order so x*y and y*x group together.
+            let (lo, hi) = if ta.to_string() <= tb.to_string() {
+                (ta, tb)
+            } else {
+                (tb, ta)
+            };
+            let prod = bin(BinOp::Mul, lo, hi);
             total = Some(match total {
                 None => prod,
                 Some(acc) => bin(BinOp::Add, acc, prod),
@@ -5347,6 +5475,62 @@ mod tests {
     fn expand_product_of_sums() {
         let e = expand(&p("(x + 1) * (x + 2)")).unwrap();
         assert_eq!(e.to_string(), "x ^ 2 + 3 * x + 2");
+    }
+
+    #[test]
+    fn expand_functions_and_large_powers() {
+        assert_eq!(
+            expand(&p("sin(x + y)")).unwrap().to_string(),
+            "sin(x) * cos(y) + cos(x) * sin(y)"
+        );
+        assert_eq!(
+            expand(&p("sin(x - y)")).unwrap().to_string(),
+            "sin(x) * cos(y) - cos(x) * sin(y)"
+        );
+        assert_eq!(
+            expand(&p("cos(x + y)")).unwrap().to_string(),
+            "cos(x) * cos(y) - sin(x) * sin(y)"
+        );
+        assert_eq!(
+            expand(&p("cos(x - y)")).unwrap().to_string(),
+            "cos(x) * cos(y) + sin(x) * sin(y)"
+        );
+        assert_eq!(
+            expand(&p("exp(x + y)")).unwrap().to_string(),
+            "exp(x) * exp(y)"
+        );
+        assert_eq!(
+            expand(&p("exp(x - y)")).unwrap().to_string(),
+            "exp(x) / exp(y)"
+        );
+        assert_eq!(
+            expand(&p("ln(x * y)")).unwrap().to_string(),
+            "ln(x) + ln(y)"
+        );
+        assert_eq!(
+            expand(&p("ln(x / y)")).unwrap().to_string(),
+            "ln(x) - ln(y)"
+        );
+        assert_eq!(expand(&p("ln(x ^ 3)")).unwrap().to_string(), "3 * ln(x)");
+        assert_eq!(
+            expand(&p("tan(x + y)")).unwrap().to_string(),
+            "(tan(x) + tan(y)) / (1 - tan(x) * tan(y))"
+        );
+        assert_eq!(
+            expand(&p("sinh(x + y)")).unwrap().to_string(),
+            "sinh(x) * cosh(y) + cosh(x) * sinh(y)"
+        );
+        assert_eq!(
+            expand(&p("cosh(x - y)")).unwrap().to_string(),
+            "cosh(x) * cosh(y) - sinh(x) * sinh(y)"
+        );
+        // Powers of functions stay factored; algebraic powers expand
+        // beyond the old cap of 32.
+        assert_eq!(expand(&p("sin(x) ^ 2")).unwrap().to_string(), "sin(x) ^ 2");
+        let e = expand(&p("(x + 1) ^ 40")).unwrap();
+        assert!(e.to_string().starts_with("x ^ 40 + 40 * x ^ 39"));
+        let e = expand(&p("(x + y) ^ 2")).unwrap();
+        assert_eq!(e.to_string(), "x ^ 2 + 2 * x * y + y ^ 2");
     }
 
     #[test]
