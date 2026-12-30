@@ -410,6 +410,10 @@ pub fn find_roots(
     let mut roots = Vec::new();
     let mut prev_x = vp.xmin;
     let mut prev_y = eval_at(expr, "x", prev_x, env, ctx, false).ok();
+    // A root exactly at the left boundary.
+    if prev_y == Some(0.0) {
+        roots.push(prev_x);
+    }
     for i in 1..=INTERVALS {
         let x = vp.xmin + (vp.xmax - vp.xmin) * i as f64 / INTERVALS as f64;
         let y = eval_at(expr, "x", x, env, ctx, false).ok();
@@ -438,8 +442,15 @@ pub fn find_roots(
                     }
                 }
                 let root = 0.5 * (lo + hi);
-                if !roots.iter().any(|r: &f64| (r - root).abs() < 1e-9) {
-                    roots.push(root);
+                // Reject poles: bisection converges to an asymptote
+                // too, but there the residual stays large.
+                if let Ok(residual) = eval_at(expr, "x", root, env, ctx, false) {
+                    let scale = a.abs().max(b.abs()).max(1.0);
+                    if residual.abs() <= 1e-6 * scale
+                        && !roots.iter().any(|r: &f64| (r - root).abs() < 1e-9)
+                    {
+                        roots.push(root);
+                    }
                 }
             } else if b == 0.0 && !roots.iter().any(|r: &f64| (r - x).abs() < 1e-9) {
                 roots.push(x);
@@ -572,6 +583,21 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn poles_are_not_roots() {
+        let roots = find_roots(
+            &parse("1 / (x - 0.05)").unwrap(),
+            &vp(),
+            &Env::new(),
+            &ctx(),
+        )
+        .unwrap();
+        assert!(roots.is_empty(), "asymptote reported as root: {roots:?}");
+        let roots = find_roots(&parse("x + 10").unwrap(), &vp(), &Env::new(), &ctx()).unwrap();
+        assert_eq!(roots.len(), 1);
+        assert!((roots[0] + 10.0).abs() < 1e-9);
     }
 
     #[test]

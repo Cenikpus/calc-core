@@ -325,6 +325,16 @@ fn eval_inner(expr: &Expr, env: &Env, ctx: &Context, depth: usize) -> Result<Val
         Expr::Call { name, args } => eval_call(name, args, env, ctx, depth),
         Expr::Text(text) => Ok(Value::Text(text.clone())),
         Expr::Matrix(rows) => {
+            if rows.is_empty() || rows.iter().any(|r| r.is_empty()) {
+                return Err(CalcError::DomainError(
+                    "matrix must have at least one row and one column".to_string(),
+                ));
+            }
+            if rows.iter().any(|r| r.len() != rows[0].len()) {
+                return Err(CalcError::DomainError(
+                    "ragged matrix: all rows must have the same length".to_string(),
+                ));
+            }
             let mut out = Vec::with_capacity(rows.len());
             for row in rows {
                 let mut evaluated = Vec::with_capacity(row.len());
@@ -406,7 +416,7 @@ fn eval_binop_matrix_complex(
             BinOp::Add => Ok(Value::Complex(a.add(c, prec)?, b.add(d, prec)?)),
             BinOp::Sub => Ok(Value::Complex(a.sub(c, prec)?, b.sub(d, prec)?)),
             BinOp::Mul => Ok(Value::Complex(
-                a.mul(b, prec)?.sub(&d.mul(d, prec)?, prec)?,
+                a.mul(c, prec)?.sub(&b.mul(d, prec)?, prec)?,
                 a.mul(d, prec)?.add(&b.mul(c, prec)?, prec)?,
             )),
             BinOp::Div => {
@@ -586,6 +596,11 @@ fn eval_binop_matrix_complex(
 }
 
 fn matrix_to_reals(m: &[Vec<Value>], ctx: &Context) -> Result<Vec<Vec<Real>>, CalcError> {
+    if m.is_empty() || m.iter().any(|r| r.is_empty() || r.len() != m[0].len()) {
+        return Err(CalcError::DomainError(
+            "ragged matrix: all rows must have the same length".to_string(),
+        ));
+    }
     let mut out = Vec::with_capacity(m.len());
     for row in m {
         let mut r = Vec::with_capacity(row.len());
@@ -1003,14 +1018,13 @@ fn eval_extended_builtin(
                     "binompmf arguments out of range".to_string(),
                 ));
             }
-            let mut coeff = 1.0f64;
+            // Log-space: never materialise C(n, k) or k!.
+            let mut log_coeff = 0.0f64;
             for i in 1..=k.min(n - k) {
-                coeff = coeff * (n - i + 1) as f64 / i as f64;
+                log_coeff += ((n - i + 1) as f64).ln() - (i as f64).ln();
             }
-            Ok(Value::Real(Real::from_f64(
-                coeff * p.powi(k as i32) * (1.0 - p).powi((n - k) as i32),
-                ctx.precision,
-            )?))
+            let log_pmf = log_coeff + (k as f64) * p.ln() + ((n - k) as f64) * (1.0 - p).ln();
+            Ok(Value::Real(Real::from_f64(log_pmf.exp(), ctx.precision)?))
         }
         "poissonpmf" => {
             let v = eval_args(2)?;
@@ -1021,14 +1035,12 @@ fn eval_extended_builtin(
                     "poissonpmf arguments out of range".to_string(),
                 ));
             }
-            let mut fact = 1.0f64;
+            let mut log_fact = 0.0f64;
             for i in 1..=k {
-                fact *= i as f64;
+                log_fact += (i as f64).ln();
             }
-            Ok(Value::Real(Real::from_f64(
-                (-lambda).exp() * lambda.powi(k as i32) / fact,
-                ctx.precision,
-            )?))
+            let log_pmf = -lambda + (k as f64) * lambda.ln() - log_fact;
+            Ok(Value::Real(Real::from_f64(log_pmf.exp(), ctx.precision)?))
         }
         "gcd" => {
             let v = eval_args(2)?;
@@ -1045,8 +1057,12 @@ fn eval_extended_builtin(
             if a == 0 || b == 0 {
                 return Ok(Value::Rational(Rational::from_i64(0, 1).unwrap()));
             }
+            let reduced = a / gcd_u64(a, b);
+            if reduced > i64::MAX as u64 / b {
+                return Err(CalcError::DomainError("lcm overflow".to_string()));
+            }
             Ok(Value::Rational(
-                Rational::from_i64((a / gcd_u64(a, b) * b) as i64, 1).unwrap(),
+                Rational::from_i64((reduced * b) as i64, 1).unwrap(),
             ))
         }
         "factorial" => {
@@ -1617,6 +1633,42 @@ mod tests {
             Value::Matrix(rows) => assert_eq!(rational_str_or_real(&rows[0][1]), "2"),
             other => panic!("expected Matrix, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn complex_multiplication() {
+        let v = eval_str("complex(3, 4) * complex(1, 1)", &Env::new(), &ctx()).unwrap();
+        match v {
+            Value::Complex(re, im) => {
+                assert_eq!(rational_str_or_real(&Value::Real(re)), "-1");
+                assert_eq!(rational_str_or_real(&Value::Real(im)), "7");
+            }
+            other => panic!("expected Complex, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn ragged_matrix_is_error_not_panic() {
+        assert!(matches!(
+            eval_str("transpose([[1, 2], [3]])", &Env::new(), &ctx()),
+            Err(CalcError::DomainError(_))
+        ));
+    }
+
+    #[test]
+    fn lcm_overflow_is_error() {
+        assert!(matches!(
+            eval_str("lcm(4000000000, 3999999999)", &Env::new(), &ctx()),
+            Err(CalcError::DomainError(_))
+        ));
+    }
+
+    #[test]
+    fn pmf_large_arguments() {
+        let v = eval_str("binompmf(5000, 10000, 0.5)", &Env::new(), &ctx()).unwrap();
+        assert!((rational_str_or_real(&v).parse::<f64>().unwrap() - 0.008).abs() < 0.001);
+        let v = eval_str("poissonpmf(200, 200)", &Env::new(), &ctx()).unwrap();
+        assert!((rational_str_or_real(&v).parse::<f64>().unwrap() - 0.028).abs() < 0.002);
     }
 
     #[test]

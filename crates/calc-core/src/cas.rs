@@ -566,6 +566,11 @@ pub fn factor(expr: &Expr) -> Result<Expr, CalcError> {
         .collect();
     if remainder.degree() >= 1 {
         factors.push(poly_to_expr(&remainder));
+    } else if let Some(c) = remainder.coeffs.first() {
+        // Keep the leading coefficient (and any constant factor).
+        if !rational_is_one(c) {
+            factors.insert(0, rat(c.clone()));
+        }
     }
     let mut result = factors.remove(0);
     for f in factors {
@@ -654,6 +659,11 @@ fn poly_div_simplify(numerator: &Expr, denominator: &Expr) -> Result<Option<Expr
         }
         Some(result)
     };
+    // A zero numerator (constant remainder 0) simplifies to 0
+    // regardless of the denominator.
+    if rem_a.degree() == 0 && rem_a.coeffs.first().map(rational_is_zero).unwrap_or(false) {
+        return Ok(Some(num(0)));
+    }
     match (product(num_parts), product(den_parts)) {
         (Some(n), Some(d)) => Ok(Some(bin(BinOp::Div, n, d))),
         (Some(n), None) => Ok(Some(n)),
@@ -888,18 +898,31 @@ fn differentiate_inner(expr: &Expr, var: &str) -> Result<Expr, CalcError> {
                 ))
             }
             BinOp::Pow => {
-                // Constant exponent: n * x^(n-1) * dx
-                if let Some(n) = is_number(rhs) {
-                    if let Some((ni, _)) = rational_parts(&n) {
-                        if (-64..=64).contains(&ni) {
-                            let dbase = differentiate(lhs, var)?;
-                            let term = bin(
-                                BinOp::Mul,
-                                num(ni),
-                                bin(BinOp::Pow, (**lhs).clone(), num(ni - 1)),
-                            );
-                            return Ok(bin(BinOp::Mul, term, dbase));
-                        }
+                // Constant rational exponent p/q (written as a
+                // literal or as `p / q`): (p/q) * x^(p/q - 1) * dx.
+                let exponent = match rhs.as_ref() {
+                    Expr::Number(n) => rational_parts(n),
+                    Expr::BinOp {
+                        op: BinOp::Div,
+                        lhs: a,
+                        rhs: b,
+                    } => match (is_number(a), is_number(b)) {
+                        (Some(an), Some(bn)) => rational_parts(&an.div(&bn)?),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some((ni, den)) = exponent {
+                    if den > 0 && (-64..=64).contains(&ni) && den <= 64 {
+                        let dbase = differentiate(lhs, var)?;
+                        let coeff = Rational::from_i64(ni, den)?;
+                        let new_exp = Rational::from_i64(ni - den, den)?;
+                        let term = bin(
+                            BinOp::Mul,
+                            rat(coeff),
+                            bin(BinOp::Pow, (**lhs).clone(), rat(new_exp)),
+                        );
+                        return Ok(bin(BinOp::Mul, term, dbase));
                     }
                 }
                 // Constant base a^x: a^x * ln(a) * dx
@@ -1024,20 +1047,31 @@ fn integrate_inner(expr: &Expr, var: &str) -> Result<Expr, CalcError> {
             lhs,
             rhs,
         } => {
-            // x^n
+            // x^(p/q): q/(p+q) * x^((p+q)/q), or ln(x) when p/q = -1.
+            // The exponent may be a literal or a `p / q` division.
             if matches!(lhs.as_ref(), Expr::Variable(n) if n == var) {
-                if let Some(n_rat) = is_number(rhs) {
-                    if let Some((n, _)) = rational_parts(&n_rat) {
-                        if n == -1 {
+                let exponent = match rhs.as_ref() {
+                    Expr::Number(n) => rational_parts(n),
+                    Expr::BinOp {
+                        op: BinOp::Div,
+                        lhs: a,
+                        rhs: b,
+                    } => match (is_number(a), is_number(b)) {
+                        (Some(an), Some(bn)) => rational_parts(&an.div(&bn)?),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some((p, q)) = exponent {
+                    if q > 0 && (-64..=64).contains(&p) && q <= 64 {
+                        if p == -q {
                             return Ok(call("ln", vec![vexpr(var)]));
                         }
-                        if (-64..=64).contains(&n) {
-                            return Ok(bin(
-                                BinOp::Div,
-                                bin(BinOp::Pow, vexpr(var), num(n + 1)),
-                                num(n + 1),
-                            ));
-                        }
+                        return Ok(bin(
+                            BinOp::Mul,
+                            rat(Rational::from_i64(q, p + q)?),
+                            bin(BinOp::Pow, vexpr(var), rat(Rational::from_i64(p + q, q)?)),
+                        ));
                     }
                 }
             }
@@ -1570,6 +1604,34 @@ mod tests {
         assert_eq!(simplify(&p("2 * x + 3 * x")).unwrap().to_string(), "5 * x");
         assert_eq!(simplify(&p("(1 + 2) * x")).unwrap().to_string(), "3 * x");
         assert_eq!(simplify(&p("x + 0")).unwrap().to_string(), "x");
+    }
+
+    #[test]
+    fn simplify_zero_over_anything_is_zero() {
+        assert_eq!(simplify(&p("0 / 2")).unwrap().to_string(), "0");
+        assert_eq!(simplify(&p("0 / (x - 1)")).unwrap().to_string(), "0");
+    }
+
+    #[test]
+    fn factor_keeps_leading_coefficient() {
+        assert_eq!(
+            factor(&p("2 * x ^ 2 - 8")).unwrap().to_string(),
+            "2 * (x - 2) * (x + 2)"
+        );
+        assert_eq!(
+            factor(&p("2 * x - 1")).unwrap().to_string(),
+            "2 * (x - 1/2)"
+        );
+    }
+
+    #[test]
+    fn rational_power_derivative_and_integral() {
+        let d = differentiate(&p("x ^ (1/2)"), "x").unwrap();
+        assert!((eval_num(&d, "x", 4.0) - 0.25).abs() < 1e-12);
+        let i = integrate(&p("x ^ (1/2)"), "x").unwrap();
+        assert!((eval_num(&i, "x", 8.0) - (2.0 / 3.0) * 8.0f64.powf(1.5)).abs() < 1e-12);
+        let i = integrate(&p("x ^ (-1/2)"), "x").unwrap();
+        assert!((eval_num(&i, "x", 4.0) - 4.0).abs() < 1e-12);
     }
 
     #[test]

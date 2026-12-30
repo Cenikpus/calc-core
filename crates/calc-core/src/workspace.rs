@@ -33,9 +33,25 @@ fn value_to_string(v: &Value) -> Result<String, CalcError> {
         Value::Real(r) => Ok(format!("Real({r})")),
         Value::Text(t) => Ok(format!("Text(\"{t}\")")),
         Value::Bool(b) => Ok(format!("Bool({b})")),
-        Value::Matrix(_) | Value::Complex(_, _) => Err(CalcError::Unsupported(
-            "matrix/complex stack values are not persisted".to_string(),
-        )),
+        Value::Complex(re, im) => Ok(format!("Complex({re}, {im})")),
+        Value::Matrix(rows) => {
+            let mut out = String::from("[");
+            for (i, row) in rows.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                out.push('[');
+                for (j, cell) in row.iter().enumerate() {
+                    if j > 0 {
+                        out.push_str(", ");
+                    }
+                    out.push_str(&value_to_string(cell)?);
+                }
+                out.push(']');
+            }
+            out.push(']');
+            Ok(out)
+        }
     }
 }
 
@@ -58,6 +74,16 @@ fn string_to_value(s: &str) -> Result<Value, CalcError> {
         .and_then(|x| x.strip_suffix("\")"))
     {
         return Ok(Value::Text(inner.to_string()));
+    }
+    if let Some(inner) = s.strip_prefix("Complex(").and_then(|x| x.strip_suffix(')')) {
+        let (re, im) = inner.split_once(", ").ok_or_else(|| CalcError::Parse {
+            pos: 0,
+            message: format!("invalid Complex value {s:?}"),
+        })?;
+        return Ok(Value::Complex(
+            Real::from_decimal_str(re)?,
+            Real::from_decimal_str(im)?,
+        ));
     }
     // Plain rational literal, or an expression to evaluate.
     if let Ok(r) = Rational::from_decimal_str(s) {
