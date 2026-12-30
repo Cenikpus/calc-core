@@ -545,14 +545,15 @@ pub fn digamma_f64(x: f64) -> Result<f64, CalcError> {
     }
     let mut acc = 0.0;
     let mut xx = x;
-    while xx < 6.0 {
+    while xx < 10.0 {
         acc -= 1.0 / xx;
         xx += 1.0;
     }
     Ok(
         acc + xx.ln() - 1.0 / (2.0 * xx) - 1.0 / (12.0 * xx * xx) + 1.0 / (120.0 * xx.powi(4))
             - 1.0 / (252.0 * xx.powi(6))
-            + 1.0 / (240.0 * xx.powi(8)),
+            + 1.0 / (240.0 * xx.powi(8))
+            - 1.0 / (132.0 * xx.powi(10)),
     )
 }
 
@@ -571,7 +572,7 @@ pub fn digamma_real(x: &Real, prec: Precision) -> Result<Real, CalcError> {
     }
     let mut acc = int_real(0, prec);
     let mut xx = x.clone();
-    while xx.to_f64_lossy() < 6.0 {
+    while xx.to_f64_lossy() < 10.0 {
         acc = acc.sub(&int_real(1, prec).div(&xx, prec)?, prec)?;
         xx = xx.add(&int_real(1, prec), prec)?;
     }
@@ -606,6 +607,14 @@ pub fn digamma_real(x: &Real, prec: Precision) -> Result<Real, CalcError> {
             &int_real(1, prec).div(
                 &x2.pow(&int_real(4, prec), prec)?
                     .mul(&int_real(240, prec), prec)?,
+                prec,
+            )?,
+            prec,
+        )?
+        .sub(
+            &int_real(1, prec).div(
+                &x2.pow(&int_real(5, prec), prec)?
+                    .mul(&int_real(132, prec), prec)?,
                 prec,
             )?,
             prec,
