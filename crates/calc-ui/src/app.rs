@@ -30,11 +30,19 @@ pub struct PlotEntry {
     pub expr: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AlphaMode {
+    #[default]
+    Off,
+    OneShot,
+    Locked,
+}
+
 pub struct CalcApp {
     pub calc: Calculator,
     pub entry: String,
     pub shift: ShiftMode,
-    pub alpha: bool,
+    pub alpha: AlphaMode,
     pub soft_menu: SoftMenu,
     pub history: Vec<String>,
     pub tab: Tab,
@@ -57,7 +65,7 @@ impl Default for CalcApp {
             calc: Calculator::new(),
             entry: String::new(),
             shift: ShiftMode::None,
-            alpha: false,
+            alpha: AlphaMode::Off,
             soft_menu: SoftMenu::default(),
             history: Vec::new(),
             tab: Tab::default(),
@@ -103,7 +111,7 @@ impl CalcApp {
         if self.entry.trim().is_empty() {
             return true;
         }
-        let text = std::mem::take(&mut self.entry);
+        let text = balance_parens(&std::mem::take(&mut self.entry));
         match self.calc.enter_expr(&text) {
             Ok(v) => {
                 self.history.push(format!("{text} = {v}"));
@@ -114,10 +122,15 @@ impl CalcApp {
                 // An expression in x cannot be evaluated without a
                 // value for x: plot it instead of losing it. Keep
                 // the function in the entry line so it stays visible.
+                // An expression in x cannot be evaluated without a
+                // value for x: plot it instead of losing it. Keep
+                // the function in the entry line so it stays visible.
                 if matches!(e, calc_core::error::CalcError::UndefinedVariable(_)) {
                     let balanced = balance_parens(&text);
                     if let Ok(expr) = parser::parse(&balanced) {
-                        if contains_var(&expr, "x") {
+                        if contains_var(&expr, "x")
+                            && !self.plots.iter().any(|p| p.expr == balanced)
+                        {
                             self.plots.push(PlotEntry {
                                 label: balanced.clone(),
                                 expr: balanced.clone(),
@@ -141,7 +154,13 @@ impl CalcApp {
         match action {
             KeyAction::Digit(d) => self.entry.push(d),
             KeyAction::Dot => {
-                if !self.entry.contains('.') {
+                // One decimal point per number, not per entry.
+                let segment = self
+                    .entry
+                    .rsplit(['+', '-', '*', '/', '^', '('])
+                    .next()
+                    .unwrap_or("");
+                if !segment.contains('.') {
                     self.entry.push('.');
                 }
             }
@@ -164,11 +183,15 @@ impl CalcApp {
                 };
             }
             KeyAction::Alpha => {
-                self.alpha = !self.alpha;
-                self.status = if self.alpha {
-                    "Alpha mode on".to_string()
-                } else {
-                    "Alpha mode off".to_string()
+                self.alpha = match self.alpha {
+                    AlphaMode::Off => AlphaMode::OneShot,
+                    AlphaMode::OneShot => AlphaMode::Locked,
+                    AlphaMode::Locked => AlphaMode::Off,
+                };
+                self.status = match self.alpha {
+                    AlphaMode::OneShot => "Alpha: next key only".to_string(),
+                    AlphaMode::Locked => "Alpha locked".to_string(),
+                    AlphaMode::Off => "Alpha off".to_string(),
                 };
             }
             KeyAction::Quote => self.entry.push('\''),
@@ -176,6 +199,9 @@ impl CalcApp {
                 self.flush_entry();
             }
             KeyAction::Cursor(dir) => {
+                if self.tab != Tab::Graph {
+                    return;
+                }
                 let (dx, dy) = match dir {
                     crate::keypad::CursorDir::Left => (-0.1, 0.0),
                     crate::keypad::CursorDir::Right => (0.1, 0.0),
@@ -230,13 +256,34 @@ impl CalcApp {
                 }
             }
             KeyAction::Enter => {
-                self.flush_entry();
+                self.alpha = AlphaMode::Off;
+                if self.entry.trim().is_empty() {
+                    // HP-48: ENTER with no entry duplicates level 1.
+                    match self.calc.dup() {
+                        Ok(()) => self.status = "Duplicated".to_string(),
+                        Err(e) => self.status = format!("Error: {e}"),
+                    }
+                } else {
+                    self.flush_entry();
+                }
             }
             KeyAction::Del => {
-                self.entry.pop();
+                if self.entry.is_empty() {
+                    // HP-48: DEL with no entry drops level 1.
+                    match self.calc.drop() {
+                        Ok(()) => self.status = "Dropped".to_string(),
+                        Err(e) => self.status = format!("Error: {e}"),
+                    }
+                } else {
+                    self.entry.pop();
+                }
             }
             KeyAction::Drop => match self.calc.drop() {
                 Ok(()) => self.status = "Dropped".to_string(),
+                Err(e) => self.status = format!("Error: {e}"),
+            },
+            KeyAction::Dup => match self.calc.dup() {
+                Ok(()) => self.status = "Duplicated".to_string(),
                 Err(e) => self.status = format!("Error: {e}"),
             },
             KeyAction::Clear => {
@@ -294,6 +341,9 @@ impl CalcApp {
             KeyAction::Eex => self.entry.push('E'),
             KeyAction::Space => self.entry.push(' '),
             KeyAction::Log => self.entry.push_str("log10("),
+            KeyAction::AppNoop(label) => {
+                self.status = format!("{label} is not implemented in this build")
+            }
             KeyAction::SoftMenu(menu) => self.soft_menu = menu,
             KeyAction::SwapKey => match self.calc.swap() {
                 Ok(()) => self.status = "Swapped".to_string(),
@@ -441,7 +491,7 @@ impl CalcApp {
     fn apply_soft(&mut self, idx: usize) {
         match self.soft_menu {
             SoftMenu::Calc => match idx {
-                0 => {} // ALPHA: no-op placeholder
+                0 => self.apply_key(KeyAction::Alpha),
                 1 => self.apply_key(KeyAction::Store),
                 2 => self.apply_key(KeyAction::Recall),
                 3 => self.apply_key(KeyAction::DefineFn),
@@ -472,7 +522,9 @@ impl CalcApp {
                 0 => {
                     if !self.entry.trim().is_empty() {
                         let balanced = balance_parens(&self.entry);
-                        if parser::parse(&balanced).is_ok() {
+                        if parser::parse(&balanced).is_ok()
+                            && !self.plots.iter().any(|p| p.expr == balanced)
+                        {
                             self.plots.push(PlotEntry {
                                 label: balanced.clone(),
                                 expr: balanced,
@@ -650,6 +702,14 @@ impl CalcApp {
             egui::Key::Space,
             egui::Key::OpenBracket,
             egui::Key::CloseBracket,
+            egui::Key::Equals,
+            egui::Key::Colon,
+            egui::Key::Quote,
+            egui::Key::Comma,
+            egui::Key::ArrowLeft,
+            egui::Key::ArrowRight,
+            egui::Key::ArrowUp,
+            egui::Key::ArrowDown,
         ];
         for letter in [
             egui::Key::A,
@@ -697,15 +757,19 @@ impl CalcApp {
         if caret_pressed {
             self.entry.push('^');
         }
+        let any_pressed = !pressed.is_empty();
         for (key, shift) in pressed {
             // Letter keys type into the entry: uppercase in alpha
             // mode, lowercase otherwise (so `x` works for functions).
             if let Some(ch) = key_letter(key) {
-                self.entry.push(if self.alpha {
+                self.entry.push(if self.alpha != AlphaMode::Off {
                     ch
                 } else {
                     ch.to_ascii_lowercase()
                 });
+                if self.alpha == AlphaMode::OneShot {
+                    self.alpha = AlphaMode::Off;
+                }
                 continue;
             }
             if matches!(key, egui::Key::OpenBracket) {
@@ -727,6 +791,11 @@ impl CalcApp {
                 // Shift+6 (`^`) arrives as Event::Text above; do not
                 // also handle it here or it is typed twice.
                 (egui::Key::Num6, true) => {}
+                (egui::Key::Num1, true) => self.entry.push('!'),
+                (egui::Key::Num2, true) => self.entry.push('@'),
+                (egui::Key::Num3, true) => self.entry.push('#'),
+                (egui::Key::Num4, true) => self.entry.push('$'),
+                (egui::Key::Num5, true) => self.entry.push('%'),
                 (egui::Key::Num0, _) => self.entry.push('0'),
                 (egui::Key::Num1, _) => self.entry.push('1'),
                 (egui::Key::Num2, _) => self.entry.push('2'),
@@ -745,8 +814,15 @@ impl CalcApp {
                 (egui::Key::Enter, _) => {
                     self.flush_entry();
                 }
-                (egui::Key::Backspace, _) | (egui::Key::Delete, _) => {
+                (egui::Key::Backspace, _) => {
                     self.apply_key(KeyAction::Del);
+                }
+                (egui::Key::Delete, _) => {
+                    if self.entry.is_empty() {
+                        self.apply_key(KeyAction::Drop);
+                    } else {
+                        self.apply_key(KeyAction::Del);
+                    }
                 }
                 (egui::Key::Escape, _) => {
                     self.entry.clear();
@@ -755,10 +831,29 @@ impl CalcApp {
                 (egui::Key::Minus, _) => self.apply_key(KeyAction::Op(BinOp::Sub)),
                 (egui::Key::Slash, _) => self.apply_key(KeyAction::Op(BinOp::Div)),
                 (egui::Key::Space, _) => self.apply_key(KeyAction::Space),
+                (egui::Key::Equals, _) => self.entry.push('='),
+                (egui::Key::Colon, _) => self.entry.push(':'),
+                (egui::Key::Quote, _) => self.entry.push('\''),
+                (egui::Key::Comma, _) => self.entry.push(','),
+                (egui::Key::ArrowLeft, _) => {
+                    self.apply_key(KeyAction::Cursor(crate::keypad::CursorDir::Left))
+                }
+                (egui::Key::ArrowRight, _) => {
+                    self.apply_key(KeyAction::Cursor(crate::keypad::CursorDir::Right))
+                }
+                (egui::Key::ArrowUp, _) => {
+                    self.apply_key(KeyAction::Cursor(crate::keypad::CursorDir::Up))
+                }
+                (egui::Key::ArrowDown, _) => {
+                    self.apply_key(KeyAction::Cursor(crate::keypad::CursorDir::Down))
+                }
                 _ => {}
             }
         }
-        self.mark_dirty();
+        // Only mark dirty when a key actually acted.
+        if any_pressed {
+            self.mark_dirty();
+        }
     }
 }
 
@@ -1102,9 +1197,12 @@ impl CalcApp {
                     let (rect, response) =
                         ui.allocate_exact_size(egui::vec2(width, 57.6), egui::Sense::click());
                     if response.clicked() {
-                        if self.alpha {
+                        if self.alpha != AlphaMode::Off {
                             if let Some(letter) = key.alpha {
                                 self.entry.push(letter);
+                                if self.alpha == AlphaMode::OneShot {
+                                    self.alpha = AlphaMode::Off;
+                                }
                                 continue;
                             }
                         }
@@ -1113,10 +1211,13 @@ impl CalcApp {
                         // second press would re-arm instead of clearing.
                         if matches!(key.action, KeyAction::ShiftF | KeyAction::ShiftG) {
                             self.apply_key(key.action.clone());
-                        } else {
-                            let action = key.resolve(self.shift);
+                        } else if let Some(action) = key.resolve(self.shift) {
                             self.shift = ShiftMode::None;
                             self.apply_key(action);
+                        } else {
+                            // Armed shift on a key with no shifted
+                            // legend: no-op, shift cancels.
+                            self.shift = ShiftMode::None;
                         }
                     }
                     let painter = ui.painter().clone();
@@ -1232,7 +1333,7 @@ impl CalcApp {
                             egui::Align2::RIGHT_BOTTOM,
                             letter.to_string(),
                             egui::FontId::proportional(11.0),
-                            if self.alpha {
+                            if self.alpha != AlphaMode::Off {
                                 egui::Color32::from_rgb(255, 240, 120)
                             } else {
                                 egui::Color32::from_rgb(220, 220, 220)
@@ -1329,6 +1430,13 @@ impl CalcApp {
     }
 
     fn graph_panel(&mut self, ui: &mut egui::Ui) {
+        // Guard against inverted ranges from the DragValues.
+        if self.viewport.xmin >= self.viewport.xmax {
+            std::mem::swap(&mut self.viewport.xmin, &mut self.viewport.xmax);
+        }
+        if self.viewport.ymin >= self.viewport.ymax {
+            std::mem::swap(&mut self.viewport.ymin, &mut self.viewport.ymax);
+        }
         // Show what is currently being graphed.
         if self.plots.is_empty() {
             ui.label("No plots yet — type a function of x and press ENTER.");

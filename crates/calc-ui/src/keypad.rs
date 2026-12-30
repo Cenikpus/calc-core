@@ -32,6 +32,7 @@ pub enum KeyAction {
     Enter,
     Del,
     Drop,
+    Dup,
     Clear,
     ClearEntry,
     Neg,
@@ -77,6 +78,8 @@ pub enum KeyAction {
     Power,
     SaveKey,
     LoadKey,
+    /// Application keys not yet wired (e.g. PRINT, LIBRARY).
+    AppNoop(&'static str),
     SoftMenu(SoftMenu),
     SwapKey,
     HistoryKey,
@@ -144,20 +147,14 @@ pub struct Key {
 }
 
 impl Key {
-    /// Resolve the action for the current shift state.
-    pub fn resolve(&self, shift: ShiftMode) -> KeyAction {
+    /// Resolve the action for the current shift state. When a shift
+    /// is armed but this key has no shifted legend, returns `None`
+    /// (a no-op, as on the HP-48) rather than the primary action.
+    pub fn resolve(&self, shift: ShiftMode) -> Option<KeyAction> {
         match shift {
-            ShiftMode::F => self
-                .f
-                .as_ref()
-                .map(|f| f.1.clone())
-                .unwrap_or_else(|| self.action.clone()),
-            ShiftMode::G => self
-                .g
-                .as_ref()
-                .map(|g| g.1.clone())
-                .unwrap_or_else(|| self.action.clone()),
-            ShiftMode::None => self.action.clone(),
+            ShiftMode::F => self.f.as_ref().map(|f| f.1.clone()),
+            ShiftMode::G => self.g.as_ref().map(|g| g.1.clone()),
+            ShiftMode::None => Some(self.action.clone()),
         }
     }
 }
@@ -237,14 +234,32 @@ pub fn keypad() -> Vec<Vec<Key>> {
             k("(", LParen, Normal, None, None),
             k(")", RParen, Normal, None, None),
             k("DEF", Define, Normal, None, None),
-            k("RCL", Recall, Normal, None, None),
+            k("UP", AppNoop("UP"), Normal, None, None),
             k("GRAPH", SoftMenuAction::Graph.into(), Normal, None, None),
             k("SWAP", SwapKey, Normal, None, None),
         ],
         vec![
-            k("SIN", Sin, Normal, Some(("sin-1", Asin)), None),
-            k("COS", Cos, Normal, Some(("cos-1", Acos)), None),
-            k("TAN", Tan, Normal, Some(("tan-1", Atan)), None),
+            k(
+                "SIN",
+                Sin,
+                Normal,
+                Some(("sin-1", Asin)),
+                Some(("sinh", Sinh)),
+            ),
+            k(
+                "COS",
+                Cos,
+                Normal,
+                Some(("cos-1", Acos)),
+                Some(("cosh", Cosh)),
+            ),
+            k(
+                "TAN",
+                Tan,
+                Normal,
+                Some(("tan-1", Atan)),
+                Some(("tanh", Tanh)),
+            ),
             k(
                 "sqrt",
                 Sqrt,
@@ -253,7 +268,7 @@ pub fn keypad() -> Vec<Vec<Key>> {
                 Some(("cubrt", CubeRoot)),
             ),
             k("y^x", Yx, Normal, Some(("x^2", X2)), Some(("10^x", Pow10))),
-            k("1/x", Recip, Normal, Some(("e^x", Exp)), None),
+            k("1/x", Recip, Normal, Some(("e^x", Exp)), Some(("LN", Ln))),
         ],
         vec![
             k("sinh", Sinh, Normal, Some(("sinh-1", Asinh)), None),
@@ -267,7 +282,7 @@ pub fn keypad() -> Vec<Vec<Key>> {
             k("EEX", Eex, Normal, None, None),
             k("e", E, Normal, Some(("e^x", Exp)), None),
             k("π", Pi, Normal, None, None),
-            k("ABS", Abs, Normal, None, None),
+            k("DUP", Dup, Normal, None, None),
             k("x", VarX, Normal, None, None),
             k("HIST", HistoryKey, Normal, None, None),
         ],
