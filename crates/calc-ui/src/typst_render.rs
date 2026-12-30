@@ -217,7 +217,7 @@ fn needs_parens(child: &Expr, parent: BinOp, is_left: bool) -> bool {
 fn render_math_image(expr: &Expr) -> Option<(Vec<u8>, u32, u32)> {
     let math = to_typst_math(expr);
     let source_text = format!(
-        "#set page(width: auto, height: auto, margin: 0pt)\n#set text(size: 22pt)\n${math}$"
+        "#set page(width: auto, height: auto, margin: 12pt)\n#set text(size: 22pt)\n${math}$"
     );
     let source = Source::detached(source_text);
     let mut fonts: Vec<Font> =
@@ -287,6 +287,33 @@ pub fn draw_typst_math(
 mod tests {
     use super::*;
     use calc_core::parser::parse;
+
+    #[test]
+    fn render_fraction_not_clipped() {
+        let expr = parse("6 * (x + 2 / 3)").unwrap();
+        let (rgba, w, h) = render_math_image(&expr).unwrap();
+        // Find rows/columns containing non-white pixels.
+        let mut top = h;
+        let mut bottom = 0;
+        let mut left = w;
+        let mut right = 0;
+        for y in 0..h {
+            for x in 0..w {
+                let i = ((y * w + x) * 4) as usize;
+                if rgba[i] < 250 || rgba[i + 1] < 250 || rgba[i + 2] < 250 {
+                    top = top.min(y);
+                    bottom = bottom.max(y);
+                    left = left.min(x);
+                    right = right.max(x);
+                }
+            }
+        }
+        eprintln!("pixmap {w}x{h} ink rows {top}..={bottom} cols {left}..={right}");
+        assert!(top > 0, "ink touches top edge (clipped)");
+        assert!(bottom + 1 < h, "ink touches bottom edge (clipped)");
+        assert!(left > 0, "ink touches left edge (clipped)");
+        assert!(right + 1 < w, "ink touches right edge (clipped)");
+    }
 
     #[test]
     fn render_math_image_smoke() {
