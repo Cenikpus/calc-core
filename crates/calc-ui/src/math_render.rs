@@ -412,8 +412,11 @@ fn draw_at(painter: &Painter, pos: Pos2, expr: &Expr, size: f32, color: Color32)
                 (bw + ew, pad + bh.max(top + eh), pad + bb)
             }
             _ => {
-                let (lw, lh, lb) = measure_child(painter, lhs, *op, true, size);
-                let (rw, rh, rb) = measure_child(painter, rhs, *op, false, size);
+                // Center operands against each other's *content*
+                // heights (excluding paren padding), so a coefficient
+                // aligns with its parenthesized term, not the parens.
+                let (lw, lh, lb) = measure(painter, lhs, size);
+                let (rw, rh, rb) = measure(painter, rhs, size);
                 let (sw, sh) = match op {
                     BinOp::Add => text_size(painter, "+", size),
                     BinOp::Sub => text_size(painter, "−", size),
@@ -436,8 +439,6 @@ fn draw_at(painter: &Painter, pos: Pos2, expr: &Expr, size: f32, color: Color32)
                 } else {
                     0.0
                 };
-                // Center every operand vertically against the tallest
-                // child (e.g. a fraction), not on the math axis.
                 let h = lh.max(rh).max(sh);
                 let baseline = lb.max(rb).max(sh * 0.8);
                 let (lw2, _, _) = draw_child(
