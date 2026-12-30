@@ -371,6 +371,13 @@ pub fn poly_to_expr(p: &Poly) -> Expr {
     terms.reverse();
     let mut result = terms.remove(0);
     for t in terms {
+        // Negative constant terms display as subtraction.
+        if let Some(r) = is_number(&t) {
+            if r.to_string().starts_with('-') {
+                result = bin(BinOp::Sub, result, rat(r.neg()));
+                continue;
+            }
+        }
         result = bin(BinOp::Add, result, t);
     }
     result
@@ -1508,7 +1515,9 @@ pub fn series(expr: &Expr, var: &str, center: f64, terms: usize) -> Result<Expr,
             };
         }
         parts.push(term);
-        current = differentiate(&current, var)?;
+        if k + 1 < terms {
+            current = differentiate(&current, var)?;
+        }
     }
     let mut result = parts.remove(0);
     for p in parts {
@@ -1560,6 +1569,11 @@ pub fn sum_series(
     if lo > hi {
         return Ok(Value::Rational(Rational::from_i64(0, 1).unwrap()));
     }
+    if hi.checked_sub(lo).map(|d| d > 1_000_000).unwrap_or(true) {
+        return Err(CalcError::DomainError(
+            "series range exceeds 1,000,000 terms".to_string(),
+        ));
+    }
     let mut acc: Option<Value> = None;
     for n in lo..=hi {
         let term = eval_with_int(expr, var, n, env, ctx)?;
@@ -1584,6 +1598,11 @@ pub fn product_series(
 ) -> Result<Value, CalcError> {
     if lo > hi {
         return Ok(Value::Rational(Rational::from_i64(1, 1).unwrap()));
+    }
+    if hi.checked_sub(lo).map(|d| d > 1_000_000).unwrap_or(true) {
+        return Err(CalcError::DomainError(
+            "series range exceeds 1,000,000 terms".to_string(),
+        ));
     }
     let mut acc: Option<Value> = None;
     for n in lo..=hi {
@@ -1682,6 +1701,7 @@ pub fn eigenvalues(matrix: &[Vec<f64>]) -> Result<Vec<C64>, CalcError> {
         }
         acc
     };
+    let mut converged = false;
     for _ in 0..200 {
         let mut max_delta = 0.0f64;
         for i in 0..n {
@@ -1699,9 +1719,20 @@ pub fn eigenvalues(matrix: &[Vec<f64>]) -> Result<Vec<C64>, CalcError> {
             max_delta = max_delta.max(delta.norm2().sqrt());
         }
         if max_delta < 1e-12 {
+            converged = true;
             break;
         }
     }
+    if !converged {
+        return Err(CalcError::DomainError(
+            "eigenvalue iteration did not converge".to_string(),
+        ));
+    }
+    roots.sort_by(|a, b| {
+        a.re.partial_cmp(&b.re)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.im.partial_cmp(&b.im).unwrap_or(std::cmp::Ordering::Equal))
+    });
     Ok(roots)
 }
 
@@ -1777,7 +1808,7 @@ mod tests {
         let f = factor(&p("x ^ 2 - 4")).unwrap();
         assert_eq!(f.to_string(), "(x - 2) * (x + 2)");
         // Round-trip: expanding the factorization gives the original.
-        assert_eq!(expand(&f).unwrap().to_string(), "x ^ 2 + -4");
+        assert_eq!(expand(&f).unwrap().to_string(), "x ^ 2 - 4");
     }
 
     #[test]

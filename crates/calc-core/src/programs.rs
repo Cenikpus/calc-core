@@ -197,8 +197,20 @@ fn parse_simple_op(tok: &str) -> Result<ProgramOp, CalcError> {
         "DUP" | "ENTER" => Ok(ProgramOp::Dup),
         "DROP" => Ok(ProgramOp::Drop),
         "SWAP" => Ok(ProgramOp::Swap),
-        _ if let Some(name) = tok.strip_prefix("STO:") => Ok(ProgramOp::Store(name.to_string())),
-        _ if let Some(name) = tok.strip_prefix("RCL:") => Ok(ProgramOp::Recall(name.to_string())),
+        _ if let Some(name) = tok.strip_prefix("STO:") => {
+            if name.is_empty() {
+                Err(parse_error("STO needs a variable name"))
+            } else {
+                Ok(ProgramOp::Store(name.to_string()))
+            }
+        }
+        _ if let Some(name) = tok.strip_prefix("RCL:") => {
+            if name.is_empty() {
+                Err(parse_error("RCL needs a variable name"))
+            } else {
+                Ok(ProgramOp::Recall(name.to_string()))
+            }
+        }
         "sin" | "cos" | "tan" | "exp" | "ln" | "log10" | "sqrt" | "abs" => {
             Ok(ProgramOp::Call(tok.to_string()))
         }

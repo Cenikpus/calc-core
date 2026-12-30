@@ -21,7 +21,7 @@ impl fmt::Display for Value {
         match self {
             Value::Real(value) => fmt::Display::fmt(value, f),
             Value::Rational(value) => fmt::Display::fmt(value, f),
-            Value::Text(value) => fmt::Display::fmt(value, f),
+            Value::Text(value) => write!(f, "\"{value}\""),
             Value::Bool(value) => fmt::Display::fmt(value, f),
             Value::Matrix(rows) => {
                 write!(f, "[")?;
@@ -835,7 +835,7 @@ fn matrix_det(reals: &[Vec<Real>], ctx: &Context) -> Result<Real, CalcError> {
                     .unwrap_or(std::cmp::Ordering::Equal)
             })
             .unwrap();
-        if a[pivot][col].to_f64_lossy() == 0.0 {
+        if a[pivot][col].to_string() == "0" {
             return Ok(Real::from_integer(0, ctx.precision));
         }
         if pivot != col {
@@ -844,7 +844,7 @@ fn matrix_det(reals: &[Vec<Real>], ctx: &Context) -> Result<Real, CalcError> {
         }
         det = det.mul(&a[col][col], ctx.precision)?;
         for row in (col + 1)..n {
-            if a[row][col].to_f64_lossy() == 0.0 {
+            if a[row][col].to_string() == "0" {
                 continue;
             }
             let factor = a[row][col].div(&a[col][col], ctx.precision)?;
@@ -885,7 +885,7 @@ fn matrix_inv(reals: &[Vec<Real>], ctx: &Context) -> Result<Vec<Vec<Real>>, Calc
                     .unwrap_or(std::cmp::Ordering::Equal)
             })
             .unwrap();
-        if a[pivot][col].to_f64_lossy() == 0.0 {
+        if a[pivot][col].to_string() == "0" {
             return Err(CalcError::DomainError("matrix is singular".to_string()));
         }
         if pivot != col {
@@ -900,7 +900,7 @@ fn matrix_inv(reals: &[Vec<Real>], ctx: &Context) -> Result<Vec<Vec<Real>>, Calc
                 continue;
             }
             let factor = a[row][col].clone();
-            if factor.to_f64_lossy() == 0.0 {
+            if factor.to_string() == "0" {
                 continue;
             }
             for j in 0..2 * n {
@@ -963,6 +963,11 @@ fn eval_call(
                         .add(&im.mul(&im, ctx.precision)?, ctx.precision)?
                         .sqrt(ctx.precision)?;
                     return Ok(Value::Real(modulus));
+                }
+            }
+            if name == "abs" {
+                if let Value::Rational(r) = eval_inner(&args[0], env, ctx, depth)? {
+                    return Ok(Value::Rational(r.abs()));
                 }
             }
             let arg = value_to_real(&eval_inner(&args[0], env, ctx, depth)?, ctx)?;
@@ -1313,8 +1318,9 @@ fn eval_extended_builtin(
         }
         "prime" => {
             let v = eval_args(1)?;
-            let n = value_as_integer(&v[0])?.unsigned_abs();
-            Ok(Value::Bool(is_prime_u64(n)))
+            let n = value_as_integer(&v[0])?;
+            // Primes are positive by definition.
+            Ok(Value::Bool(n > 0 && is_prime_u64(n as u64)))
         }
         _ => Err(CalcError::UndefinedFunction(name.to_string())),
     }
@@ -1334,6 +1340,8 @@ fn gcd_u64(mut a: u64, mut b: u64) -> u64 {
 }
 
 fn is_prime_u64(n: u64) -> bool {
+    // Called with unsigned_abs by the `prime` built-in; primes are
+    // positive, so negative inputs are rejected by the caller.
     if n < 2 {
         return false;
     }
@@ -1492,7 +1500,7 @@ mod tests {
         assert!(Value::Real(Real::from_integer(3, Precision::DEFAULT))
             .to_string()
             .starts_with("3.000"));
-        assert_eq!(Value::Text("hello".to_string()).to_string(), "hello");
+        assert_eq!(Value::Text("hello".to_string()).to_string(), "\"hello\"");
         assert_eq!(Value::Bool(true).to_string(), "true");
         assert_eq!(Value::Bool(false).to_string(), "false");
     }
@@ -1674,12 +1682,13 @@ mod tests {
             }
             other => panic!("expected Real, got {other:?}"),
         }
-        match eval_str("abs(-3)", &Env::new(), &ctx()).unwrap() {
-            Value::Real(real) => {
-                assert!(real.approx_eq(&Real::from_integer(3, Precision::DEFAULT), 30))
-            }
-            other => panic!("expected Real, got {other:?}"),
-        }
+        // abs preserves exactness for rational inputs.
+        assert_eq!(
+            eval_str("abs(-3)", &Env::new(), &ctx())
+                .unwrap()
+                .to_string(),
+            "3"
+        );
         match eval_str("log10(100)", &Env::new(), &ctx()).unwrap() {
             Value::Real(real) => {
                 assert!(real.approx_eq(&Real::from_integer(2, Precision::DEFAULT), 30))

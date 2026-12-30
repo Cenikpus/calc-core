@@ -409,7 +409,15 @@ pub fn parse_function_definition(input: &str) -> Result<UserFunction, CalcError>
     let mut params = Vec::new();
     loop {
         match parser.next() {
-            Some((Token::Ident(param), _)) => params.push(param),
+            Some((Token::Ident(param), _)) => {
+                if params.contains(&param) {
+                    return Err(parse_error(
+                        parser.peek_pos(),
+                        format!("duplicate parameter {param}"),
+                    ));
+                }
+                params.push(param);
+            }
             _ => return Err(parse_error(parser.peek_pos(), "expected parameter name")),
         }
         match parser.next() {

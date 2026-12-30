@@ -431,6 +431,14 @@ impl Rational {
         Rational(-self.0.clone())
     }
 
+    pub fn abs(&self) -> Self {
+        if self.0 < malachite::Rational::ZERO {
+            Rational(-self.0.clone())
+        } else {
+            self.clone()
+        }
+    }
+
     pub fn pow_int(&self, exp: i32) -> Result<Self, CalcError> {
         if self.0 == malachite::Rational::ZERO {
             if exp == 0 {
