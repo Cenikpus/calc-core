@@ -1145,42 +1145,77 @@ fn isqrt(v: i64) -> i64 {
     r
 }
 
-/// Simplify arithmetic on literal `complex(a, b)` values.
+/// Simplify arithmetic on `complex(a, b)` values, symbolically:
+/// components may be arbitrary expressions. A bare number counts
+/// as `complex(n, 0)`. Returns `None` when neither side is complex.
 fn complex_literal_op(op: BinOp, l: &Expr, r: &Expr) -> Result<Option<Expr>, CalcError> {
-    let parse_complex = |e: &Expr| -> Option<(Rational, Rational)> {
+    let as_complex = |e: &Expr| -> Option<(Expr, Expr)> {
         match e {
             Expr::Call { name, args } if name == "complex" && args.len() == 2 => {
-                Some((is_number(&args[0])?, is_number(&args[1])?))
+                Some((args[0].clone(), args[1].clone()))
             }
+            Expr::Number(n) => Some((rat(n.clone()), num(0))),
             _ => None,
         }
     };
-    let (Some((a, b)), Some((c, d))) = (parse_complex(l), parse_complex(r)) else {
+    if !matches!(l, Expr::Call { name, .. } if name == "complex")
+        && !matches!(r, Expr::Call { name, .. } if name == "complex")
+    {
+        return Ok(None);
+    }
+    let (Some((a, b)), Some((c, d))) = (as_complex(l), as_complex(r)) else {
         return Ok(None);
     };
-    let mk = |re: Rational, im: Rational| -> Expr {
-        if rational_is_zero(&im) {
-            rat(re)
-        } else {
-            call("complex", vec![rat(re), rat(im)])
+    let mk = |re: Expr, im: Expr| -> Result<Expr, CalcError> {
+        let re = simplify(&re)?;
+        let im = simplify(&im)?;
+        if is_zero(&im) {
+            return Ok(re);
         }
+        if is_zero(&re) && is_zero(&im) {
+            return Ok(num(0));
+        }
+        Ok(call("complex", vec![re, im]))
     };
+    let bin2 = |op: BinOp, x: Expr, y: Expr| bin(op, x, y);
     match op {
-        BinOp::Add => Ok(Some(mk(a.add(&c)?, b.add(&d)?))),
-        BinOp::Sub => Ok(Some(mk(a.sub(&c)?, b.sub(&d)?))),
-        BinOp::Mul => Ok(Some(mk(
-            a.mul(&c)?.sub(&b.mul(&d)?)?,
-            a.mul(&d)?.add(&b.mul(&c)?)?,
-        ))),
+        BinOp::Add => mk(bin2(BinOp::Add, a, c), bin2(BinOp::Add, b, d)).map(Some),
+        BinOp::Sub => mk(bin2(BinOp::Sub, a, c), bin2(BinOp::Sub, b, d)).map(Some),
+        BinOp::Mul => mk(
+            bin2(
+                BinOp::Sub,
+                bin2(BinOp::Mul, a.clone(), c.clone()),
+                bin2(BinOp::Mul, b.clone(), d.clone()),
+            ),
+            bin2(BinOp::Add, bin2(BinOp::Mul, a, d), bin2(BinOp::Mul, b, c)),
+        )
+        .map(Some),
         BinOp::Div => {
-            let denom = c.mul(&c)?.add(&d.mul(&d)?)?;
-            if rational_is_zero(&denom) {
+            let denom = bin2(
+                BinOp::Add,
+                bin2(BinOp::Pow, c.clone(), num(2)),
+                bin2(BinOp::Pow, d.clone(), num(2)),
+            );
+            if is_zero(&denom) {
                 return Err(CalcError::DivisionByZero);
             }
-            Ok(Some(mk(
-                a.mul(&c)?.add(&b.mul(&d)?)?.div(&denom)?,
-                b.mul(&c)?.sub(&a.mul(&d)?)?.div(&denom)?,
-            )))
+            mk(
+                bin2(
+                    BinOp::Div,
+                    bin2(
+                        BinOp::Add,
+                        bin2(BinOp::Mul, a.clone(), c.clone()),
+                        bin2(BinOp::Mul, b.clone(), d.clone()),
+                    ),
+                    denom.clone(),
+                ),
+                bin2(
+                    BinOp::Div,
+                    bin2(BinOp::Sub, bin2(BinOp::Mul, b, c), bin2(BinOp::Mul, a, d)),
+                    denom,
+                ),
+            )
+            .map(Some)
         }
         _ => Ok(None),
     }
@@ -1488,12 +1523,224 @@ fn simplify_unit_op(op: BinOp, l: &Expr, r: &Expr) -> Result<Option<Expr>, CalcE
     }
 }
 
+/// Fold transcendental calls at exact special values: `sin(0)`,
+/// `cos(pi)`, `exp(0)`, `ln(1)`, `asin(1)`, ... Returns `None`
+/// when no exact rule applies (irrational results are left alone).
+fn fold_transcendental(name: &str, args: &[Expr]) -> Option<Expr> {
+    if args.len() != 1 {
+        return None;
+    }
+    let zero = |e: &Expr| is_number(e).is_some_and(|r| rational_is_zero(&r));
+    let one = |e: &Expr| is_number(e).is_some_and(|r| rational_is_one(&r));
+    let minus_one = |e: &Expr| is_number(e).is_some_and(|r| r.to_string() == "-1");
+    let pi = matches!(args[0], Expr::Constant(Constant::Pi));
+    let e_const = matches!(args[0], Expr::Constant(Constant::E));
+    let pi_div = |d: i64| bin(BinOp::Div, Expr::Constant(Constant::Pi), num(d));
+    Some(match name {
+        "sin" if zero(&args[0]) || pi => num(0),
+        "cos" if zero(&args[0]) => num(1),
+        "cos" if pi => num(-1),
+        "tan" if zero(&args[0]) || pi => num(0),
+        "exp" if zero(&args[0]) => num(1),
+        "ln" if one(&args[0]) => num(0),
+        "ln" if e_const => num(1),
+        "log10" if one(&args[0]) => num(0),
+        "asin" if zero(&args[0]) => num(0),
+        "asin" if one(&args[0]) => pi_div(2),
+        "asin" if minus_one(&args[0]) => neg(pi_div(2)),
+        "acos" if one(&args[0]) => num(0),
+        "acos" if minus_one(&args[0]) => Expr::Constant(Constant::Pi),
+        "atan" if zero(&args[0]) => num(0),
+        "atan" if one(&args[0]) => pi_div(4),
+        "atan" if minus_one(&args[0]) => neg(pi_div(4)),
+        "sinh" if zero(&args[0]) => num(0),
+        "cosh" if zero(&args[0]) => num(1),
+        "tanh" if zero(&args[0]) => num(0),
+        "abs" => rat(is_number(&args[0])?.abs()),
+        _ => return None,
+    })
+}
+
+/// Rationalize a denominator containing a square root:
+/// `1/sqrt(2)` -> `sqrt(2)/2`, `1/sqrt(x)` -> `sqrt(x)/x`, and
+/// `a/(v +/- sqrt(u))` -> `a*(v -/+ sqrt(u))/(v^2 - u)`.
+/// Returns `None` when the denominator has no radical to remove.
+fn rationalize_denominator(l: &Expr, r: &Expr) -> Option<Expr> {
+    if let Expr::Call { name, args } = r {
+        if name == "sqrt" && args.len() == 1 {
+            if let Some(n) = is_number(&args[0]) {
+                if let Some((k, m)) = sqrt_rational(&n) {
+                    if rational_is_one(&m) {
+                        return None; // Already an integer denominator.
+                    }
+                    // l / (k*sqrt(m)) = l*sqrt(m) / (k*m).
+                    let denom = k.mul(&m).ok()?;
+                    return Some(bin(
+                        BinOp::Div,
+                        bin(BinOp::Mul, l.clone(), call("sqrt", vec![rat(m)])),
+                        rat(denom),
+                    ));
+                }
+            }
+            // Symbolic radicand: 1/sqrt(u) = sqrt(u)/u.
+            return Some(bin(
+                BinOp::Div,
+                bin(BinOp::Mul, l.clone(), call("sqrt", vec![args[0].clone()])),
+                args[0].clone(),
+            ));
+        }
+    }
+    if let Expr::BinOp { op, lhs, rhs } = r {
+        if matches!(op, BinOp::Add | BinOp::Sub) {
+            for (v, sqrt_arg) in [(lhs, rhs), (rhs, lhs)] {
+                if let Expr::Call { name, args } = &**sqrt_arg {
+                    if name == "sqrt" && args.len() == 1 {
+                        // Conjugate: v +/- sqrt(u) -> v -/+ sqrt(u);
+                        // denominator becomes v^2 - u.
+                        let conj = if *op == BinOp::Add {
+                            bin(
+                                BinOp::Sub,
+                                (**v).clone(),
+                                call("sqrt", vec![args[0].clone()]),
+                            )
+                        } else {
+                            bin(
+                                BinOp::Add,
+                                (**v).clone(),
+                                call("sqrt", vec![args[0].clone()]),
+                            )
+                        };
+                        let denom = bin(
+                            BinOp::Sub,
+                            bin(BinOp::Pow, (**v).clone(), num(2)),
+                            args[0].clone(),
+                        );
+                        return Some(bin(BinOp::Div, bin(BinOp::Mul, l.clone(), conj), denom));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Partial-fraction decomposition for `p(x)/q(x)` with
+/// `deg p < deg q` and `q` splitting into distinct rational
+/// linear factors. Returns `None` otherwise.
+fn partial_fractions(numerator: &Expr, denominator: &Expr) -> Result<Option<Expr>, CalcError> {
+    let (Some(p), Some(q)) = (poly_from_expr(numerator)?, poly_from_expr(denominator)?) else {
+        return Ok(None);
+    };
+    if q.var.is_empty() || (!p.var.is_empty() && p.var != q.var) || p.degree() >= q.degree() {
+        return Ok(None);
+    }
+    let (roots, remainder) = find_rational_roots(&q);
+    if roots.len() != q.degree() || remainder.degree() != 0 {
+        return Ok(None);
+    }
+    if roots
+        .iter()
+        .enumerate()
+        .any(|(i, r)| roots[..i].contains(r))
+    {
+        return Ok(None); // Repeated roots need higher powers.
+    }
+    let leading = q.coeffs[q.degree()].clone();
+    let mut terms: Vec<Expr> = Vec::new();
+    for (i, ri) in roots.iter().enumerate() {
+        // A_i = p(ri) / (leading * prod_{j != i} (ri - rj)).
+        let mut denom = leading.clone();
+        for (j, rj) in roots.iter().enumerate() {
+            if i != j {
+                denom = denom.mul(&ri.sub(rj)?)?;
+            }
+        }
+        if rational_is_zero(&denom) {
+            return Ok(None);
+        }
+        let coeff = p.eval_at(ri).div(&denom)?;
+        if rational_is_zero(&coeff) {
+            continue;
+        }
+        let factor = if ri.to_string().starts_with('-') {
+            bin(BinOp::Add, vexpr(&q.var), rat(ri.neg()))
+        } else {
+            bin(BinOp::Sub, vexpr(&q.var), rat(ri.clone()))
+        };
+        terms.push(if rational_is_one(&coeff) {
+            bin(BinOp::Div, num(1), factor)
+        } else {
+            bin(BinOp::Div, rat(coeff), factor)
+        });
+    }
+    if terms.is_empty() {
+        return Ok(Some(num(0)));
+    }
+    let mut result = terms.remove(0);
+    for t in terms {
+        if let Expr::BinOp {
+            op: BinOp::Div,
+            lhs,
+            rhs,
+        } = &t
+        {
+            if let Some(r) = is_number(lhs) {
+                if r.to_string().starts_with('-') {
+                    result = bin(
+                        BinOp::Sub,
+                        result,
+                        bin(BinOp::Div, rat(r.neg()), (**rhs).clone()),
+                    );
+                    continue;
+                }
+            }
+        }
+        result = bin(BinOp::Add, result, t);
+    }
+    Ok(Some(result))
+}
+
+fn is_identity_matrix(m: &[Vec<Expr>]) -> bool {
+    !m.is_empty()
+        && m.iter().all(|row| row.len() == m.len())
+        && m.iter().enumerate().all(|(i, row)| {
+            row.iter().enumerate().all(
+                |(j, cell)| {
+                    if i == j {
+                        is_one(cell)
+                    } else {
+                        is_zero(cell)
+                    }
+                },
+            )
+        })
+}
+
+fn is_zero_matrix(m: &[Vec<Expr>]) -> bool {
+    !m.is_empty() && m.iter().all(|row| row.iter().all(is_zero))
+}
+
 pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
     match expr {
         Expr::BinOp {
             op: BinOp::Add | BinOp::Sub,
-            ..
+            lhs,
+            rhs,
         } => {
+            // Complex addition/subtraction is componentwise.
+            if matches!(lhs.as_ref(), Expr::Call { name, .. } if name == "complex")
+                || matches!(rhs.as_ref(), Expr::Call { name, .. } if name == "complex")
+            {
+                let l = simplify(lhs)?;
+                let r = simplify(rhs)?;
+                let op = match expr {
+                    Expr::BinOp { op, .. } => *op,
+                    _ => unreachable!(),
+                };
+                if let Some(simplified) = complex_literal_op(op, &l, &r)? {
+                    return Ok(simplified);
+                }
+            }
             // sin^2 + cos^2 = 1, and 1 + tan^2 = 1/cos^2.
             let raw_terms = split_add(expr);
             if raw_terms.len() == 2 {
@@ -1513,6 +1760,42 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
                             BinOp::Div,
                             num(1),
                             bin(BinOp::Pow, call("cos", vec![u.clone()]), num(2)),
+                        ));
+                    }
+                }
+            }
+            // Sum-to-product for two distinct trig terms:
+            // sin(a)+sin(b) = 2 sin((a+b)/2) cos((a-b)/2), and
+            // cos(a)+cos(b) = 2 cos((a+b)/2) cos((a-b)/2).
+            // Returned directly to avoid looping with product-to-sum.
+            if matches!(expr, Expr::BinOp { op: BinOp::Add, .. }) && raw_terms.len() == 2 {
+                if let (Expr::Call { name: n1, args: a1 }, Expr::Call { name: n2, args: a2 }) =
+                    (&raw_terms[0], &raw_terms[1])
+                {
+                    if a1.len() == 1
+                        && a2.len() == 1
+                        && a1[0] != a2[0]
+                        && n1 == n2
+                        && matches!(n1.as_str(), "sin" | "cos")
+                    {
+                        let mid = simplify(&bin(
+                            BinOp::Div,
+                            bin(BinOp::Add, a1[0].clone(), a2[0].clone()),
+                            num(2),
+                        ))?;
+                        let half_diff = simplify(&bin(
+                            BinOp::Div,
+                            bin(BinOp::Sub, a1[0].clone(), a2[0].clone()),
+                            num(2),
+                        ))?;
+                        return Ok(bin(
+                            BinOp::Mul,
+                            num(2),
+                            bin(
+                                BinOp::Mul,
+                                call(n1, vec![mid]),
+                                call("cos", vec![half_diff]),
+                            ),
                         ));
                     }
                 }
@@ -1540,6 +1823,7 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
                 parts.push(match base {
                     None => rat(c),
                     Some(b) if rational_is_one(&c) => b,
+                    Some(b) if rational_is_one(&c.neg()) => neg(b),
                     Some(b) => bin(BinOp::Mul, rat(c), b),
                 });
             }
@@ -1554,6 +1838,44 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
                     if r.to_string().starts_with('-') {
                         result = bin(BinOp::Sub, result, rat(r.neg()));
                         continue;
+                    }
+                }
+                if let Expr::Neg(inner) = p {
+                    result = bin(BinOp::Sub, result, *inner);
+                    continue;
+                }
+                if let Expr::BinOp {
+                    op: BinOp::Mul,
+                    lhs,
+                    rhs,
+                } = &p
+                {
+                    if let Some(r) = is_number(lhs) {
+                        if r.to_string().starts_with('-') {
+                            result = bin(
+                                BinOp::Sub,
+                                result,
+                                bin(BinOp::Mul, rat(r.neg()), (**rhs).clone()),
+                            );
+                            continue;
+                        }
+                    }
+                }
+                if let Expr::BinOp {
+                    op: BinOp::Div,
+                    lhs,
+                    rhs,
+                } = &p
+                {
+                    if let Some(r) = is_number(lhs) {
+                        if r.to_string().starts_with('-') {
+                            result = bin(
+                                BinOp::Sub,
+                                result,
+                                bin(BinOp::Div, rat(r.neg()), (**rhs).clone()),
+                            );
+                            continue;
+                        }
                     }
                 }
                 result = bin(BinOp::Add, result, p);
@@ -1572,8 +1894,17 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
                 }
             }
             if *op == BinOp::Div {
+                if let Some(simplified) = partial_fractions(&l, &r)? {
+                    return Ok(simplified);
+                }
                 if let Some(simplified) = poly_div_simplify(&l, &r)? {
                     return Ok(simplified);
+                }
+                if is_zero(&l) {
+                    return Ok(num(0));
+                }
+                if let Some(rationalized) = rationalize_denominator(&l, &r) {
+                    return simplify(&rationalized);
                 }
             }
             // Constant folding.
@@ -1602,34 +1933,133 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
                 BinOp::Mul if is_one(&l) => Ok(r),
                 BinOp::Mul if is_one(&r) => Ok(l),
                 BinOp::Mul => {
-                    // sin(u) * cos(u) -> sin(2u) / 2.
+                    // Matrix identity: I * A = A * I = A.
+                    if let (Expr::Matrix(m), other) = (&l, &r) {
+                        if is_identity_matrix(m) {
+                            return Ok(other.clone());
+                        }
+                    }
+                    if let (Expr::Matrix(m), other) = (&r, &l) {
+                        if is_identity_matrix(m) {
+                            return Ok(other.clone());
+                        }
+                    }
+                    // Product-to-sum for trig functions. The result is
+                    // returned directly (not re-simplified) so the
+                    // addition formulas in the Call arm cannot turn it
+                    // back into a product and loop.
                     if let (Expr::Call { name: n1, args: a1 }, Expr::Call { name: n2, args: a2 }) =
                         (&l, &r)
                     {
+                        // Only same-argument (double-angle) or compound
+                        // arguments: bare-variable products are the
+                        // canonical form produced by expanding
+                        // sin(a +/- b), so converting them back would
+                        // fight the addition formulas.
                         if a1.len() == 1
                             && a2.len() == 1
-                            && a1[0] == a2[0]
-                            && ((n1 == "sin" && n2 == "cos") || (n1 == "cos" && n2 == "sin"))
+                            && (a1[0] == a2[0]
+                                || matches!(a1[0], Expr::BinOp { .. })
+                                || matches!(a2[0], Expr::BinOp { .. }))
                         {
-                            return Ok(bin(
-                                BinOp::Div,
-                                call("sin", vec![bin(BinOp::Mul, num(2), a1[0].clone())]),
-                                num(2),
-                            ));
+                            let (a, b) = (a1[0].clone(), a2[0].clone());
+                            let result = match (n1.as_str(), n2.as_str()) {
+                                ("sin", "sin") | ("cos", "cos") if a == b => {
+                                    // Double-angle form, avoiding cos(0).
+                                    let two = bin(BinOp::Mul, num(2), a);
+                                    bin(
+                                        BinOp::Div,
+                                        if n1 == "sin" {
+                                            bin(BinOp::Sub, num(1), call("cos", vec![two]))
+                                        } else {
+                                            bin(BinOp::Add, num(1), call("cos", vec![two]))
+                                        },
+                                        num(2),
+                                    )
+                                }
+                                ("sin", "sin") => {
+                                    let sum = simplify(&bin(BinOp::Add, a.clone(), b.clone()))?;
+                                    let diff = simplify(&bin(BinOp::Sub, a, b))?;
+                                    bin(
+                                        BinOp::Div,
+                                        bin(
+                                            BinOp::Sub,
+                                            call("cos", vec![diff]),
+                                            call("cos", vec![sum]),
+                                        ),
+                                        num(2),
+                                    )
+                                }
+                                ("cos", "cos") => {
+                                    let sum = simplify(&bin(BinOp::Add, a.clone(), b.clone()))?;
+                                    let diff = simplify(&bin(BinOp::Sub, a, b))?;
+                                    bin(
+                                        BinOp::Div,
+                                        bin(
+                                            BinOp::Add,
+                                            call("cos", vec![diff]),
+                                            call("cos", vec![sum]),
+                                        ),
+                                        num(2),
+                                    )
+                                }
+                                ("sin", "cos") | ("cos", "sin") => {
+                                    if a == b {
+                                        bin(
+                                            BinOp::Div,
+                                            call("sin", vec![bin(BinOp::Mul, num(2), a)]),
+                                            num(2),
+                                        )
+                                    } else {
+                                        let sum = simplify(&bin(BinOp::Add, a.clone(), b.clone()))?;
+                                        let diff = simplify(&bin(BinOp::Sub, a, b))?;
+                                        bin(
+                                            BinOp::Div,
+                                            bin(
+                                                BinOp::Add,
+                                                call("sin", vec![sum]),
+                                                call("sin", vec![diff]),
+                                            ),
+                                            num(2),
+                                        )
+                                    }
+                                }
+                                _ => return Ok(bin(BinOp::Mul, l, r)),
+                            };
+                            return Ok(result);
                         }
                     }
-                    // Power combining: x^a * x^b -> x^(a+b), and
-                    // x * x^a -> x^(a+1).
+                    // sqrt(u) * sqrt(u) -> u.
+                    if let (Expr::Call { name: n1, args: a1 }, Expr::Call { name: n2, args: a2 }) =
+                        (&l, &r)
+                    {
+                        if n1 == "sqrt" && n2 == "sqrt" && a1.len() == 1 && a1 == a2 {
+                            return Ok(a1[0].clone());
+                        }
+                    }
+                    // Power combining for any exponents: x^a * x^b
+                    // -> x^(a+b), and x * x^a -> x^(a+1).
                     if let (Some(base), Some(e1), Some(base2), Some(e2)) =
                         (pow_base(&l), pow_exp(&l), pow_base(&r), pow_exp(&r))
                     {
                         if base == base2 {
-                            if let (Some(a), Some(b)) = (is_number(&e1), is_number(&e2)) {
-                                return Ok(bin(BinOp::Pow, base.clone(), rat(a.add(&b)?)));
-                            }
+                            let combined = simplify(&bin(BinOp::Add, e1, e2))?;
+                            return Ok(bin(BinOp::Pow, base.clone(), combined));
                         }
                     }
                     Ok(bin(BinOp::Mul, l, r))
+                }
+                BinOp::Add
+                    if matches!(&l, Expr::Matrix(m) if is_zero_matrix(m))
+                        && matches!(r, Expr::Matrix(_)) =>
+                {
+                    Ok(r)
+                }
+                BinOp::Add
+                    if matches!(&r, Expr::Matrix(m) if is_zero_matrix(m))
+                        && matches!(l, Expr::Matrix(_)) =>
+                {
+                    Ok(l)
                 }
                 BinOp::Add if is_zero(&l) => Ok(r),
                 BinOp::Add if is_zero(&r) => Ok(l),
@@ -1712,6 +2142,12 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
         }
         Expr::Call { name, args } => {
             let args: Vec<Expr> = args.iter().map(simplify).collect::<Result<_, _>>()?;
+            if let Some(folded) = fold_transcendental(name, &args) {
+                return Ok(folded);
+            }
+            if name == "complex" && args.len() == 2 && is_zero(&args[1]) {
+                return Ok(args[0].clone());
+            }
             // Trig addition formulas: sin(a +/- b), cos(a +/- b).
             if matches!(name.as_str(), "sin" | "cos") && args.len() == 1 {
                 if let Expr::BinOp { op, lhs, rhs } = &args[0] {
@@ -1814,6 +2250,9 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
                         if let Some((k, m)) = sqrt_rational(&n) {
                             if rational_is_one(&m) {
                                 return Ok(rat(k));
+                            }
+                            if rational_is_one(&k) {
+                                return Ok(call("sqrt", vec![rat(m)]));
                             }
                             return Ok(bin(BinOp::Mul, rat(k), call("sqrt", vec![rat(m)])));
                         }
@@ -2771,6 +3210,82 @@ mod tests {
         assert_eq!(simplify(&p("25_C")).unwrap().to_string(), "5963/20_K");
         assert_eq!(simplify(&p("2_cm")).unwrap().to_string(), "1/50_m");
         assert_eq!(simplify(&p("1_km / 1_h")).unwrap().to_string(), "5/18_m/s");
+    }
+
+    #[test]
+    fn simplify_new_gap_behaviours() {
+        // Constant folding for transcendental calls.
+        assert_eq!(simplify(&p("sin(0)")).unwrap().to_string(), "0");
+        assert_eq!(simplify(&p("cos(pi)")).unwrap().to_string(), "-1");
+        assert_eq!(simplify(&p("exp(0)")).unwrap().to_string(), "1");
+        assert_eq!(simplify(&p("ln(1)")).unwrap().to_string(), "0");
+        assert_eq!(simplify(&p("asin(1)")).unwrap().to_string(), "pi / 2");
+        assert_eq!(simplify(&p("abs(0 - 3)")).unwrap().to_string(), "3");
+        // Rationalizing denominators.
+        assert_eq!(
+            simplify(&p("1 / sqrt(2)")).unwrap().to_string(),
+            "sqrt(2) / 2"
+        );
+        assert_eq!(
+            simplify(&p("1 / sqrt(x)")).unwrap().to_string(),
+            "sqrt(x) / x"
+        );
+        assert_eq!(
+            simplify(&p("1 / (1 + sqrt(2))")).unwrap().to_string(),
+            "(1 - sqrt(2)) / -1"
+        );
+        // Product-to-sum and sum-to-product.
+        assert_eq!(
+            simplify(&p("sin(2 * x) * sin(3 * x)")).unwrap().to_string(),
+            "(cos(-1 * x) - cos(5 * x)) / 2"
+        );
+        assert_eq!(
+            simplify(&p("cos(2 * x) * cos(3 * x)")).unwrap().to_string(),
+            "(cos(-1 * x) + cos(5 * x)) / 2"
+        );
+        assert_eq!(
+            simplify(&p("sin(2 * x) * cos(3 * x)")).unwrap().to_string(),
+            "(sin(5 * x) + sin(-1 * x)) / 2"
+        );
+        assert_eq!(
+            simplify(&p("sin(x) + sin(y)")).unwrap().to_string(),
+            "2 * (sin((x + y) / 2) * cos((x - y) / 2))"
+        );
+        assert_eq!(
+            simplify(&p("cos(x) + cos(y)")).unwrap().to_string(),
+            "2 * (cos((x + y) / 2) * cos((x - y) / 2))"
+        );
+        // General power combining.
+        assert_eq!(
+            simplify(&p("x ^ a * x ^ b")).unwrap().to_string(),
+            "x ^ (a + b)"
+        );
+        // Partial fractions.
+        assert_eq!(
+            simplify(&p("1 / (x ^ 2 - 1)")).unwrap().to_string(),
+            "1/2 / (x - 1) - 1/2 / (x + 1)"
+        );
+        // Symbolic complex arithmetic.
+        assert_eq!(
+            simplify(&p("complex(x, y) + complex(1, 2)"))
+                .unwrap()
+                .to_string(),
+            "complex(x + 1, y + 2)"
+        );
+        assert_eq!(
+            simplify(&p("complex(1, 2) * complex(x, y)"))
+                .unwrap()
+                .to_string(),
+            "complex(x - 2 * y, y + 2 * x)"
+        );
+        assert_eq!(simplify(&p("complex(x, 0)")).unwrap().to_string(), "x");
+        // Matrix identity.
+        assert_eq!(
+            simplify(&p("[[1, 0], [0, 1]] * [[1, 2], [3, 4]]"))
+                .unwrap()
+                .to_string(),
+            "[[1, 2], [3, 4]]"
+        );
     }
 
     #[test]

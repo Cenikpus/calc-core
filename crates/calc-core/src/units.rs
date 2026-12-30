@@ -144,22 +144,21 @@ pub fn parse_compound(unit: &str) -> Option<(BTreeMap<String, i32>, Rational)> {
 pub fn format_compound(exponents: &BTreeMap<String, i32>) -> Option<String> {
     let mut numerator: Vec<String> = Vec::new();
     let mut denominator: Vec<String> = Vec::new();
-    let push =
-        |name: &str, e: i32, numerator: &mut Vec<String>, denominator: &mut Vec<String>| {
-            if e > 0 {
-                numerator.push(if e == 1 {
-                    name.to_string()
-                } else {
-                    format!("{name}^{e}")
-                });
-            } else if e < 0 {
-                denominator.push(if e == -1 {
-                    name.to_string()
-                } else {
-                    format!("{name}^{}", -e)
-                });
-            }
-        };
+    let push = |name: &str, e: i32, numerator: &mut Vec<String>, denominator: &mut Vec<String>| {
+        if e > 0 {
+            numerator.push(if e == 1 {
+                name.to_string()
+            } else {
+                format!("{name}^{e}")
+            });
+        } else if e < 0 {
+            denominator.push(if e == -1 {
+                name.to_string()
+            } else {
+                format!("{name}^{}", -e)
+            });
+        }
+    };
     for base in BASE_ORDER {
         if let Some(&e) = exponents.get(base) {
             push(base, e, &mut numerator, &mut denominator);
