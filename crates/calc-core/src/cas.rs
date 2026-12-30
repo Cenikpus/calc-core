@@ -3060,7 +3060,7 @@ fn radicand_pattern(inner: &Expr, var: &str) -> Option<(RadKind, Rational)> {
         return None;
     }
     let is_var_sq = |e: &Expr| {
-        matches!(e.as_ref(), Expr::BinOp { op: BinOp::Pow, lhs, rhs }
+        matches!(e, Expr::BinOp { op: BinOp::Pow, lhs, rhs }
             if matches!(lhs.as_ref(), Expr::Variable(n) if n == var)
                 && matches!(rhs.as_ref(), Expr::Number(r) if r.to_string() == "2"))
     };
