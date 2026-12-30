@@ -50,6 +50,8 @@ pub struct CalcApp {
     pub plots: Vec<PlotEntry>,
     pub cas_input: String,
     pub cas_result: String,
+    pub cas_result_expr: Option<Expr>,
+    pub typeset_math: bool,
     pub cas_var: String,
     pub series_center: String,
     pub series_terms: String,
@@ -76,6 +78,8 @@ impl Default for CalcApp {
             plots: Vec::new(),
             cas_input: String::new(),
             cas_result: String::new(),
+            cas_result_expr: None,
+            typeset_math: true,
             cas_var: "x".to_string(),
             series_center: "0".to_string(),
             series_terms: "4".to_string(),
@@ -1621,6 +1625,15 @@ impl CalcApp {
             ui.text_edit_singleline(&mut self.series_terms);
         });
         ui.horizontal(|ui| {
+            ui.checkbox(&mut self.typeset_math, "typeset");
+            if ui.button("LaTeX").clicked() {
+                if let Some(expr) = &self.cas_result_expr {
+                    self.cas_result = expr.to_latex();
+                    self.typeset_math = false;
+                }
+            }
+        });
+        ui.horizontal(|ui| {
             if ui.button("d/dx").clicked() {
                 self.cas_op(0);
             }
@@ -1639,6 +1652,7 @@ impl CalcApp {
         });
         ui.horizontal(|ui| {
             if ui.button("ineq").clicked() {
+                self.cas_result_expr = None;
                 let solved = match split_inequality(&self.cas_input) {
                     Some((lhs, rel, rhs)) => parser::parse(&lhs)
                         .and_then(|l| parser::parse(&rhs).map(|r| (l, rel, r)))
@@ -1671,6 +1685,7 @@ impl CalcApp {
                 }
             }
             if ui.button("solve").clicked() {
+                self.cas_result_expr = None;
                 let solved = match split_equation(&self.cas_input) {
                     Some((lhs, rhs)) => parser::parse(&lhs)
                         .and_then(|l| parser::parse(&rhs).map(|r| (l, r)))
@@ -1704,6 +1719,7 @@ impl CalcApp {
             ];
             for (label, point, dir) in limits {
                 if ui.button(label).clicked() {
+                    self.cas_result_expr = None;
                     match parser::parse(&self.cas_input).and_then(|e| {
                         cas::limit_directional(
                             &e,
@@ -1729,11 +1745,23 @@ impl CalcApp {
                         self.calc.ctx.angle_mode,
                     )
                 }) {
-                    Ok(s) => self.cas_result = format!("{} + ...", s),
-                    Err(e) => self.cas_result = format!("Error: {e}"),
+                    Ok(s) => {
+                        self.cas_result_expr = Some(s.clone());
+                        self.cas_result = format!("{} + ...", s);
+                    }
+                    Err(e) => {
+                        self.cas_result_expr = None;
+                        self.cas_result = format!("Error: {e}");
+                    }
                 }
             }
         });
+        if self.typeset_math {
+            if let Some(expr) = &self.cas_result_expr {
+                crate::math_render::draw_math(ui, expr);
+                return;
+            }
+        }
         ui.label(&self.cas_result);
     }
 
@@ -1765,6 +1793,10 @@ impl CalcApp {
             3 => cas::expand(&parsed),
             4 => cas::factor(&parsed),
             _ => unreachable!(),
+        };
+        self.cas_result_expr = match &result {
+            Ok(e) => Some(e.clone()),
+            Err(_) => None,
         };
         self.cas_result = result
             .map(|e| e.to_string())
