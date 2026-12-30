@@ -1720,6 +1720,19 @@ fn is_zero_matrix(m: &[Vec<Expr>]) -> bool {
     !m.is_empty() && m.iter().all(|row| row.iter().all(is_zero))
 }
 
+fn div_parts(e: &Expr) -> Option<(&Expr, &Expr)> {
+    if let Expr::BinOp {
+        op: BinOp::Div,
+        lhs,
+        rhs,
+    } = e
+    {
+        Some((&**lhs, &**rhs))
+    } else {
+        None
+    }
+}
+
 pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
     match expr {
         Expr::BinOp {
@@ -1943,6 +1956,30 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
                         if is_identity_matrix(m) {
                             return Ok(other.clone());
                         }
+                    }
+                    // Combine products involving quotients:
+                    // (a/b)*(c/d) -> (a*c)/(b*d), (a/b)*c -> (a*c)/b.
+                    // (numerator, denominator) when `e` is a quotient.
+                    if let (Some((a, b)), Some((c, d))) = (div_parts(&l), div_parts(&r)) {
+                        return simplify(&bin(
+                            BinOp::Div,
+                            bin(BinOp::Mul, a.clone(), c.clone()),
+                            bin(BinOp::Mul, b.clone(), d.clone()),
+                        ));
+                    }
+                    if let Some((a, b)) = div_parts(&l) {
+                        return simplify(&bin(
+                            BinOp::Div,
+                            bin(BinOp::Mul, a.clone(), r.clone()),
+                            b.clone(),
+                        ));
+                    }
+                    if let Some((a, b)) = div_parts(&r) {
+                        return simplify(&bin(
+                            BinOp::Div,
+                            bin(BinOp::Mul, l.clone(), a.clone()),
+                            b.clone(),
+                        ));
                     }
                     // Product-to-sum for trig functions. The result is
                     // returned directly (not re-simplified) so the
@@ -2481,7 +2518,117 @@ pub fn integrate(expr: &Expr, var: &str) -> Result<Expr, CalcError> {
     simplify(&result)
 }
 
+/// General substitution for `f(u) * du/dx`: when one factor is a
+/// function of an inner expression `u` and the other factor is a
+/// constant multiple of `du/dx`, integrate `f` with respect to `u`
+/// and substitute back.
+fn try_substitution(
+    l: &Expr,
+    r: &Expr,
+    var: &str,
+    depth: usize,
+) -> Result<Option<Expr>, CalcError> {
+    for (outer, other) in [(l, r), (r, l)] {
+        let (inner, base) = match outer {
+            Expr::Call { name, args } if args.len() == 1 => {
+                (args[0].clone(), call(name, vec![vexpr(var)]))
+            }
+            Expr::BinOp {
+                op: BinOp::Pow,
+                lhs,
+                rhs,
+            } => {
+                if let Some((p, q)) = is_number(rhs).and_then(|r| rational_parts(&r)) {
+                    if q == 1 && (1..=64).contains(&p) {
+                        (
+                            (**lhs).clone(),
+                            bin(BinOp::Pow, vexpr(var), (**rhs).clone()),
+                        )
+                    } else {
+                        continue;
+                    }
+                } else {
+                    continue;
+                }
+            }
+            _ => continue,
+        };
+        let du = simplify(&differentiate_inner(&inner, var)?)?;
+        // other == c * du, comparing (coefficient, base) pairs.
+        let (dc, dbase) = split_term(&du);
+        if rational_is_zero(&dc) {
+            continue;
+        }
+        let (oc, obase) = split_term(other);
+        if dbase != obase {
+            continue;
+        }
+        let c = oc.div(&dc)?;
+        if rational_is_zero(&c) {
+            continue;
+        }
+        let antiderivative = integrate_inner_d(&base, var, depth + 1)?;
+        let substituted = substitute_var(&antiderivative, var, &inner);
+        return Ok(Some(if rational_is_one(&c) {
+            substituted
+        } else {
+            bin(BinOp::Div, substituted, rat(c))
+        }));
+    }
+    Ok(None)
+}
+
+/// Integration by parts for `u * dv` where `u` is a polynomial in
+/// `var` and `dv` is a single-argument call: `u*V - int(V * du)`.
+/// The derivative lowers the polynomial degree, so recursion ends.
+fn try_by_parts(l: &Expr, r: &Expr, var: &str, depth: usize) -> Result<Option<Expr>, CalcError> {
+    if depth >= 6 {
+        return Ok(None);
+    }
+    for (u, dv) in [(l, r), (r, l)] {
+        // One side must be a polynomial in var (its antiderivative
+        // or derivative is then straightforward); the other may be
+        // any integrable expression.
+        let u_poly = matches!(poly_from_expr(u), Ok(Some(p)) if p.var == var && p.degree() >= 1);
+        let dv_poly = matches!(poly_from_expr(dv), Ok(Some(p)) if p.var == var && p.degree() >= 1);
+        if !u_poly && !dv_poly {
+            continue;
+        }
+        if !u_poly && !matches!(u, Expr::Call { .. } | Expr::Neg(_)) {
+            continue;
+        }
+        let (dv, dv_sign) = match dv {
+            Expr::Neg(inner) if matches!(inner.as_ref(), Expr::Call { args, .. } if args.len() == 1) => {
+                (&**inner, -1.0)
+            }
+            Expr::Call { args, .. } if args.len() == 1 => (dv, 1.0),
+            _ => (dv, 1.0),
+        };
+        let Ok(mut v) = integrate_inner_d(dv, var, depth + 1) else {
+            continue;
+        };
+        if dv_sign < 0.0 {
+            v = neg(v);
+        }
+        let Ok(du) = differentiate_inner(u, var).and_then(|d| simplify(&d)) else {
+            continue;
+        };
+        // Simplify V*du first: e.g. (x^2/2) * (1/x) becomes x/2.
+        let inner_expr = simplify(&bin(BinOp::Mul, v.clone(), du.clone()))
+            .unwrap_or_else(|_| bin(BinOp::Mul, v.clone(), du.clone()));
+        let Ok(inner) = integrate_inner_d(&inner_expr, var, depth + 1) else {
+            continue;
+        };
+        return Ok(Some(bin(BinOp::Sub, bin(BinOp::Mul, u.clone(), v), inner)));
+    }
+    Ok(None)
+}
+
 fn integrate_inner(expr: &Expr, var: &str) -> Result<Expr, CalcError> {
+    integrate_inner_d(expr, var, 0)
+}
+
+fn integrate_inner_d(expr: &Expr, var: &str, depth: usize) -> Result<Expr, CalcError> {
     match expr {
         Expr::Number(_) => Ok(bin(BinOp::Mul, expr.clone(), vexpr(var))),
         Expr::Variable(name) => {
@@ -2492,15 +2639,15 @@ fn integrate_inner(expr: &Expr, var: &str) -> Result<Expr, CalcError> {
             }
         }
         Expr::Constant(_) => Ok(bin(BinOp::Mul, expr.clone(), vexpr(var))),
-        Expr::Neg(inner) => Ok(neg(integrate_inner(inner, var)?)),
+        Expr::Neg(inner) => Ok(neg(integrate_inner_d(inner, var, depth)?)),
         Expr::BinOp {
             op: BinOp::Add,
             lhs,
             rhs,
         } => Ok(bin(
             BinOp::Add,
-            integrate_inner(lhs, var)?,
-            integrate_inner(rhs, var)?,
+            integrate_inner_d(lhs, var, depth)?,
+            integrate_inner_d(rhs, var, depth)?,
         )),
         Expr::BinOp {
             op: BinOp::Sub,
@@ -2508,8 +2655,8 @@ fn integrate_inner(expr: &Expr, var: &str) -> Result<Expr, CalcError> {
             rhs,
         } => Ok(bin(
             BinOp::Sub,
-            integrate_inner(lhs, var)?,
-            integrate_inner(rhs, var)?,
+            integrate_inner_d(lhs, var, depth)?,
+            integrate_inner_d(rhs, var, depth)?,
         )),
         Expr::BinOp {
             op: BinOp::Mul,
@@ -2517,13 +2664,25 @@ fn integrate_inner(expr: &Expr, var: &str) -> Result<Expr, CalcError> {
             rhs,
         } => {
             // Constant multiple: integrate one side, keep the constant.
-            if let Some(c) = is_number(lhs) {
-                let _ = c;
-                return Ok(bin(BinOp::Mul, (**lhs).clone(), integrate_inner(rhs, var)?));
+            if const_value(lhs).is_some() {
+                return Ok(bin(
+                    BinOp::Mul,
+                    (**lhs).clone(),
+                    integrate_inner_d(rhs, var, depth)?,
+                ));
             }
-            if let Some(c) = is_number(rhs) {
-                let _ = c;
-                return Ok(bin(BinOp::Mul, (**rhs).clone(), integrate_inner(lhs, var)?));
+            if const_value(rhs).is_some() {
+                return Ok(bin(
+                    BinOp::Mul,
+                    (**rhs).clone(),
+                    integrate_inner_d(lhs, var, depth)?,
+                ));
+            }
+            if let Some(simplified) = try_substitution(lhs, rhs, var, depth)? {
+                return Ok(simplified);
+            }
+            if let Some(simplified) = try_by_parts(lhs, rhs, var, depth)? {
+                return Ok(simplified);
             }
             Err(CalcError::Unsupported(format!(
                 "integration of product: {expr}"
@@ -2599,6 +2758,37 @@ fn integrate_inner(expr: &Expr, var: &str) -> Result<Expr, CalcError> {
                     call("atan", vec![vexpr(var)]),
                 ));
             }
+            // numerator / numeric constant: integrate the numerator, then divide.
+            if let Some(c) = const_value(rhs) {
+                return Ok(bin(BinOp::Div, integrate_inner_d(lhs, var, depth)?, rat(c)));
+            }
+            // const / (var +/- const) and const / var: c * ln(denominator).
+            if let Some(c) = is_number(lhs) {
+                if let Expr::BinOp { op, lhs: d, rhs: e } = &**rhs {
+                    if matches!(op, BinOp::Add | BinOp::Sub) {
+                        let linear = matches!(d.as_ref(), Expr::Variable(n) if n == var)
+                            && is_number(e).is_some()
+                            || matches!(e.as_ref(), Expr::Variable(n) if n == var)
+                                && is_number(d).is_some();
+                        if linear {
+                            return Ok(if rational_is_one(&c) {
+                                call("ln", vec![(**rhs).clone()])
+                            } else {
+                                bin(BinOp::Mul, rat(c), call("ln", vec![(**rhs).clone()]))
+                            });
+                        }
+                    }
+                }
+            }
+            // Partial fractions: decompose p(x)/q(x) (deg q >= 2),
+            // then integrate each linear term.
+            if let (Ok(Some(p)), Ok(Some(q))) = (poly_from_expr(lhs), poly_from_expr(rhs)) {
+                if q.var == var && q.degree() >= 2 && p.degree() < q.degree() {
+                    if let Ok(Some(decomposed)) = partial_fractions(lhs, rhs) {
+                        return integrate_inner_d(&decomposed, var, depth + 1);
+                    }
+                }
+            }
             Err(CalcError::Unsupported(format!(
                 "integration of quotient: {expr}"
             )))
@@ -2614,7 +2804,8 @@ fn integrate_inner(expr: &Expr, var: &str) -> Result<Expr, CalcError> {
             if !matches!(args[0], Expr::Variable(ref n) if n == var) {
                 if let Some((a, _b)) = linear_argument(&args[0], var) {
                     if matches!(name.as_str(), "sin" | "cos" | "exp") {
-                        let inner = integrate_inner(&call(name, vec![vexpr(var)]), var)?;
+                        let inner =
+                            integrate_inner_d(&call(name, vec![vexpr(var)]), var, depth + 1)?;
                         // Substitute u = a*var + b into F(u), then
                         // divide by a.
                         let substituted = substitute_var(&inner, var, &args[0]);
@@ -2663,6 +2854,122 @@ fn poly_value_to_value(r: &Rational) -> Value {
     Value::Rational(r.clone())
 }
 
+fn rational_to_f64(r: &Rational) -> f64 {
+    r.to_real(Precision::Double).to_f64_lossy()
+}
+
+/// Numeric constant value of a `Number`, `-Number`, or `p / q`
+/// expression, as an exact rational.
+fn const_value(e: &Expr) -> Option<Rational> {
+    match e {
+        Expr::Number(r) => Some(r.clone()),
+        Expr::Neg(inner) => const_value(inner).map(|r| r.neg()),
+        Expr::BinOp {
+            op: BinOp::Div,
+            lhs,
+            rhs,
+        } => Some(const_value(lhs)?.div(&const_value(rhs)?).ok()?),
+        _ => None,
+    }
+}
+
+/// Closed-form solutions of `f(a*var + b) = c` for trig/exp/ln
+/// functions, restricted to the principal range ([0, 2π) for
+/// sin/cos, [0, π) for tan). Returns `Some` (possibly empty) when
+/// the equation matches the pattern, `None` otherwise.
+fn solve_trig_exp(expr: &Expr, var: &str) -> Option<Vec<Value>> {
+    let (name, arg, c) = match expr {
+        Expr::Call { name, args } if args.len() == 1 => (name.clone(), args[0].clone(), 0.0),
+        Expr::Neg(inner) => match &**inner {
+            Expr::Call { name, args } if args.len() == 1 => (name.clone(), args[0].clone(), 0.0),
+            _ => return None,
+        },
+        Expr::BinOp { op, lhs, rhs } => {
+            let (call_side, number_side, sign) = match op {
+                BinOp::Sub if matches!(lhs.as_ref(), Expr::Call { .. }) => (lhs, rhs, 1.0),
+                BinOp::Sub if matches!(rhs.as_ref(), Expr::Call { .. }) => (rhs, lhs, 1.0),
+                BinOp::Add if matches!(lhs.as_ref(), Expr::Call { .. }) => (lhs, rhs, -1.0),
+                BinOp::Add if matches!(rhs.as_ref(), Expr::Call { .. }) => (rhs, lhs, -1.0),
+                _ => return None,
+            };
+            let Expr::Call { name, args } = &**call_side else {
+                return None;
+            };
+            if args.len() != 1 {
+                return None;
+            }
+            let c = rational_to_f64(&const_value(number_side)?) * sign;
+            (name.clone(), args[0].clone(), c)
+        }
+        _ => return None,
+    };
+    if !matches!(name.as_str(), "sin" | "cos" | "tan" | "exp" | "ln") {
+        return None;
+    }
+    let (a, b_expr) = linear_argument(&arg, var)?;
+    let b = rational_to_f64(&is_number(&b_expr)?);
+    let a = rational_to_f64(&a);
+    if a == 0.0 {
+        return None;
+    }
+    let pi = std::f64::consts::PI;
+    let mut u_solutions: Vec<f64> = match name.as_str() {
+        "sin" => {
+            if c.abs() > 1.0 {
+                return Some(Vec::new());
+            }
+            let alpha = c.asin();
+            vec![alpha, pi - alpha]
+        }
+        "cos" => {
+            if c.abs() > 1.0 {
+                return Some(Vec::new());
+            }
+            let alpha = c.acos();
+            let mut v = vec![alpha];
+            if alpha != 0.0 && alpha != pi {
+                v.push(2.0 * pi - alpha);
+            }
+            v
+        }
+        "tan" => {
+            let mut v = c.atan();
+            if v < 0.0 {
+                v += pi;
+            }
+            vec![v]
+        }
+        "exp" => {
+            if c <= 0.0 {
+                return Some(Vec::new());
+            }
+            vec![c.ln()]
+        }
+        "ln" => vec![c.exp()],
+        _ => unreachable!(),
+    };
+    // Normalize sin solutions into [0, 2π).
+    if name == "sin" {
+        u_solutions.retain_mut(|u| {
+            if *u < 0.0 {
+                *u += 2.0 * pi;
+            }
+            *u < 2.0 * pi
+        });
+    }
+    let mut roots: Vec<Value> = u_solutions
+        .into_iter()
+        .filter_map(|u| Real::from_f64((u - b) / a, Precision::DEFAULT).ok())
+        .map(Value::Real)
+        .collect();
+    roots.sort_by(|x, y| {
+        value_to_f64(x)
+            .partial_cmp(&value_to_f64(y))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    Some(roots)
+}
+
 pub fn solve(expr: &Expr, var: &str) -> Result<Vec<Value>, CalcError> {
     // A constant expression has either no solutions or infinitely many.
     if let Some(r) = is_number(expr) {
@@ -2705,6 +3012,9 @@ pub fn solve(expr: &Expr, var: &str) -> Result<Vec<Value>, CalcError> {
             });
             return Ok(out);
         }
+    }
+    if let Some(roots) = solve_trig_exp(expr, var) {
+        return Ok(roots);
     }
     let vp = Viewport {
         xmin: -10.0,
@@ -3348,7 +3658,63 @@ mod tests {
         assert!((eval_num(&i, "x", 1.0) - (-1.0f64.cos())).abs() < 1e-12);
         let i = integrate(&p("1 / x"), "x").unwrap();
         assert_eq!(i.to_string(), "ln(x)");
-        assert!(integrate(&p("x * sin(x)"), "x").is_err());
+        let i = integrate(&p("x * sin(x)"), "x").unwrap();
+        assert!((eval_num(&i, "x", 1.0) - (-1.0f64.cos() + 1.0f64.sin())).abs() < 1e-12);
+    }
+
+    #[test]
+    fn integrate_substitution_and_by_parts() {
+        // Substitution: d/dx(x^2) = 2x.
+        let i = integrate(&p("2 * x * cos(x ^ 2)"), "x").unwrap();
+        assert!((eval_num(&i, "x", 1.0) - 1.0f64.sin()).abs() < 1e-12);
+        let i = integrate(&p("2 * x * (x ^ 2 + 1) ^ 3"), "x").unwrap();
+        assert!((eval_num(&i, "x", 1.0) - 4.0).abs() < 1e-12);
+        // By parts: int x sin(x) = -x cos(x) + sin(x).
+        let i = integrate(&p("x * sin(x)"), "x").unwrap();
+        assert!((eval_num(&i, "x", 1.0) - (-1.0f64.cos() + 1.0f64.sin())).abs() < 1e-12);
+        let i = integrate(&p("x ^ 2 * sin(x)"), "x").unwrap();
+        assert!((eval_num(&i, "x", 1.0) - (1.0f64.cos() + 2.0 * 1.0f64.sin())).abs() < 1e-12);
+        let i = integrate(&p("x * ln(x)"), "x").unwrap();
+        assert!((eval_num(&i, "x", 2.0) - (2.0 * 2.0f64.ln() - 1.0)).abs() < 1e-12);
+        // Partial fractions: int dx/(x^2 - 1) = 1/2 ln|x-1| - 1/2 ln|x+1|.
+        let i = integrate(&p("1 / (x ^ 2 - 1)"), "x").unwrap();
+        assert!(
+            (eval_num(&i, "x", 2.0) - (0.5 * (1.0f64.ln()) - 0.5 * (3.0f64.ln()))).abs() < 1e-12
+        );
+    }
+
+    #[test]
+    fn solve_closed_form_trig_exp() {
+        // Closed form returns the principal solutions only (the
+        // numeric scan would return every root in [-10, 10]).
+        let roots = solve(&p("sin(x) - 1 / 2"), "x").unwrap();
+        assert_eq!(roots.len(), 2);
+        assert!((value_to_f64(&roots[0]) - std::f64::consts::FRAC_PI_6).abs() < 1e-9);
+        assert!(
+            (value_to_f64(&roots[1]) - (std::f64::consts::PI - std::f64::consts::FRAC_PI_6)).abs()
+                < 1e-9
+        );
+        let roots = solve(&p("cos(x)"), "x").unwrap();
+        assert_eq!(roots.len(), 2);
+        assert!((value_to_f64(&roots[0]) - std::f64::consts::FRAC_PI_2).abs() < 1e-9);
+        assert!((value_to_f64(&roots[1]) - 3.0 * std::f64::consts::FRAC_PI_2).abs() < 1e-9);
+        let roots = solve(&p("tan(x) - 1"), "x").unwrap();
+        assert_eq!(roots.len(), 1);
+        assert!((value_to_f64(&roots[0]) - std::f64::consts::FRAC_PI_4).abs() < 1e-9);
+        // exp(x) = 2 -> ln(2); ln(x) = 1 -> e.
+        let roots = solve(&p("exp(x) - 2"), "x").unwrap();
+        assert_eq!(roots.len(), 1);
+        assert!((value_to_f64(&roots[0]) - 2.0f64.ln()).abs() < 1e-9);
+        let roots = solve(&p("ln(x) - 1"), "x").unwrap();
+        assert_eq!(roots.len(), 1);
+        assert!((value_to_f64(&roots[0]) - std::f64::consts::E).abs() < 1e-9);
+        // Linear argument: sin(2x) = 1/2 -> x = pi/12 and 5pi/12.
+        let roots = solve(&p("sin(2 * x) - 1 / 2"), "x").unwrap();
+        assert_eq!(roots.len(), 2);
+        assert!((value_to_f64(&roots[0]) - std::f64::consts::PI / 12.0).abs() < 1e-9);
+        assert!((value_to_f64(&roots[1]) - 5.0 * std::f64::consts::PI / 12.0).abs() < 1e-9);
+        // No solutions: sin(x) = 2.
+        assert!(solve(&p("sin(x) - 2"), "x").unwrap().is_empty());
     }
 
     #[test]
