@@ -1677,9 +1677,9 @@ impl CalcApp {
             ];
             for (label, point, dir) in limits {
                 if ui.button(label).clicked() {
-                    match parser::parse(&self.cas_input)
-                        .and_then(|e| cas::limit_directional(&e, "x", point, dir))
-                    {
+                    match parser::parse(&self.cas_input).and_then(|e| {
+                        cas::limit_directional(&e, "x", point, dir, self.calc.ctx.angle_mode)
+                    }) {
                         Ok(v) => self.cas_result = v.to_string(),
                         Err(e) => self.cas_result = format!("Error: {e}"),
                     }

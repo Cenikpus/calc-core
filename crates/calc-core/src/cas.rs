@@ -5812,14 +5812,20 @@ pub enum LimitDirection {
 }
 
 pub fn limit(expr: &Expr, var: &str, point: f64) -> Result<Value, CalcError> {
-    limit_directional(expr, var, point, LimitDirection::TwoSided)
+    limit_directional(
+        expr,
+        var,
+        point,
+        LimitDirection::TwoSided,
+        AngleMode::Radians,
+    )
 }
 
-/// Evaluate `f(var)` at `var = x` in radians.
-fn eval_at_var(expr: &Expr, var: &str, x: f64) -> Option<f64> {
+/// Evaluate `f(var)` at `var = x` under the given angle mode.
+fn eval_at_var(expr: &Expr, var: &str, x: f64, angle: AngleMode) -> Option<f64> {
     let mut b = HashMap::new();
     b.insert(var.to_string(), x);
-    eval_f64(expr, &b, AngleMode::Radians).ok()
+    eval_f64(expr, &b, angle).ok()
 }
 
 /// Exact limits of the form `(1 + a/x)^(x/a)` and `(1 + a*x)^(1/x)`,
@@ -5935,6 +5941,7 @@ pub fn limit_directional(
     var: &str,
     point: f64,
     dir: LimitDirection,
+    angle: AngleMode,
 ) -> Result<Value, CalcError> {
     // Limits at infinity via the substitution var = 1/t.
     if point.is_infinite() {
@@ -5953,13 +5960,14 @@ pub fn limit_directional(
             } else {
                 LimitDirection::Left
             },
+            angle,
         );
     }
     if let Some(v) = exact_limit_pattern(expr, var, point, dir) {
         return Ok(v);
     }
     // Direct substitution when defined at the point.
-    if let Some(v) = eval_at_var(expr, var, point) {
+    if let Some(v) = eval_at_var(expr, var, point, angle) {
         if v.is_finite() {
             return Ok(Value::Real(Real::from_f64(v, Precision::DEFAULT)?));
         }
@@ -5975,17 +5983,19 @@ pub fn limit_directional(
         else {
             break;
         };
-        let (Some(n), Some(d)) = (eval_at_var(lhs, var, point), eval_at_var(rhs, var, point))
-        else {
+        let (Some(n), Some(d)) = (
+            eval_at_var(lhs, var, point, angle),
+            eval_at_var(rhs, var, point, angle),
+        ) else {
             break;
         };
         if !(n == 0.0 && d == 0.0) {
             break;
         }
-        let dnum = differentiate(lhs, var)?;
-        let dden = differentiate(rhs, var)?;
+        let dnum = differentiate_with_angle(lhs, var, angle)?;
+        let dden = differentiate_with_angle(rhs, var, angle)?;
         current = bin(BinOp::Div, dnum, dden);
-        if let Some(v) = eval_at_var(&current, var, point) {
+        if let Some(v) = eval_at_var(&current, var, point, angle) {
             if v.is_finite() {
                 return Ok(Value::Real(Real::from_f64(v, Precision::DEFAULT)?));
             }
@@ -5998,7 +6008,7 @@ pub fn limit_directional(
     let sample = |side: f64| -> Vec<Option<f64>> {
         deltas
             .iter()
-            .map(|&d| eval_at_var(expr, var, point + side * d))
+            .map(|&d| eval_at_var(expr, var, point + side * d, angle))
             .collect()
     };
     let converge = |vals: &[Option<f64>]| -> Option<f64> {
@@ -7585,9 +7595,23 @@ mod tests {
         let v = limit(&p("(x - sin(x)) / x ^ 3"), "x", 0.0).unwrap();
         assert!((value_to_f64(&v) - 1.0 / 6.0).abs() < 1e-6);
         // One-sided infinities.
-        let v = limit_directional(&p("1 / x"), "x", 0.0, LimitDirection::Right).unwrap();
+        let v = limit_directional(
+            &p("1 / x"),
+            "x",
+            0.0,
+            LimitDirection::Right,
+            AngleMode::Radians,
+        )
+        .unwrap();
         assert!(matches!(&v, Value::Text(s) if s == "inf"));
-        let v = limit_directional(&p("1 / x"), "x", 0.0, LimitDirection::Left).unwrap();
+        let v = limit_directional(
+            &p("1 / x"),
+            "x",
+            0.0,
+            LimitDirection::Left,
+            AngleMode::Radians,
+        )
+        .unwrap();
         assert!(matches!(&v, Value::Text(s) if s == "-inf"));
         // Limit at infinity: (1 + 1/x)^x -> e.
         let v = limit_directional(
@@ -7595,18 +7619,43 @@ mod tests {
             "x",
             f64::INFINITY,
             LimitDirection::TwoSided,
+            AngleMode::Radians,
         )
         .unwrap();
         assert!((value_to_f64(&v) - std::f64::consts::E).abs() < 1e-12);
+        // Degrees mode: sin(x)/x -> pi/180.
+        let v = limit_directional(
+            &p("sin(x) / x"),
+            "x",
+            0.0,
+            LimitDirection::TwoSided,
+            AngleMode::Degrees,
+        )
+        .unwrap();
+        assert!((value_to_f64(&v) - std::f64::consts::PI / 180.0).abs() < 1e-9);
         // (1 + 2x)^(1/x) -> e^2.
         let v = limit(&p("(1 + 2 * x) ^ (1 / x)"), "x", 0.0).unwrap();
         assert!((value_to_f64(&v) - std::f64::consts::E.powi(2)).abs() < 1e-12);
         // x^x -> 1 as x -> 0+.
-        let v = limit_directional(&p("x ^ x"), "x", 0.0, LimitDirection::Right).unwrap();
+        let v = limit_directional(
+            &p("x ^ x"),
+            "x",
+            0.0,
+            LimitDirection::Right,
+            AngleMode::Radians,
+        )
+        .unwrap();
         assert!((value_to_f64(&v) - 1.0).abs() < 1e-12);
         // Divergent two-sided limit errors; one-sided 1/x^2 -> +inf.
         assert!(limit(&p("1 / x"), "x", 0.0).is_err());
-        let v = limit_directional(&p("1 / x ^ 2"), "x", 0.0, LimitDirection::Left).unwrap();
+        let v = limit_directional(
+            &p("1 / x ^ 2"),
+            "x",
+            0.0,
+            LimitDirection::Left,
+            AngleMode::Radians,
+        )
+        .unwrap();
         assert!(matches!(&v, Value::Text(s) if s == "inf"));
     }
 
