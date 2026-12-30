@@ -2125,6 +2125,20 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
                 if let Some(rationalized) = rationalize_denominator(&l, &r) {
                     return simplify(&rationalized);
                 }
+                // exp(a) / exp(b) -> exp(a - b). (Returned directly,
+                // like the product case, to avoid re-splitting.)
+                if let (Expr::Call { name: n1, args: a1 }, Expr::Call { name: n2, args: a2 }) =
+                    (&l, &r)
+                {
+                    if n1 == "exp" && n2 == "exp" && a1.len() == 1 && a2.len() == 1 {
+                        let arg = simplify(&bin(BinOp::Sub, a1[0].clone(), a2[0].clone()))?;
+                        return Ok(if const_value(&arg).is_some_and(|r| rational_is_zero(&r)) {
+                            num(1)
+                        } else {
+                            call("exp", vec![arg])
+                        });
+                    }
+                }
             }
             // Constant folding.
             if let (Some(a), Some(b)) = (is_number(&l), is_number(&r)) {
@@ -2186,6 +2200,23 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
                             bin(BinOp::Mul, l.clone(), a.clone()),
                             b.clone(),
                         ));
+                    }
+                    // exp(a) * exp(b) -> exp(a + b). Returned directly
+                    // so the exp(a + b) split in the Call arm cannot
+                    // turn it back into a product and loop.
+                    if let (Expr::Call { name: n1, args: a1 }, Expr::Call { name: n2, args: a2 }) =
+                        (&l, &r)
+                    {
+                        if n1 == "exp" && n2 == "exp" && a1.len() == 1 && a2.len() == 1 {
+                            let arg = simplify(&bin(BinOp::Add, a1[0].clone(), a2[0].clone()))?;
+                            return Ok(
+                                if const_value(&arg).is_some_and(|r| rational_is_zero(&r)) {
+                                    num(1)
+                                } else {
+                                    call("exp", vec![arg])
+                                },
+                            );
+                        }
                     }
                     // Product-to-sum for trig functions. The result is
                     // returned directly (not re-simplified) so the
@@ -2336,12 +2367,15 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
                         }
                     }
                     // (x^a)^b -> x^(a*b); (a+b)^n expands for
-                    // small integer n.
+                    // small integer n. (The power law assumes a
+                    // positive base / principal branch.)
                     if matches!(l, Expr::BinOp { op: BinOp::Pow, .. }) {
                         if let (Some(base), Some(e1)) = (pow_base(&l), pow_exp(&l)) {
-                            if let (Some(a), Some(e2)) = (is_number(&e1), is_number(&r)) {
-                                return Ok(bin(BinOp::Pow, base.clone(), rat(a.mul(&e2)?)));
-                            }
+                            return Ok(bin(
+                                BinOp::Pow,
+                                base.clone(),
+                                simplify(&bin(BinOp::Mul, e1, r.clone()))?,
+                            ));
                         }
                     }
                     if matches!(
@@ -2411,6 +2445,42 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
                         )
                     {
                         return Ok(inner_args[0].clone());
+                    }
+                }
+            }
+            // Normalize tan to sin/cos.
+            if name == "tan" && args.len() == 1 {
+                return simplify(&bin(
+                    BinOp::Div,
+                    call("sin", vec![args[0].clone()]),
+                    call("cos", vec![args[0].clone()]),
+                ));
+            }
+            // Complex helpers on complex(a, b) literals.
+            if args.len() == 1 {
+                if let Expr::Call {
+                    name: inner_name,
+                    args: inner_args,
+                } = &args[0]
+                {
+                    if inner_name == "complex" && inner_args.len() == 2 {
+                        return match name.as_str() {
+                            "re" => Ok(inner_args[0].clone()),
+                            "im" => Ok(inner_args[1].clone()),
+                            "conj" => Ok(call(
+                                "complex",
+                                vec![inner_args[0].clone(), neg(inner_args[1].clone())],
+                            )),
+                            "abs" => Ok(call(
+                                "sqrt",
+                                vec![bin(
+                                    BinOp::Add,
+                                    bin(BinOp::Pow, inner_args[0].clone(), num(2)),
+                                    bin(BinOp::Pow, inner_args[1].clone(), num(2)),
+                                )],
+                            )),
+                            _ => Ok(call(name, args)),
+                        };
                     }
                 }
             }
@@ -3230,6 +3300,10 @@ fn integrate_inner_d(expr: &Expr, var: &str, depth: usize) -> Result<Expr, CalcE
             match name.as_str() {
                 "sin" => Ok(neg(call("cos", vec![vexpr(var)]))),
                 "cos" => Ok(call("sin", vec![vexpr(var)])),
+                "tan" => Ok(call(
+                    "ln",
+                    vec![call("abs", vec![call("sin", vec![vexpr(var)])])],
+                )),
                 "exp" => Ok(call("exp", vec![vexpr(var)])),
                 "ln" => Ok(bin(
                     BinOp::Sub,
@@ -4637,6 +4711,56 @@ mod tests {
                 .unwrap()
                 .to_string(),
             "x ^ 2 + 2 * x * y + 2 * y ^ 2"
+        );
+    }
+
+    #[test]
+    fn simplify_exp_log_and_power_laws() {
+        assert_eq!(
+            simplify(&p("exp(x) * exp(y)")).unwrap().to_string(),
+            "exp(x + y)"
+        );
+        assert_eq!(
+            simplify(&p("exp(x) / exp(y)")).unwrap().to_string(),
+            "exp(x - y)"
+        );
+        assert_eq!(simplify(&p("exp(x) * exp(-x)")).unwrap().to_string(), "1");
+        assert_eq!(
+            simplify(&p("(x ^ a) ^ b")).unwrap().to_string(),
+            "x ^ (a * b)"
+        );
+        assert_eq!(
+            simplify(&p("(2 ^ x) ^ y")).unwrap().to_string(),
+            "2 ^ (x * y)"
+        );
+        assert_eq!(simplify(&p("(x ^ 2) ^ 3")).unwrap().to_string(), "x ^ 6");
+    }
+
+    #[test]
+    fn simplify_tan_normalization_and_integral() {
+        assert_eq!(
+            simplify(&p("tan(x)")).unwrap().to_string(),
+            "sin(x) / cos(x)"
+        );
+        let i = integrate(&p("tan(x)"), "x").unwrap();
+        assert!((eval_num(&i, "x", 1.0) - 1.0f64.sin().ln()).abs() < 1e-12);
+    }
+
+    #[test]
+    fn simplify_complex_helpers() {
+        assert_eq!(
+            simplify(&p("abs(complex(x, y))")).unwrap().to_string(),
+            "sqrt(x ^ 2 + y ^ 2)"
+        );
+        assert_eq!(
+            simplify(&p("conj(complex(x, y))")).unwrap().to_string(),
+            "complex(x, -y)"
+        );
+        assert_eq!(simplify(&p("re(complex(x, y))")).unwrap().to_string(), "x");
+        assert_eq!(simplify(&p("im(complex(x, y))")).unwrap().to_string(), "y");
+        assert_eq!(
+            simplify(&p("conj(complex(1, 2))")).unwrap().to_string(),
+            "complex(1, -2)"
         );
     }
 
