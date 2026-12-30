@@ -21,6 +21,7 @@ pub enum Tab {
     Graph,
     Cas,
     History,
+    Modes,
 }
 
 #[derive(Debug, Clone)]
@@ -78,6 +79,24 @@ impl Default for CalcApp {
 impl CalcApp {
     fn mark_dirty(&mut self) {
         self.dirty = true;
+    }
+
+    pub fn set_precision(&mut self, digits: u32) {
+        self.precision_digits = digits;
+        self.calc.ctx.precision = if digits == 0 {
+            Precision::Double
+        } else {
+            Precision::from_digits(digits).unwrap_or(Precision::DEFAULT)
+        };
+    }
+
+    pub fn set_angle_degrees(&mut self, degrees: bool) {
+        self.angle_degrees = degrees;
+        self.calc.ctx.angle_mode = if degrees {
+            AngleMode::Degrees
+        } else {
+            AngleMode::Radians
+        };
     }
 
     fn flush_entry(&mut self) -> bool {
@@ -261,6 +280,7 @@ impl CalcApp {
             },
             KeyAction::VarX => self.entry.push('x'),
             KeyAction::HistoryKey => self.tab = Tab::History,
+            KeyAction::Modes => self.tab = Tab::Modes,
             KeyAction::SaveKey => self.save(),
             KeyAction::LoadKey => self.load(),
             KeyAction::AppNoop(label) => {
@@ -1172,10 +1192,12 @@ impl CalcApp {
             ui.selectable_value(&mut self.tab, Tab::Graph, "Graph");
             ui.selectable_value(&mut self.tab, Tab::Cas, "CAS");
             ui.selectable_value(&mut self.tab, Tab::History, "History");
+            ui.selectable_value(&mut self.tab, Tab::Modes, "MODES");
         });
         match self.tab {
             Tab::Graph => self.graph_panel(ui),
             Tab::Cas => self.cas_panel(ui),
+            Tab::Modes => self.modes_panel(ui),
             Tab::History => {
                 for line in self.history.iter().rev() {
                     ui.label(line);
@@ -1186,6 +1208,25 @@ impl CalcApp {
             }
         }
         ui.separator();
+        ui.horizontal(|ui| {
+            ui.label("Path:");
+            ui.text_edit_singleline(&mut self.path);
+        });
+    }
+
+    fn modes_panel(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label("Angle:");
+            if ui
+                .selectable_label(!self.angle_degrees, "Radians")
+                .clicked()
+            {
+                self.set_angle_degrees(false);
+            }
+            if ui.selectable_label(self.angle_degrees, "Degrees").clicked() {
+                self.set_angle_degrees(true);
+            }
+        });
         ui.horizontal(|ui| {
             ui.label("Precision:");
             let choices = [
@@ -1200,26 +1241,9 @@ impl CalcApp {
                     .selectable_label(self.precision_digits == digits, label)
                     .clicked()
                 {
-                    self.precision_digits = digits;
-                    self.calc.ctx.precision = if digits == 0 {
-                        Precision::Double
-                    } else {
-                        Precision::from_digits(digits).unwrap_or(Precision::DEFAULT)
-                    };
+                    self.set_precision(digits);
                 }
             }
-            ui.label("Angle:");
-            ui.selectable_value(&mut self.angle_degrees, false, "Radians");
-            ui.selectable_value(&mut self.angle_degrees, true, "Degrees");
-            if self.angle_degrees != matches!(self.calc.ctx.angle_mode, AngleMode::Degrees) {
-                self.calc.ctx.angle_mode = if self.angle_degrees {
-                    AngleMode::Degrees
-                } else {
-                    AngleMode::Radians
-                };
-            }
-            ui.label("Path:");
-            ui.text_edit_singleline(&mut self.path);
         });
     }
 
@@ -1469,6 +1493,40 @@ mod tests {
             "cas_result was {:?}",
             app.cas_result
         );
+    }
+
+    #[test]
+    fn modes_key_selects_modes_tab() {
+        let mut app = CalcApp::default();
+        app.apply_key(KeyAction::Modes);
+        assert_eq!(app.tab, Tab::Modes);
+    }
+
+    #[test]
+    fn set_precision_updates_context() {
+        let mut app = CalcApp::default();
+        app.set_precision(50);
+        assert_eq!(app.precision_digits, 50);
+        assert_eq!(app.calc.ctx.precision, Precision::Digits(50));
+    }
+
+    #[test]
+    fn set_precision_zero_is_double() {
+        let mut app = CalcApp::default();
+        app.set_precision(0);
+        assert_eq!(app.precision_digits, 0);
+        assert_eq!(app.calc.ctx.precision, Precision::Double);
+    }
+
+    #[test]
+    fn set_angle_degrees_updates_context() {
+        let mut app = CalcApp::default();
+        app.set_angle_degrees(true);
+        assert!(app.angle_degrees);
+        assert_eq!(app.calc.ctx.angle_mode, AngleMode::Degrees);
+        app.set_angle_degrees(false);
+        assert!(!app.angle_degrees);
+        assert_eq!(app.calc.ctx.angle_mode, AngleMode::Radians);
     }
 
     #[test]

@@ -76,6 +76,7 @@ pub enum KeyAction {
     SoftMenu(SoftMenu),
     SwapKey,
     HistoryKey,
+    Modes,
     /// Application keys not yet wired (e.g. PRINT, LIBRARY).
     AppNoop(&'static str),
 }
@@ -276,7 +277,7 @@ pub fn keypad() -> Vec<Vec<Key>> {
             ka("5", Digit('5'), Normal, 'K'),
             ka("6", Digit('6'), Normal, 'L'),
             ka("*", Op(BinOp::Mul), Normal, 'U'),
-            k("MODES", AppNoop("MODES"), Normal, None, None),
+            k("MODES", Modes, Normal, None, None),
         ],
         vec![
             k("g", ShiftG, Green, None, None),
