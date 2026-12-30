@@ -192,6 +192,9 @@ pub fn is_builtin_name(name: &str) -> bool {
         "sin"
             | "cos"
             | "tan"
+            | "sec"
+            | "csc"
+            | "cot"
             | "exp"
             | "ln"
             | "log10"
@@ -229,6 +232,7 @@ pub fn is_builtin_name(name: &str) -> bool {
             | "lcm"
             | "factorial"
             | "prime"
+            | "pfact"
     )
 }
 
@@ -313,23 +317,49 @@ pub fn eval_f64(
                 }
             }
             Expr::Call { name, args } => match name.as_str() {
-                "sin" | "cos" | "tan" | "exp" | "ln" | "log10" | "sqrt" | "abs" | "asin"
-                | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh" => {
+                "sin" | "cos" | "tan" | "sec" | "csc" | "cot" | "exp" | "ln" | "log10" | "sqrt"
+                | "abs" | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "asinh"
+                | "acosh" | "atanh" => {
                     if args.len() != 1 {
                         return Err(arity_error(name, 1, args.len()));
                     }
                     let arg = go(&args[0], bindings, angle, depth + 1)?;
-                    let arg = if matches!(name.as_str(), "sin" | "cos" | "tan")
-                        && angle == AngleMode::Degrees
-                    {
-                        arg.to_radians()
-                    } else {
-                        arg
-                    };
+                    let arg =
+                        if matches!(name.as_str(), "sin" | "cos" | "tan" | "sec" | "csc" | "cot")
+                            && angle == AngleMode::Degrees
+                        {
+                            arg.to_radians()
+                        } else {
+                            arg
+                        };
                     let result = match name.as_str() {
                         "sin" => arg.sin(),
                         "cos" => arg.cos(),
                         "tan" => arg.tan(),
+                        "sec" => {
+                            if arg.cos() == 0.0 {
+                                return Err(CalcError::DomainError(
+                                    "sec of odd multiple of pi/2".to_string(),
+                                ));
+                            }
+                            1.0 / arg.cos()
+                        }
+                        "csc" => {
+                            if arg.sin() == 0.0 {
+                                return Err(CalcError::DomainError(
+                                    "csc of multiple of pi".to_string(),
+                                ));
+                            }
+                            1.0 / arg.sin()
+                        }
+                        "cot" => {
+                            if arg.sin() == 0.0 {
+                                return Err(CalcError::DomainError(
+                                    "cot of multiple of pi".to_string(),
+                                ));
+                            }
+                            arg.cos() / arg.sin()
+                        }
                         "exp" => arg.exp(),
                         "ln" => {
                             if arg <= 0.0 {
@@ -1162,8 +1192,8 @@ fn eval_call(
     depth: usize,
 ) -> Result<Value, CalcError> {
     match name {
-        "sin" | "cos" | "tan" | "exp" | "ln" | "log10" | "sqrt" | "abs" | "asin" | "acos"
-        | "atan" | "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh" => {
+        "sin" | "cos" | "tan" | "sec" | "csc" | "cot" | "exp" | "ln" | "log10" | "sqrt" | "abs"
+        | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh" => {
             if args.len() != 1 {
                 return Err(arity_error(name, 1, args.len()));
             }
@@ -1198,6 +1228,23 @@ fn eval_call(
                 };
                 return Ok(Value::Real(result));
             }
+            if matches!(name, "sec" | "csc" | "cot") {
+                let arg = to_radians(
+                    value_to_real(&eval_inner(&args[0], env, ctx, depth)?, ctx)?,
+                    ctx,
+                )?;
+                let result = match name {
+                    "sec" => Real::from_integer(1, ctx.precision)
+                        .div(&arg.cos(ctx.precision)?, ctx.precision)?,
+                    "csc" => Real::from_integer(1, ctx.precision)
+                        .div(&arg.sin(ctx.precision)?, ctx.precision)?,
+                    "cot" => arg
+                        .cos(ctx.precision)?
+                        .div(&arg.sin(ctx.precision)?, ctx.precision)?,
+                    _ => unreachable!(),
+                };
+                return Ok(Value::Real(result));
+            }
             if name == "abs" {
                 if let Value::Complex(re, im) = eval_inner(&args[0], env, ctx, depth)? {
                     let modulus = re
@@ -1228,7 +1275,7 @@ fn eval_call(
         }
         "complex" | "re" | "im" | "conj" | "det" | "inv" | "transpose" | "trace" | "convert"
         | "mean" | "variance" | "stddev" | "median" | "sum" | "product" | "normpdf" | "normcdf"
-        | "binompmf" | "poissonpmf" | "gcd" | "lcm" | "factorial" | "prime" => {
+        | "binompmf" | "poissonpmf" | "gcd" | "lcm" | "factorial" | "prime" | "pfact" => {
             eval_extended_builtin(name, args, env, ctx, depth)
         }
         _ => {
@@ -1563,6 +1610,27 @@ fn eval_extended_builtin(
             let n = value_as_integer(&v[0])?;
             // Primes are positive by definition.
             Ok(Value::Bool(n > 0 && is_prime_u64(n as u64)))
+        }
+        "pfact" => {
+            let v = eval_args(1)?;
+            let n = value_as_integer(&v[0])?;
+            if n <= 1 {
+                return Ok(Value::Matrix(Vec::new()));
+            }
+            let mut factors: Vec<Value> = Vec::new();
+            let mut rest = n as u64;
+            let mut d: u64 = 2;
+            while d * d <= rest {
+                while rest.is_multiple_of(d) {
+                    factors.push(Value::Rational(Rational::from_i64(d as i64, 1).unwrap()));
+                    rest /= d;
+                }
+                d += if d == 2 { 1 } else { 2 };
+            }
+            if rest > 1 {
+                factors.push(Value::Rational(Rational::from_i64(rest as i64, 1).unwrap()));
+            }
+            Ok(Value::Matrix(vec![factors]))
         }
         _ => Err(CalcError::UndefinedFunction(name.to_string())),
     }
@@ -2202,6 +2270,36 @@ mod tests {
             eval_str("1_m + 1_kg", &Env::new(), &ctx()),
             Err(CalcError::DomainError(_))
         ));
+    }
+
+    #[test]
+    fn pfact_prime_factorization() {
+        // 12 = 2 * 2 * 3, as a single-row matrix of factors.
+        assert_eq!(
+            eval_str("pfact(12)", &Env::new(), &ctx())
+                .unwrap()
+                .to_string(),
+            "[[2, 2, 3]]"
+        );
+        assert_eq!(
+            eval_str("pfact(97)", &Env::new(), &ctx())
+                .unwrap()
+                .to_string(),
+            "[[97]]"
+        );
+        assert_eq!(
+            eval_str("pfact(360)", &Env::new(), &ctx())
+                .unwrap()
+                .to_string(),
+            "[[2, 2, 2, 3, 3, 5]]"
+        );
+        // 1 has no prime factors.
+        assert_eq!(
+            eval_str("pfact(1)", &Env::new(), &ctx())
+                .unwrap()
+                .to_string(),
+            "[]"
+        );
     }
 
     #[test]

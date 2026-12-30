@@ -1025,6 +1025,36 @@ fn sq_arg(e: &Expr) -> Option<&Expr> {
 /// `sqrt(m) +/- sqrt(n)` when the discriminant is a perfect square.
 /// Returns `None` when the form does not apply.
 fn denest_sqrt(arg: &Expr) -> Result<Option<Expr>, CalcError> {
+    // Two radicals with the same squarefree part combine first:
+    // sqrt(b) + sqrt(c) = (kb + kc) * sqrt(d) when both reduce to
+    // d, then the single-radical denesting below applies.
+    if matches!(arg, Expr::BinOp { op: BinOp::Add, .. }) {
+        let terms = split_add(arg);
+        if terms.len() == 3 {
+            let mut number: Option<Rational> = None;
+            let mut radicands: Vec<Rational> = Vec::new();
+            for t in &terms {
+                if let Some(r) = is_number(t) {
+                    number = Some(r);
+                } else if let Expr::Call { name, args } = t {
+                    if name == "sqrt" && args.len() == 1 {
+                        if let Some(r) = is_number(&args[0]) {
+                            radicands.push(r);
+                        }
+                    }
+                }
+            }
+            if let (Some(a), [b, c]) = (number, radicands.as_slice()) {
+                if let (Some((kb, mb)), Some((kc, mc))) = (sqrt_rational(b), sqrt_rational(c)) {
+                    if mb == mc && !rational_is_one(&mb) {
+                        let combined =
+                            bin(BinOp::Mul, rat(kb.add(&kc)?), call("sqrt", vec![rat(mb)]));
+                        return denest_sqrt(&bin(BinOp::Add, rat(a), combined));
+                    }
+                }
+            }
+        }
+    }
     let (a, b, c, sign) = match arg {
         Expr::BinOp {
             op: BinOp::Add,
@@ -1089,16 +1119,16 @@ fn denest_sqrt(arg: &Expr) -> Result<Option<Expr>, CalcError> {
     }
     let _ = pn;
     let _ = pd;
-    let first = if rational_is_one(&m) {
-        num(1)
-    } else {
-        call("sqrt", vec![rat(m)])
+    let folded_sqrt = |r: &Rational| -> Expr {
+        match sqrt_rational(r) {
+            Some((k, rem)) if rational_is_one(&rem) => rat(k),
+            Some((k, rem)) if rational_is_one(&k) => call("sqrt", vec![rat(rem)]),
+            Some((k, rem)) => bin(BinOp::Mul, rat(k), call("sqrt", vec![rat(rem)])),
+            None => call("sqrt", vec![rat(r.clone())]),
+        }
     };
-    let second = if rational_is_one(&n) {
-        num(1)
-    } else {
-        call("sqrt", vec![rat(n)])
-    };
+    let first = folded_sqrt(&m);
+    let second = folded_sqrt(&n);
     Ok(Some(if sign > 0 {
         bin(BinOp::Add, first, second)
     } else {
@@ -2185,6 +2215,22 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
             if name == "complex" && args.len() == 2 && is_zero(&args[1]) {
                 return Ok(args[0].clone());
             }
+            // Normalize reciprocal trig to sin/cos forms.
+            if args.len() == 1 {
+                let rewritten = match name.as_str() {
+                    "sec" => Some(bin(BinOp::Div, num(1), call("cos", vec![args[0].clone()]))),
+                    "csc" => Some(bin(BinOp::Div, num(1), call("sin", vec![args[0].clone()]))),
+                    "cot" => Some(bin(
+                        BinOp::Div,
+                        call("cos", vec![args[0].clone()]),
+                        call("sin", vec![args[0].clone()]),
+                    )),
+                    _ => None,
+                };
+                if let Some(rewritten) = rewritten {
+                    return simplify(&rewritten);
+                }
+            }
             // Trig addition formulas: sin(a +/- b), cos(a +/- b).
             if matches!(name.as_str(), "sin" | "cos") && args.len() == 1 {
                 if let Expr::BinOp { op, lhs, rhs } = &args[0] {
@@ -2428,7 +2474,22 @@ fn differentiate_inner(expr: &Expr, var: &str) -> Result<Expr, CalcError> {
             let inner: Expr = match name.as_str() {
                 "sin" => call("cos", vec![u.clone()]),
                 "cos" => neg(call("sin", vec![u.clone()])),
-                "tan" => bin(BinOp::Pow, call("tan", vec![u.clone()]), num(2)),
+                "tan" => bin(
+                    BinOp::Add,
+                    num(1),
+                    bin(BinOp::Pow, call("tan", vec![u.clone()]), num(2)),
+                ),
+                "sec" => bin(
+                    BinOp::Mul,
+                    call("sec", vec![u.clone()]),
+                    call("tan", vec![u.clone()]),
+                ),
+                "csc" => neg(bin(
+                    BinOp::Mul,
+                    call("csc", vec![u.clone()]),
+                    call("cot", vec![u.clone()]),
+                )),
+                "cot" => neg(bin(BinOp::Pow, call("csc", vec![u.clone()]), num(2))),
                 "exp" => call("exp", vec![u.clone()]),
                 "ln" => bin(BinOp::Div, num(1), u.clone()),
                 "log10" => bin(
@@ -2732,6 +2793,12 @@ fn integrate_inner_d(expr: &Expr, var: &str, depth: usize) -> Result<Expr, CalcE
                     ),
                 ));
             }
+            // (quadratic radicand)^(1/2): trig substitution.
+            if const_value(rhs).is_some_and(|r| r.to_string() == "1/2") {
+                if let Some(f) = trig_sub_antiderivative(lhs, var, None)? {
+                    return Ok(f);
+                }
+            }
             Err(CalcError::Unsupported(format!(
                 "integration of power: {expr}"
             )))
@@ -2757,6 +2824,31 @@ fn integrate_inner_d(expr: &Expr, var: &str, depth: usize) -> Result<Expr, CalcE
                     (**lhs).clone(),
                     call("atan", vec![vexpr(var)]),
                 ));
+            }
+            // const / sqrt(quadratic radicand): trig substitution.
+            if let Some(c) = const_value(lhs) {
+                let inner = match &**rhs {
+                    Expr::Call { name, args } if name == "sqrt" && args.len() == 1 => {
+                        Some(args[0].clone())
+                    }
+                    Expr::BinOp {
+                        op: BinOp::Pow,
+                        lhs: base,
+                        rhs: e,
+                    } => {
+                        if const_value(e).is_some_and(|r| r.to_string() == "1/2") {
+                            Some((**base).clone())
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some(inner) = inner {
+                    if let Some(f) = trig_sub_antiderivative(&inner, var, Some(&c))? {
+                        return Ok(f);
+                    }
+                }
             }
             // numerator / numeric constant: integrate the numerator, then divide.
             if let Some(c) = const_value(rhs) {
@@ -2802,8 +2894,16 @@ fn integrate_inner_d(expr: &Expr, var: &str, depth: usize) -> Result<Expr, CalcE
             // Linear substitution: f(a*var + b) integrates to
             // (1/a) * F(a*var + b) for the table functions.
             if !matches!(args[0], Expr::Variable(ref n) if n == var) {
+                if name == "sqrt" {
+                    if let Some(f) = trig_sub_antiderivative(&args[0], var, None)? {
+                        return Ok(f);
+                    }
+                }
                 if let Some((a, _b)) = linear_argument(&args[0], var) {
-                    if matches!(name.as_str(), "sin" | "cos" | "exp") {
+                    if matches!(
+                        name.as_str(),
+                        "sin" | "cos" | "exp" | "sinh" | "cosh" | "tanh" | "sec" | "csc" | "cot"
+                    ) {
                         let inner =
                             integrate_inner_d(&call(name, vec![vexpr(var)]), var, depth + 1)?;
                         // Substitute u = a*var + b into F(u), then
@@ -2837,6 +2937,63 @@ fn integrate_inner_d(expr: &Expr, var: &str, depth: usize) -> Result<Expr, CalcE
                         rat(Rational::from_i64(3, 2).unwrap()),
                     ),
                 )),
+                "sinh" => Ok(call("cosh", vec![vexpr(var)])),
+                "cosh" => Ok(call("sinh", vec![vexpr(var)])),
+                "tanh" => Ok(call("ln", vec![call("cosh", vec![vexpr(var)])])),
+                "asinh" => Ok(bin(
+                    BinOp::Sub,
+                    bin(BinOp::Mul, vexpr(var), call("asinh", vec![vexpr(var)])),
+                    call(
+                        "sqrt",
+                        vec![bin(BinOp::Add, bin(BinOp::Pow, vexpr(var), num(2)), num(1))],
+                    ),
+                )),
+                "acosh" => Ok(bin(
+                    BinOp::Sub,
+                    bin(BinOp::Mul, vexpr(var), call("acosh", vec![vexpr(var)])),
+                    call(
+                        "sqrt",
+                        vec![bin(BinOp::Sub, bin(BinOp::Pow, vexpr(var), num(2)), num(1))],
+                    ),
+                )),
+                "atanh" => Ok(bin(
+                    BinOp::Add,
+                    bin(BinOp::Mul, vexpr(var), call("atanh", vec![vexpr(var)])),
+                    bin(
+                        BinOp::Mul,
+                        rat(Rational::from_i64(1, 2).unwrap()),
+                        call(
+                            "ln",
+                            vec![bin(BinOp::Sub, num(1), bin(BinOp::Pow, vexpr(var), num(2)))],
+                        ),
+                    ),
+                )),
+                "sec" => Ok(call(
+                    "ln",
+                    vec![call(
+                        "abs",
+                        vec![bin(
+                            BinOp::Add,
+                            call("sec", vec![vexpr(var)]),
+                            call("tan", vec![vexpr(var)]),
+                        )],
+                    )],
+                )),
+                "csc" => Ok(call(
+                    "ln",
+                    vec![call(
+                        "abs",
+                        vec![bin(
+                            BinOp::Sub,
+                            call("csc", vec![vexpr(var)]),
+                            call("cot", vec![vexpr(var)]),
+                        )],
+                    )],
+                )),
+                "cot" => Ok(call(
+                    "ln",
+                    vec![call("abs", vec![call("sin", vec![vexpr(var)])])],
+                )),
                 _ => Err(CalcError::Unsupported(format!(
                     "integration of {name}: {expr}"
                 ))),
@@ -2869,8 +3026,116 @@ fn const_value(e: &Expr) -> Option<Rational> {
             lhs,
             rhs,
         } => Some(const_value(lhs)?.div(&const_value(rhs)?).ok()?),
+        Expr::BinOp {
+            op: BinOp::Pow,
+            lhs,
+            rhs,
+        } => {
+            let (p, q) = rational_parts(&const_value(rhs)?)?;
+            if q == 1 && (-32..=32).contains(&p) {
+                const_value(lhs)?.pow_int(p as i32).ok()
+            } else {
+                None
+            }
+        }
         _ => None,
     }
+}
+
+/// Shape of a quadratic radicand in `var`: `a^2 - x^2`, `x^2 + a^2`,
+/// or `x^2 - a^2`, returning the kind and the positive `a^2`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RadKind {
+    Minus,
+    Plus,
+    Diff,
+}
+
+fn radicand_pattern(inner: &Expr, var: &str) -> Option<(RadKind, Rational)> {
+    let (op, lhs, rhs) = match inner {
+        Expr::BinOp { op, lhs, rhs } => (*op, lhs, rhs),
+        _ => return None,
+    };
+    if !matches!(op, BinOp::Add | BinOp::Sub) {
+        return None;
+    }
+    let is_var_sq = |e: &Expr| {
+        matches!(e.as_ref(), Expr::BinOp { op: BinOp::Pow, lhs, rhs }
+            if matches!(lhs.as_ref(), Expr::Variable(n) if n == var)
+                && matches!(rhs.as_ref(), Expr::Number(r) if r.to_string() == "2"))
+    };
+    if is_var_sq(lhs) {
+        let a2 = const_value(rhs)?;
+        if a2.to_string().starts_with('-') {
+            return None;
+        }
+        return Some(match op {
+            BinOp::Add => (RadKind::Plus, a2),
+            BinOp::Sub => (RadKind::Diff, a2),
+            _ => unreachable!(),
+        });
+    }
+    if is_var_sq(rhs) {
+        let a2 = const_value(lhs)?;
+        if a2.to_string().starts_with('-') {
+            return None;
+        }
+        return Some(match op {
+            BinOp::Add => (RadKind::Plus, a2),
+            BinOp::Sub => (RadKind::Minus, a2),
+            _ => unreachable!(),
+        });
+    }
+    None
+}
+
+fn a_expr_from_a2(a2: &Rational) -> Option<Expr> {
+    let (k, m) = sqrt_rational(a2)?;
+    Some(if rational_is_one(&m) {
+        rat(k)
+    } else {
+        bin(BinOp::Mul, rat(k), call("sqrt", vec![rat(m)]))
+    })
+}
+
+/// Antiderivative of `1/sqrt(radicand)` (times constant `c`) and of
+/// `sqrt(radicand)`, for the three quadratic radicand shapes.
+fn trig_sub_antiderivative(
+    inner: &Expr,
+    var: &str,
+    c: Option<&Rational>,
+) -> Result<Option<Expr>, CalcError> {
+    let Some((kind, a2)) = radicand_pattern(inner, var) else {
+        return Ok(None);
+    };
+    let a = a_expr_from_a2(&a2)
+        .ok_or_else(|| CalcError::Unsupported(format!("trig substitution for {inner}")))?;
+    let fname = match kind {
+        RadKind::Minus => "asin",
+        RadKind::Plus => "asinh",
+        RadKind::Diff => "acosh",
+    };
+    let inner_integral = if let Some(c) = c {
+        let f = call(fname, vec![bin(BinOp::Div, vexpr(var), a)]);
+        if rational_is_one(c) {
+            f
+        } else {
+            bin(BinOp::Mul, rat(c.clone()), f)
+        }
+    } else {
+        let f = call(fname, vec![bin(BinOp::Div, vexpr(var), a)]);
+        let term = bin(BinOp::Mul, vexpr(var), call("sqrt", vec![inner.clone()]));
+        let a2_term = bin(BinOp::Mul, rat(a2), f);
+        bin(
+            BinOp::Div,
+            match kind {
+                RadKind::Diff => bin(BinOp::Sub, term, a2_term),
+                _ => bin(BinOp::Add, term, a2_term),
+            },
+            num(2),
+        )
+    };
+    Ok(Some(inner_integral))
 }
 
 /// Closed-form solutions of `f(a*var + b) = c` for trig/exp/ln
@@ -2982,6 +3247,34 @@ pub fn solve(expr: &Expr, var: &str) -> Result<Vec<Value>, CalcError> {
     }
     if let Some(p) = poly_from_expr(expr)? {
         if !p.var.is_empty() && p.degree() >= 1 {
+            // Quadratics with a negative discriminant have complex
+            // conjugate roots from the quadratic formula.
+            if p.degree() == 2 && p.coeffs.len() == 3 {
+                let (c0, c1, c2) = (
+                    p.coeffs[0].clone(),
+                    p.coeffs[1].clone(),
+                    p.coeffs[2].clone(),
+                );
+                if let Ok(disc) = c1
+                    .mul(&c1)?
+                    .sub(&c2.mul(&c0)?.mul(&Rational::from_i64(4, 1).unwrap())?)
+                {
+                    if disc.to_string().starts_with('-') {
+                        let re = -rational_to_f64(&c1) / (2.0 * rational_to_f64(&c2));
+                        let im =
+                            (-rational_to_f64(&disc)).sqrt() / (2.0 * rational_to_f64(&c2).abs());
+                        if let (Ok(re_r), Ok(im_r)) = (
+                            Real::from_f64(re, Precision::DEFAULT),
+                            Real::from_f64(im, Precision::DEFAULT),
+                        ) {
+                            return Ok(vec![
+                                Value::Complex(re_r.clone(), im_r.clone()),
+                                Value::Complex(re_r, im_r.neg(Precision::DEFAULT)?),
+                            ]);
+                        }
+                    }
+                }
+            }
             let (roots, remainder) = find_rational_roots(&p);
             let mut out: Vec<Value> = roots.iter().map(poly_value_to_value).collect();
             if remainder.degree() >= 1 {
@@ -3483,6 +3776,18 @@ mod tests {
     }
 
     #[test]
+    fn simplify_two_radical_denesting() {
+        // sqrt(6) + sqrt(54) = 4*sqrt(6), and sqrt(10 + 4*sqrt(6))
+        // denests to sqrt(6) + 2.
+        assert_eq!(
+            simplify(&p("sqrt(10 + sqrt(6) + sqrt(54))"))
+                .unwrap()
+                .to_string(),
+            "sqrt(6) + 2"
+        );
+    }
+
+    #[test]
     fn simplify_double_angle_and_denesting() {
         assert_eq!(
             simplify(&p("sin(x) * cos(x)")).unwrap().to_string(),
@@ -3663,6 +3968,86 @@ mod tests {
     }
 
     #[test]
+    fn integrate_hyperbolic_and_reciprocal_trig() {
+        let i = integrate(&p("sinh(x)"), "x").unwrap();
+        assert!((eval_num(&i, "x", 1.0) - 1.0f64.cosh()).abs() < 1e-12);
+        let i = integrate(&p("cosh(x)"), "x").unwrap();
+        assert!((eval_num(&i, "x", 1.0) - 1.0f64.sinh()).abs() < 1e-12);
+        let i = integrate(&p("tanh(x)"), "x").unwrap();
+        assert!((eval_num(&i, "x", 1.0) - 1.0f64.cosh().ln()).abs() < 1e-12);
+        let i = integrate(&p("asinh(x)"), "x").unwrap();
+        assert!((eval_num(&i, "x", 1.0) - (1.0f64.asinh() - (2.0f64).sqrt())).abs() < 1e-12);
+        let i = integrate(&p("acosh(x)"), "x").unwrap();
+        assert!((eval_num(&i, "x", 2.0) - (2.0 * 2.0f64.acosh() - (3.0f64).sqrt())).abs() < 1e-12);
+        let i = integrate(&p("atanh(x)"), "x").unwrap();
+        assert!(
+            (eval_num(&i, "x", 0.5) - (0.5 * 0.5f64.atanh() + 0.5 * (0.75f64).ln())).abs() < 1e-12
+        );
+        // Reciprocal trig integrals.
+        let i = integrate(&p("sec(x)"), "x").unwrap();
+        assert!(
+            (eval_num(&i, "x", 0.5) - ((1.0f64 / 0.5f64.cos()) + 0.5f64.tan()).ln()).abs() < 1e-12
+        );
+        let i = integrate(&p("csc(x)"), "x").unwrap();
+        assert!(
+            (eval_num(&i, "x", 1.0) - ((1.0f64 / 1.0f64.sin()) - 1.0f64.cos() / 1.0f64.sin()).ln())
+                .abs()
+                < 1e-12
+        );
+        let i = integrate(&p("cot(x)"), "x").unwrap();
+        assert!((eval_num(&i, "x", 1.0) - 1.0f64.sin().ln()).abs() < 1e-12);
+        // simplify rewrites sec/csc/cot to sin/cos forms.
+        assert_eq!(simplify(&p("sec(x)")).unwrap().to_string(), "1 / cos(x)");
+        assert_eq!(simplify(&p("csc(x)")).unwrap().to_string(), "1 / sin(x)");
+        assert_eq!(
+            simplify(&p("cot(x)")).unwrap().to_string(),
+            "cos(x) / sin(x)"
+        );
+        // Derivatives of the reciprocal functions.
+        let d = differentiate(&p("sec(x)"), "x").unwrap();
+        assert!((eval_num(&d, "x", 0.5) - (1.0f64 / 0.5f64.cos()) * 0.5f64.tan()).abs() < 1e-12);
+        let d = differentiate(&p("csc(x)"), "x").unwrap();
+        assert!(
+            (eval_num(&d, "x", 1.0) - (-(1.0f64 / 1.0f64.sin()) * (1.0f64.cos() / 1.0f64.sin())))
+                .abs()
+                < 1e-12
+        );
+        let d = differentiate(&p("cot(x)"), "x").unwrap();
+        assert!((eval_num(&d, "x", 1.0) - (-(1.0f64 / 1.0f64.sin()).powi(2))).abs() < 1e-12);
+    }
+
+    #[test]
+    fn integrate_trig_substitution() {
+        // int dx/sqrt(1 - x^2) = asin(x).
+        let i = integrate(&p("1 / sqrt(1 - x ^ 2)"), "x").unwrap();
+        assert!((eval_num(&i, "x", 0.5) - 0.5f64.asin()).abs() < 1e-12);
+        // int dx/sqrt(1 + x^2) = asinh(x).
+        let i = integrate(&p("1 / sqrt(1 + x ^ 2)"), "x").unwrap();
+        assert!((eval_num(&i, "x", 1.0) - 1.0f64.asinh()).abs() < 1e-12);
+        // int dx/sqrt(x^2 - 1) = acosh(x).
+        let i = integrate(&p("1 / sqrt(x ^ 2 - 1)"), "x").unwrap();
+        assert!((eval_num(&i, "x", 2.0) - 2.0f64.acosh()).abs() < 1e-12);
+        // int dx/sqrt(4 - x^2) = asin(x/2).
+        let i = integrate(&p("1 / sqrt(4 - x ^ 2)"), "x").unwrap();
+        assert!((eval_num(&i, "x", 1.0) - (0.5f64).asin()).abs() < 1e-12);
+        // int sqrt(1 - x^2) dx = (x*sqrt(1 - x^2) + asin(x)) / 2.
+        let i = integrate(&p("sqrt(1 - x ^ 2)"), "x").unwrap();
+        assert!(
+            (eval_num(&i, "x", 0.5) - (0.5 * (0.75f64).sqrt() + 0.5f64.asin()) / 2.0).abs() < 1e-12
+        );
+        // int sqrt(1 + x^2) dx = (x*sqrt(1 + x^2) + asinh(x)) / 2.
+        let i = integrate(&p("sqrt(1 + x ^ 2)"), "x").unwrap();
+        assert!(
+            (eval_num(&i, "x", 1.0) - (1.0 * (2.0f64).sqrt() + 1.0f64.asinh()) / 2.0).abs() < 1e-12
+        );
+        // int sqrt(x^2 - 1) dx = (x*sqrt(x^2 - 1) - acosh(x)) / 2.
+        let i = integrate(&p("sqrt(x ^ 2 - 1)"), "x").unwrap();
+        assert!(
+            (eval_num(&i, "x", 2.0) - (2.0 * (3.0f64).sqrt() - 2.0f64.acosh()) / 2.0).abs() < 1e-12
+        );
+    }
+
+    #[test]
     fn integrate_substitution_and_by_parts() {
         // Substitution: d/dx(x^2) = 2x.
         let i = integrate(&p("2 * x * cos(x ^ 2)"), "x").unwrap();
@@ -3715,6 +4100,40 @@ mod tests {
         assert!((value_to_f64(&roots[1]) - 5.0 * std::f64::consts::PI / 12.0).abs() < 1e-9);
         // No solutions: sin(x) = 2.
         assert!(solve(&p("sin(x) - 2"), "x").unwrap().is_empty());
+    }
+
+    #[test]
+    fn solve_quadratic_complex_roots() {
+        let roots = solve(&p("x ^ 2 + 1"), "x").unwrap();
+        assert_eq!(roots.len(), 2);
+        match &roots[0] {
+            Value::Complex(re, im) => {
+                assert!((re.to_f64_lossy()).abs() < 1e-12);
+                assert!((im.to_f64_lossy() - 1.0).abs() < 1e-12);
+            }
+            other => panic!("expected complex root, got {other:?}"),
+        }
+        match &roots[1] {
+            Value::Complex(re, im) => {
+                assert!((re.to_f64_lossy()).abs() < 1e-12);
+                assert!((im.to_f64_lossy() + 1.0).abs() < 1e-12);
+            }
+            other => panic!("expected complex root, got {other:?}"),
+        }
+        // x^2 + 2x + 5 -> -1 +/- 2i.
+        let roots = solve(&p("x ^ 2 + 2 * x + 5"), "x").unwrap();
+        assert_eq!(roots.len(), 2);
+        match &roots[0] {
+            Value::Complex(re, im) => {
+                assert!((re.to_f64_lossy() + 1.0).abs() < 1e-12);
+                assert!((im.to_f64_lossy() - 2.0).abs() < 1e-12);
+            }
+            other => panic!("expected complex root, got {other:?}"),
+        }
+        // Real quadratics still return rational roots.
+        let roots = solve(&p("x ^ 2 - 4"), "x").unwrap();
+        assert_eq!(roots.len(), 2);
+        assert!(matches!(&roots[0], Value::Rational(r) if r.to_string() == "-2"));
     }
 
     #[test]
