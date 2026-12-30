@@ -261,8 +261,8 @@ pub fn keypad() -> Vec<Vec<Key>> {
                 Some(("tanh", Tanh)),
             ),
             k("1/x", Recip, Normal, None, None),
-            k("y^x", Yx, Normal, Some(("10^x", Pow10)), None),
-            k("e^x", Exp, Normal, None, None),
+            k("y^x", Yx, Normal, None, None),
+            k("10^x", Pow10, Normal, None, None),
         ],
         vec![
             k("x^2", X2, Normal, None, None),
