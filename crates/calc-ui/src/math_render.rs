@@ -614,5 +614,20 @@ mod tests {
         let n = Expr::Number(Rational::from_i64(3, 2).unwrap());
         let (w, h, _) = draw_at(&painter, Pos2::new(0.0, 0.0), &n, BASE_SIZE, color);
         assert!(w > 0.0 && h > 0.0);
+        // Parenthesized fraction: coefficient baseline must match
+        // the fraction bar, and parens must cover the full height.
+        let expr = parse("6 * (x + 2 / 3)").unwrap();
+        let (w, h, b) = measure(&painter, &expr, BASE_SIZE);
+
+        let (w2, h2, b2) = draw_at(&painter, Pos2::new(0.0, 0.0), &expr, BASE_SIZE, color);
+
+        assert!((w - w2).abs() < 1e-3 && (h - h2).abs() < 1e-3 && (b - b2).abs() < 1e-3);
+        let frac = parse("2 / 3").unwrap();
+        let (_, _fh, fb) = measure(&painter, &frac, BASE_SIZE);
+
+        assert!(
+            (b - fb).abs() < 1e-3,
+            "coefficient baseline {b} != bar {fb}"
+        );
     }
 }
