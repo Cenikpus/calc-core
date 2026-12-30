@@ -38,7 +38,7 @@ fn measure(painter: &Painter, expr: &Expr, size: f32) -> Metrics {
     match expr {
         Expr::Number(n) => match n.to_string().split_once('/') {
             Some((num, den)) => {
-                let (nw, nh) = text_size(painter, num, size);
+                let (nw, _nh) = text_size(painter, num, size);
                 let (dw, dh) = text_size(painter, den, size);
                 let w = nw.max(dw) + 6.0;
                 let h = nh + dh + 4.0;
@@ -309,7 +309,7 @@ fn draw_at(painter: &Painter, pos: Pos2, expr: &Expr, size: f32, color: Color32)
     match expr {
         Expr::Number(n) => match n.to_string().split_once('/') {
             Some((num, den)) => {
-                let (nw, nh) = text_size(painter, num, size);
+                let (nw, _nh) = text_size(painter, num, size);
                 let (dw, _dh) = text_size(painter, den, size);
                 let w = nw.max(dw) + 6.0;
                 let num_pos = Pos2::new(pos.x + (w - nw) / 2.0, pos.y);
@@ -367,7 +367,7 @@ fn draw_at(painter: &Painter, pos: Pos2, expr: &Expr, size: f32, color: Color32)
         }
         Expr::BinOp { op, lhs, rhs } => match op {
             BinOp::Div => {
-                let (nw, nh, _) = measure(painter, lhs, size);
+                let (nw, _nh, _) = measure(painter, lhs, size);
                 let (dw, _dh, _) = measure(painter, rhs, size);
                 let w = nw.max(dw) + 6.0;
                 let num_pos = Pos2::new(pos.x + (w - nw) / 2.0, pos.y);
