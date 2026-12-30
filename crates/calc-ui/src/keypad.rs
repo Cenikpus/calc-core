@@ -19,6 +19,7 @@ pub enum CursorDir {
 }
 
 /// One physical key action.
+#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyAction {
     Digit(char),
