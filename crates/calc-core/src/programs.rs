@@ -22,6 +22,8 @@ pub enum ProgramOp {
     Variable(String),
     Call(String),
     Binary(BinOp),
+    /// Comparison: pop rhs then lhs, push `Bool(lhs OP rhs)`.
+    Compare(CompareOp),
     Neg,
     Dup,
     Drop,
@@ -46,6 +48,16 @@ pub enum ProgramOp {
     },
     /// Increment the loop variable; jump back to the body when in range.
     Next,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompareOp {
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
 }
 
 #[derive(Debug, Clone)]
@@ -175,6 +187,12 @@ fn parse_simple_op(tok: &str) -> Result<ProgramOp, CalcError> {
         "*" => Ok(ProgramOp::Binary(BinOp::Mul)),
         "/" => Ok(ProgramOp::Binary(BinOp::Div)),
         "^" => Ok(ProgramOp::Binary(BinOp::Pow)),
+        "=" => Ok(ProgramOp::Compare(CompareOp::Eq)),
+        "<>" => Ok(ProgramOp::Compare(CompareOp::Ne)),
+        "<" => Ok(ProgramOp::Compare(CompareOp::Lt)),
+        "<=" => Ok(ProgramOp::Compare(CompareOp::Le)),
+        ">" => Ok(ProgramOp::Compare(CompareOp::Gt)),
+        ">=" => Ok(ProgramOp::Compare(CompareOp::Ge)),
         "NEG" => Ok(ProgramOp::Neg),
         "DUP" | "ENTER" => Ok(ProgramOp::Dup),
         "DROP" => Ok(ProgramOp::Drop),
@@ -225,7 +243,7 @@ pub fn parse_program(source: &str) -> Result<Program, CalcError> {
 
 struct LoopState {
     name: String,
-    hi: f64,
+    hi: Value,
     body_start: usize,
 }
 
@@ -271,12 +289,53 @@ pub fn execute_program(program: &Program, calc: &mut Calculator) -> Result<(), C
         match &program.ops[ip] {
             ProgramOp::Push(v) => calc.enter(v.clone()),
             ProgramOp::Variable(name) => {
-                let v = calc.env.lookup_variable(name)?;
-                calc.enter(v);
+                // A bare identifier naming a user function calls it
+                // with its parameters from the stack (top = last).
+                if let Some(func) = calc.env.lookup_function_pub(name).cloned() {
+                    if calc.stack.len() < func.params.len() {
+                        return Err(CalcError::StackUnderflow);
+                    }
+                    let mut child = calc.env.clone();
+                    for param in func.params.iter().rev() {
+                        child.define_variable(param, calc.pop()?);
+                    }
+                    let result = eval(&func.body, &child, &calc.ctx)?;
+                    calc.enter(result);
+                } else {
+                    let v = calc.env.lookup_variable(name)?;
+                    calc.enter(v);
+                }
             }
             ProgramOp::Call(name) => {
                 let arg = calc.pop()?;
                 calc.enter(apply_builtin(name, arg, calc)?);
+            }
+            ProgramOp::Compare(op) => {
+                let rhs = calc.pop()?;
+                let lhs = calc.pop()?;
+                let result = match (&lhs, &rhs) {
+                    (Value::Bool(a), Value::Bool(b)) => match op {
+                        CompareOp::Eq => a == b,
+                        CompareOp::Ne => a != b,
+                        _ => {
+                            return Err(CalcError::DomainError(
+                                "ordering comparison on booleans".to_string(),
+                            ))
+                        }
+                    },
+                    _ => {
+                        let (a, b) = (value_to_f64(&lhs)?, value_to_f64(&rhs)?);
+                        match op {
+                            CompareOp::Eq => (a - b).abs() < 1e-12,
+                            CompareOp::Ne => (a - b).abs() >= 1e-12,
+                            CompareOp::Lt => a < b,
+                            CompareOp::Le => a <= b,
+                            CompareOp::Gt => a > b,
+                            CompareOp::Ge => a >= b,
+                        }
+                    }
+                };
+                calc.enter(Value::Bool(result));
             }
             ProgramOp::Binary(op) => {
                 calc.binary(*op)?;
@@ -334,13 +393,10 @@ pub fn execute_program(program: &Program, calc: &mut Calculator) -> Result<(), C
             ProgramOp::For { name, lo, hi } => {
                 let lo_v = eval(lo, &calc.env.clone(), &calc.ctx)?;
                 let hi_v = eval(hi, &calc.env.clone(), &calc.ctx)?;
-                let lo_f = value_to_f64(&lo_v)?;
-                let hi_f = value_to_f64(&hi_v)?;
-                calc.env
-                    .define_variable(name, Value::Real(Real::from_f64(lo_f, calc.ctx.precision)?));
+                calc.env.define_variable(name, lo_v);
                 loops.push(LoopState {
                     name: name.clone(),
-                    hi: hi_f,
+                    hi: hi_v,
                     body_start: ip + 1,
                 });
             }
@@ -352,15 +408,34 @@ pub fn execute_program(program: &Program, calc: &mut Calculator) -> Result<(), C
                 let current = calc
                     .env
                     .lookup_variable(&state.name)
-                    .ok()
-                    .and_then(|v| value_to_f64(&v).ok())
-                    .unwrap_or(0.0);
-                let next_val = current + 1.0;
-                if next_val <= state.hi {
-                    calc.env.define_variable(
-                        &state.name.clone(),
-                        Value::Real(Real::from_f64(next_val, calc.ctx.precision)?),
-                    );
+                    .map_err(|_| CalcError::DomainError("loop variable is missing".to_string()))?;
+                // Integer bounds stay exact; other values go through f64.
+                let (next_val, still_running) = match (&current, &state.hi) {
+                    (Value::Rational(cur), Value::Rational(_hi)) => {
+                        let next = cur.add(&crate::number::Rational::from_i64(1, 1).unwrap())?;
+                        (Value::Rational(next), true)
+                    }
+                    _ => {
+                        let cur_f = value_to_f64(&current)?;
+                        let hi_f = value_to_f64(&state.hi)?;
+                        let next_f = cur_f + 1.0;
+                        (
+                            Value::Real(Real::from_f64(next_f, calc.ctx.precision)?),
+                            next_f <= hi_f,
+                        )
+                    }
+                };
+                // For the exact Rational path, compare numerically
+                // via the Rational values themselves.
+                let still_running = match (&next_val, &state.hi) {
+                    (Value::Rational(n), Value::Rational(h)) => {
+                        n.to_real(crate::number::Precision::Double).to_f64_lossy()
+                            <= h.to_real(crate::number::Precision::Double).to_f64_lossy()
+                    }
+                    _ => still_running,
+                };
+                if still_running {
+                    calc.env.define_variable(&state.name.clone(), next_val);
                     ip = state.body_start;
                     continue;
                 } else {

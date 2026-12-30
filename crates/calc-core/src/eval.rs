@@ -131,6 +131,10 @@ impl Env {
     fn lookup_function(&self, name: &str) -> Option<&UserFunction> {
         self.functions.get(name)
     }
+
+    pub fn lookup_function_pub(&self, name: &str) -> Option<&UserFunction> {
+        self.functions.get(name)
+    }
 }
 
 const MAX_RECURSION_DEPTH: usize = 64;

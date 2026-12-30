@@ -238,7 +238,7 @@ mod tests {
         loaded.run_program("sum").unwrap();
         assert_eq!(
             loaded.env.lookup_variable("sum").unwrap().to_string(),
-            "15.0000000000000000000000000000000000000"
+            "15"
         );
         assert_eq!(loaded_plots, plots);
         let _ = fs::remove_file(&path);
