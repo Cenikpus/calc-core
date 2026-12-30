@@ -544,6 +544,7 @@ impl CalcApp {
                             });
                             // Keep the function in the entry line.
                             self.status = "Plot added".to_string();
+                            self.tab = Tab::Graph;
                         } else {
                             self.status = format!("Error: could not parse {}", self.entry);
                         }
