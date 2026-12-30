@@ -1578,15 +1578,13 @@ impl CalcApp {
         });
         ui.horizontal(|ui| {
             if ui.button("solve").clicked() {
-                let solved = split_equation(&self.cas_input)
-                    .and_then(|(lhs, rhs)| {
-                        parser::parse(&lhs).and_then(|l| parser::parse(&rhs).map(|r| (l, r)))
-                    })
-                    .map(|(l, r)| cas::solve_eq(&l, &r, "x", self.calc.ctx.angle_mode))
-                    .unwrap_or_else(|| {
-                        parser::parse(&self.cas_input)
-                            .and_then(|e| cas::solve_with_angle(&e, "x", self.calc.ctx.angle_mode))
-                    });
+                let solved = match split_equation(&self.cas_input) {
+                    Some((lhs, rhs)) => parser::parse(&lhs)
+                        .and_then(|l| parser::parse(&rhs).map(|r| (l, r)))
+                        .and_then(|(l, r)| cas::solve_eq(&l, &r, "x", self.calc.ctx.angle_mode)),
+                    None => parser::parse(&self.cas_input)
+                        .and_then(|e| cas::solve_with_angle(&e, "x", self.calc.ctx.angle_mode)),
+                };
                 match solved {
                     Ok(roots) => {
                         self.cas_result = roots
