@@ -1068,7 +1068,7 @@ fn draw_legend(
             stroke,
         );
         painter.text(
-            egui::pos2(pos.x + size * 0.22, pos.y + size * 0.02),
+            egui::pos2(pos.x + size * 0.22 - 1.0, pos.y + size * 0.02 - 1.0),
             egui::Align2::LEFT_TOP,
             "3",
             egui::FontId::proportional(size * 0.55),
