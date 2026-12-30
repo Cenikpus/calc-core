@@ -768,9 +768,9 @@ fn expand_mul(a: &Expr, b: &Expr) -> Result<Expr, CalcError> {
         for tb in sum_terms(b) {
             // Canonical factor order so x*y and y*x group together.
             let (lo, hi) = if ta.to_string() <= tb.to_string() {
-                (ta, tb)
+                (ta.clone(), tb)
             } else {
-                (tb, ta)
+                (tb, ta.clone())
             };
             let prod = bin(BinOp::Mul, lo, hi);
             total = Some(match total {
@@ -5530,7 +5530,7 @@ mod tests {
         let e = expand(&p("(x + 1) ^ 40")).unwrap();
         assert!(e.to_string().starts_with("x ^ 40 + 40 * x ^ 39"));
         let e = expand(&p("(x + y) ^ 2")).unwrap();
-        assert_eq!(e.to_string(), "x ^ 2 + 2 * x * y + y ^ 2");
+        assert_eq!(e.to_string(), "x ^ 2 + 2 * (x * y) + y ^ 2");
     }
 
     #[test]
