@@ -1764,6 +1764,140 @@ fn div_parts(e: &Expr) -> Option<(&Expr, &Expr)> {
     }
 }
 
+/// Base of a square term: `e^2`, `k^2 * e^2` (base `k*e`), or a
+/// perfect-square constant. Returns `None` for non-square terms.
+fn square_base(t: &Expr) -> Option<Expr> {
+    let perfect_square_base = |c: &Rational| -> Option<Rational> {
+        if c.to_string().starts_with('-') {
+            return None;
+        }
+        match sqrt_rational(c) {
+            Some((k, rem)) if rational_is_one(&rem) => Some(k),
+            _ => None,
+        }
+    };
+    match t {
+        Expr::Number(n) => perfect_square_base(n).map(rat),
+        Expr::BinOp {
+            op: BinOp::Pow,
+            lhs,
+            rhs,
+        } if const_value(rhs).is_some_and(|r| r.to_string() == "2") => Some((**lhs).clone()),
+        Expr::BinOp {
+            op: BinOp::Mul,
+            lhs,
+            rhs,
+        } => {
+            let (coeff, inner) = if let Some(c) = const_value(lhs) {
+                (c, &**rhs)
+            } else {
+                (const_value(rhs)?, &**lhs)
+            };
+            let Expr::BinOp {
+                op: BinOp::Pow,
+                lhs: base,
+                rhs: e,
+            } = inner
+            else {
+                return None;
+            };
+            if const_value(e).is_some_and(|r| r.to_string() == "2") {
+                let k = perfect_square_base(&coeff)?;
+                Some(if rational_is_one(&k) {
+                    (**base).clone()
+                } else {
+                    bin(BinOp::Mul, rat(k), (**base).clone())
+                })
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Argument of `name(u)^2` when `e` is `-(name(u)^2)`.
+fn neg_sq_arg<'a>(e: &'a Expr, name: &str) -> Option<&'a Expr> {
+    if let Expr::Neg(inner) = e {
+        if is_sq_call(inner, name) {
+            return sq_arg(inner);
+        }
+    }
+    None
+}
+
+fn mul_factors(e: &Expr, out: &mut Vec<Expr>) {
+    match e {
+        Expr::BinOp {
+            op: BinOp::Mul,
+            lhs,
+            rhs,
+        } => {
+            mul_factors(lhs, out);
+            mul_factors(rhs, out);
+        }
+        other => out.push(other.clone()),
+    }
+}
+
+/// Factor `A^2 +/- 2*A*B + B^2` into `(A +/- B)^2` when the three
+/// terms match. Returns `None` otherwise.
+fn perfect_square_factor(terms: &[Expr]) -> Option<Expr> {
+    if terms.len() != 3 {
+        return None;
+    }
+    let mut squares: Vec<(usize, Expr)> = Vec::new();
+    for (i, t) in terms.iter().enumerate() {
+        if let Some(base) = square_base(t) {
+            squares.push((i, base));
+        }
+    }
+    if squares.len() != 2 {
+        return None;
+    }
+    let (i1, a) = squares.remove(0);
+    let (i2, b) = squares.remove(0);
+    let cross_idx = [0, 1, 2].into_iter().find(|i| *i != i1 && *i != i2)?;
+    let (sign, cross) = match &terms[cross_idx] {
+        Expr::Neg(inner) => (-1, (**inner).clone()),
+        other => (1, other.clone()),
+    };
+    // Compare as multisets of multiplicative factors, so the
+    // association of the cross term does not matter.
+    let mut expected_factors: Vec<Expr> = Vec::new();
+    mul_factors(
+        &bin(BinOp::Mul, num(2), bin(BinOp::Mul, a.clone(), b.clone())),
+        &mut expected_factors,
+    );
+    let mut cross_factors: Vec<Expr> = Vec::new();
+    mul_factors(&cross, &mut cross_factors);
+    let normalize = |v: Vec<Expr>| -> (Rational, Vec<Expr>) {
+        let mut coeff = Rational::from_i64(1, 1).unwrap();
+        let mut rest: Vec<Expr> = Vec::new();
+        for f in v {
+            if let Some(c) = const_value(&f) {
+                coeff = coeff.mul(&c).unwrap();
+            } else {
+                rest.push(f);
+            }
+        }
+        rest.sort_by_key(|e| e.to_string());
+        (coeff, rest)
+    };
+    if normalize(expected_factors) != normalize(cross_factors) {
+        return None;
+    }
+    Some(bin(
+        BinOp::Pow,
+        if sign > 0 {
+            bin(BinOp::Add, a, b)
+        } else {
+            bin(BinOp::Sub, a, b)
+        },
+        num(2),
+    ))
+}
+
 pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
     match expr {
         Expr::BinOp {
@@ -1807,6 +1941,47 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
                         ));
                     }
                 }
+            }
+            // Hyperbolic identities: cosh^2 - sinh^2 = 1 and
+            // 1 - tanh^2 = 1/cosh^2.
+            if raw_terms.len() == 2 {
+                let (a, b) = (&raw_terms[0], &raw_terms[1]);
+                if let (Some(u), Some(v)) = (sq_arg(a), neg_sq_arg(b, "sinh")) {
+                    if u == v && is_sq_call(a, "cosh") {
+                        return Ok(num(1));
+                    }
+                }
+                if let (Some(u), Some(v)) = (sq_arg(a), neg_sq_arg(b, "cosh")) {
+                    if u == v && is_sq_call(a, "sinh") {
+                        return Ok(num(-1));
+                    }
+                }
+                if is_one(a) {
+                    if let Some(u) = neg_sq_arg(b, "tanh") {
+                        return Ok(bin(
+                            BinOp::Div,
+                            num(1),
+                            bin(BinOp::Pow, call("cosh", vec![u.clone()]), num(2)),
+                        ));
+                    }
+                }
+                if is_sq_call(a, "tanh") {
+                    if let Expr::Neg(inner) = b {
+                        if is_one(inner) {
+                            if let Some(u) = sq_arg(a) {
+                                return Ok(neg(bin(
+                                    BinOp::Div,
+                                    num(1),
+                                    bin(BinOp::Pow, call("cosh", vec![u.clone()]), num(2)),
+                                )));
+                            }
+                        }
+                    }
+                }
+            }
+            // Perfect squares: A^2 +/- 2*A*B + B^2 -> (A +/- B)^2.
+            if let Some(factored) = perfect_square_factor(&raw_terms) {
+                return Ok(factored);
             }
             // Sum-to-product for two distinct trig terms:
             // sin(a)+sin(b) = 2 sin((a+b)/2) cos((a-b)/2), and
@@ -2213,6 +2388,32 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
             if let Some(folded) = fold_transcendental(name, &args) {
                 return Ok(folded);
             }
+            // Inverse-function cancellation: f(f^-1(x)) -> x.
+            // (The reverse direction is branch-dependent and is
+            // deliberately not simplified.)
+            if args.len() == 1 {
+                if let Expr::Call {
+                    name: inner_name,
+                    args: inner_args,
+                } = &args[0]
+                {
+                    if inner_args.len() == 1
+                        && matches!(
+                            (name.as_str(), inner_name.as_str()),
+                            ("sin", "asin")
+                                | ("cos", "acos")
+                                | ("tan", "atan")
+                                | ("exp", "ln")
+                                | ("ln", "exp")
+                                | ("sinh", "asinh")
+                                | ("cosh", "acosh")
+                                | ("tanh", "atanh")
+                        )
+                    {
+                        return Ok(inner_args[0].clone());
+                    }
+                }
+            }
             if name == "complex" && args.len() == 2 && is_zero(&args[1]) {
                 return Ok(args[0].clone());
             }
@@ -2363,6 +2564,44 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
                         }
                     }
                 }
+                "abs" if args.len() == 1 => match &args[0] {
+                    Expr::Neg(inner) => return Ok(call("abs", vec![(**inner).clone()])),
+                    Expr::BinOp {
+                        op: BinOp::Pow,
+                        lhs,
+                        rhs,
+                    } => {
+                        if let Some((p, q)) = const_value(rhs).and_then(|r| rational_parts(&r)) {
+                            if q == 1 && p % 2 == 0 {
+                                return Ok(bin(BinOp::Pow, (**lhs).clone(), (**rhs).clone()));
+                            }
+                        }
+                        return Ok(call(name, args));
+                    }
+                    Expr::BinOp {
+                        op: BinOp::Mul,
+                        lhs,
+                        rhs,
+                    } => {
+                        return Ok(bin(
+                            BinOp::Mul,
+                            call("abs", vec![(**lhs).clone()]),
+                            call("abs", vec![(**rhs).clone()]),
+                        ));
+                    }
+                    Expr::BinOp {
+                        op: BinOp::Div,
+                        lhs,
+                        rhs,
+                    } => {
+                        return Ok(bin(
+                            BinOp::Div,
+                            call("abs", vec![(**lhs).clone()]),
+                            call("abs", vec![(**rhs).clone()]),
+                        ));
+                    }
+                    _ => return Ok(call(name, args)),
+                },
                 _ => {}
             }
             Ok(call(name, args))
@@ -4311,6 +4550,93 @@ mod tests {
                 .unwrap()
                 .to_string(),
             "[[1, 2], [3, 4]]"
+        );
+    }
+
+    #[test]
+    fn simplify_inverse_cancellation() {
+        assert_eq!(simplify(&p("sin(asin(x))")).unwrap().to_string(), "x");
+        assert_eq!(simplify(&p("cos(acos(x))")).unwrap().to_string(), "x");
+        assert_eq!(simplify(&p("tan(atan(x))")).unwrap().to_string(), "x");
+        assert_eq!(simplify(&p("exp(ln(x))")).unwrap().to_string(), "x");
+        assert_eq!(simplify(&p("ln(exp(x))")).unwrap().to_string(), "x");
+        assert_eq!(simplify(&p("sinh(asinh(x))")).unwrap().to_string(), "x");
+        assert_eq!(simplify(&p("cosh(acosh(x))")).unwrap().to_string(), "x");
+        assert_eq!(simplify(&p("tanh(atanh(x))")).unwrap().to_string(), "x");
+    }
+
+    #[test]
+    fn simplify_hyperbolic_identities() {
+        assert_eq!(
+            simplify(&p("cosh(x) ^ 2 - sinh(x) ^ 2"))
+                .unwrap()
+                .to_string(),
+            "1"
+        );
+        assert_eq!(
+            simplify(&p("sinh(x) ^ 2 - cosh(x) ^ 2"))
+                .unwrap()
+                .to_string(),
+            "-1"
+        );
+        assert_eq!(
+            simplify(&p("1 - tanh(x) ^ 2")).unwrap().to_string(),
+            "1 / cosh(x) ^ 2"
+        );
+        assert_eq!(
+            simplify(&p("tanh(x) ^ 2 - 1")).unwrap().to_string(),
+            "-(1 / cosh(x) ^ 2)"
+        );
+    }
+
+    #[test]
+    fn simplify_abs_rules() {
+        assert_eq!(simplify(&p("abs(-x)")).unwrap().to_string(), "abs(x)");
+        assert_eq!(simplify(&p("abs(x ^ 2)")).unwrap().to_string(), "x ^ 2");
+        assert_eq!(
+            simplify(&p("abs(x * y)")).unwrap().to_string(),
+            "abs(x) * abs(y)"
+        );
+        assert_eq!(
+            simplify(&p("abs(x / y)")).unwrap().to_string(),
+            "abs(x) / abs(y)"
+        );
+        assert_eq!(
+            simplify(&p("abs(x ^ 3)")).unwrap().to_string(),
+            "abs(x ^ 3)"
+        );
+    }
+
+    #[test]
+    fn simplify_perfect_squares() {
+        assert_eq!(
+            simplify(&p("x ^ 2 + 2 * x * y + y ^ 2"))
+                .unwrap()
+                .to_string(),
+            "(x + y) ^ 2"
+        );
+        assert_eq!(
+            simplify(&p("x ^ 2 - 2 * x * y + y ^ 2"))
+                .unwrap()
+                .to_string(),
+            "(x - y) ^ 2"
+        );
+        assert_eq!(
+            simplify(&p("x ^ 2 + 2 * x + 1")).unwrap().to_string(),
+            "(x + 1) ^ 2"
+        );
+        assert_eq!(
+            simplify(&p("4 * x ^ 2 + 4 * x * y + y ^ 2"))
+                .unwrap()
+                .to_string(),
+            "(2 * x + y) ^ 2"
+        );
+        // Not a perfect square: unchanged apart from ordering.
+        assert_eq!(
+            simplify(&p("x ^ 2 + 2 * x * y + 2 * y ^ 2"))
+                .unwrap()
+                .to_string(),
+            "x ^ 2 + 2 * x * y + 2 * y ^ 2"
         );
     }
 
