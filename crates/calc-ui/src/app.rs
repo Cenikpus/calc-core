@@ -50,6 +50,9 @@ pub struct CalcApp {
     pub plots: Vec<PlotEntry>,
     pub cas_input: String,
     pub cas_result: String,
+    pub cas_var: String,
+    pub series_center: String,
+    pub series_terms: String,
     pub precision_digits: u32,
     pub angle_degrees: bool,
     pub path: String,
@@ -73,6 +76,9 @@ impl Default for CalcApp {
             plots: Vec::new(),
             cas_input: String::new(),
             cas_result: String::new(),
+            cas_var: "x".to_string(),
+            series_center: "0".to_string(),
+            series_terms: "4".to_string(),
             precision_digits: 34,
             angle_degrees: false,
             path: "workspace.json".to_string(),
@@ -1132,6 +1138,14 @@ fn split_inequality(text: &str) -> Option<(String, calc_core::cas::Ineq, String)
     None
 }
 
+/// Parse series center/term-count fields, falling back to 0 and 4.
+fn parse_series_params(center: &str, terms: &str) -> (f64, usize) {
+    (
+        center.trim().parse::<f64>().unwrap_or(0.0),
+        terms.trim().parse::<usize>().unwrap_or(4),
+    )
+}
+
 /// Split `lhs = rhs` at the first top-level `=` (outside parens).
 fn split_equation(text: &str) -> Option<(String, String)> {
     let mut depth: i32 = 0;
@@ -1597,6 +1611,16 @@ impl CalcApp {
             ui.text_edit_singleline(&mut self.cas_input);
         });
         ui.horizontal(|ui| {
+            ui.label("Variable:");
+            for v in ["x", "y", "z", "t"] {
+                ui.selectable_value(&mut self.cas_var, v.to_string(), v);
+            }
+            ui.label("Series center:");
+            ui.text_edit_singleline(&mut self.series_center);
+            ui.label("terms:");
+            ui.text_edit_singleline(&mut self.series_terms);
+        });
+        ui.horizontal(|ui| {
             if ui.button("d/dx").clicked() {
                 self.cas_op(0);
             }
@@ -1650,9 +1674,12 @@ impl CalcApp {
                 let solved = match split_equation(&self.cas_input) {
                     Some((lhs, rhs)) => parser::parse(&lhs)
                         .and_then(|l| parser::parse(&rhs).map(|r| (l, r)))
-                        .and_then(|(l, r)| cas::solve_eq(&l, &r, "x", self.calc.ctx.angle_mode)),
-                    None => parser::parse(&self.cas_input)
-                        .and_then(|e| cas::solve_with_angle(&e, "x", self.calc.ctx.angle_mode)),
+                        .and_then(|(l, r)| {
+                            cas::solve_eq(&l, &r, &self.cas_var.clone(), self.calc.ctx.angle_mode)
+                        }),
+                    None => parser::parse(&self.cas_input).and_then(|e| {
+                        cas::solve_with_angle(&e, &self.cas_var.clone(), self.calc.ctx.angle_mode)
+                    }),
                 };
                 match solved {
                     Ok(roots) => {
@@ -1678,18 +1705,31 @@ impl CalcApp {
             for (label, point, dir) in limits {
                 if ui.button(label).clicked() {
                     match parser::parse(&self.cas_input).and_then(|e| {
-                        cas::limit_directional(&e, "x", point, dir, self.calc.ctx.angle_mode)
+                        cas::limit_directional(
+                            &e,
+                            &self.cas_var.clone(),
+                            point,
+                            dir,
+                            self.calc.ctx.angle_mode,
+                        )
                     }) {
                         Ok(v) => self.cas_result = v.to_string(),
                         Err(e) => self.cas_result = format!("Error: {e}"),
                     }
                 }
             }
-            if ui.button("series (4 terms)").clicked() {
-                match parser::parse(&self.cas_input)
-                    .and_then(|e| cas::series_with_angle(&e, "x", 0.0, 4, self.calc.ctx.angle_mode))
-                {
-                    Ok(s) => self.cas_result = s.to_string(),
+            if ui.button("series").clicked() {
+                let (center, terms) = parse_series_params(&self.series_center, &self.series_terms);
+                match parser::parse(&self.cas_input).and_then(|e| {
+                    cas::series_with_angle(
+                        &e,
+                        &self.cas_var.clone(),
+                        center,
+                        terms,
+                        self.calc.ctx.angle_mode,
+                    )
+                }) {
+                    Ok(s) => self.cas_result = format!("{} + ...", s),
                     Err(e) => self.cas_result = format!("Error: {e}"),
                 }
             }
@@ -1715,8 +1755,12 @@ impl CalcApp {
             }
         };
         let result = match idx {
-            0 => cas::differentiate_with_angle(&parsed, "x", self.calc.ctx.angle_mode),
-            1 => cas::integrate(&parsed, "x"),
+            0 => cas::differentiate_with_angle(
+                &parsed,
+                &self.cas_var.clone(),
+                self.calc.ctx.angle_mode,
+            ),
+            1 => cas::integrate(&parsed, &self.cas_var.clone()),
             2 => cas::simplify(&parsed),
             3 => cas::expand(&parsed),
             4 => cas::factor(&parsed),
@@ -1754,6 +1798,13 @@ mod tests {
         assert_eq!(app.plots[0].expr, "sin(2x + 3)");
         // Plotting keeps the function in the entry line.
         assert_eq!(app.entry, "sin(2x + 3)");
+    }
+
+    #[test]
+    fn series_params_parse_and_fallback() {
+        assert_eq!(parse_series_params("1", "6"), (1.0, 6));
+        assert_eq!(parse_series_params("bad", "nope"), (0.0, 4));
+        assert_eq!(parse_series_params("  -1.5 ", " 3 "), (-1.5, 3));
     }
 
     #[test]
