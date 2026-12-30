@@ -5824,7 +5824,7 @@ fn eval_at_var(expr: &Expr, var: &str, x: f64) -> Option<f64> {
 
 /// Exact limits of the form `(1 + a/x)^(x/a)` and `(1 + a*x)^(1/x)`,
 /// both equal to `e^a`, and `x^x -> 1` as `x -> 0+`.
-fn pow_parts<'a>(e: &'a Expr) -> Option<(&'a Expr, &'a Expr)> {
+fn pow_parts(e: &Expr) -> Option<(&Expr, &Expr)> {
     if let Expr::BinOp {
         op: BinOp::Pow,
         lhs,
