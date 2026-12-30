@@ -373,7 +373,8 @@ mod tests {
         let mut calc = Calculator::new();
         calc.enter_expr("2.5").unwrap();
         calc.store("x").unwrap();
-        assert!(calc.stack.is_empty());
+        // HP-48 STO stores a copy and leaves the stack unchanged.
+        assert_eq!(calc.stack.len(), 1);
         let result = calc.enter_expr("x * 2").unwrap();
         assert_eq!(display(&result), "5");
         assert_eq!(top(&calc), "5");
