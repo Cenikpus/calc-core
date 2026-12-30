@@ -2879,7 +2879,9 @@ fn integrate_inner_d(expr: &Expr, var: &str, depth: usize) -> Result<Expr, CalcE
                                         ),
                                         num(2),
                                     ),
-                                    (RadKind::Plus, 1) => bin(BinOp::Mul, rat(coeff.clone()), sqrt_inner),
+                                    (RadKind::Plus, 1) => {
+                                        bin(BinOp::Mul, rat(coeff.clone()), sqrt_inner)
+                                    }
                                     (RadKind::Plus, 2) => bin(
                                         BinOp::Div,
                                         bin(
@@ -2889,7 +2891,9 @@ fn integrate_inner_d(expr: &Expr, var: &str, depth: usize) -> Result<Expr, CalcE
                                         ),
                                         num(2),
                                     ),
-                                    (RadKind::Diff, 1) => bin(BinOp::Mul, rat(coeff.clone()), sqrt_inner),
+                                    (RadKind::Diff, 1) => {
+                                        bin(BinOp::Mul, rat(coeff.clone()), sqrt_inner)
+                                    }
                                     (RadKind::Diff, 2) => bin(
                                         BinOp::Div,
                                         bin(
@@ -3390,7 +3394,11 @@ fn quadratic_sqrt_antiderivative(
     if minus_form {
         let m2 = k.neg();
         let m = sqrt_of(&m2);
-        let radicand = bin(BinOp::Sub, rat(m2.clone()), bin(BinOp::Pow, u_expr.clone(), num(2)));
+        let radicand = bin(
+            BinOp::Sub,
+            rat(m2.clone()),
+            bin(BinOp::Pow, u_expr.clone(), num(2)),
+        );
         if reciprocal {
             let f = call("asin", vec![bin(BinOp::Div, u_expr, m)]);
             return Ok(Some(if rational_is_one(&a_pos) {

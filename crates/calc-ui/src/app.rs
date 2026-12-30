@@ -495,13 +495,13 @@ impl CalcApp {
                 1 => self.apply_key(KeyAction::Store),
                 2 => self.apply_key(KeyAction::Recall),
                 3 => self.apply_key(KeyAction::DefineFn),
-                4 => self.apply_key(KeyAction::DefineProg),
+                4 => self.entry.push_str("pfact("),
                 _ => {}
             },
             SoftMenu::Trig => match idx {
-                0 => self.entry.push_str("sinh("),
-                1 => self.entry.push_str("cosh("),
-                2 => self.entry.push_str("tanh("),
+                0 => self.entry.push_str("sec("),
+                1 => self.entry.push_str("csc("),
+                2 => self.entry.push_str("cot("),
                 3 => self.apply_key(KeyAction::X2),
                 4 => self.apply_key(KeyAction::Sqrt),
                 _ => {}

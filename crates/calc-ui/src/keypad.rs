@@ -122,8 +122,8 @@ impl SoftMenu {
 
     pub fn labels(self) -> [&'static str; 5] {
         match self {
-            SoftMenu::Calc => ["ALPHA", "STO", "RCL", "DEFINE", "PROG"],
-            SoftMenu::Trig => ["sinh", "cosh", "tanh", "x^2", "sqrt"],
+            SoftMenu::Calc => ["ALPHA", "STO", "RCL", "DEFINE", "pfact"],
+            SoftMenu::Trig => ["sec", "csc", "cot", "x^2", "sqrt"],
             SoftMenu::Cas => ["d/dx", "int", "simplify", "expand", "factor"],
             SoftMenu::Graph => ["Plot", "Roots", "Zoom+", "Zoom-", "Reset"],
             SoftMenu::Programs => ["Define", "Run", "Save", "Load", "Autosave"],
