@@ -267,11 +267,11 @@ pub fn keypad() -> Vec<Vec<Key>> {
                 Some(("x^3", X3)),
                 Some(("cubrt", CubeRoot)),
             ),
-            k("y^x", Yx, Normal, Some(("x^2", X2)), Some(("10^x", Pow10))),
+            k("y^x", Yx, Normal, Some(("10^x", Pow10)), None),
             k("1/x", Recip, Normal, Some(("e^x", Exp)), Some(("LN", Ln))),
         ],
         vec![
-            k("sinh", Sinh, Normal, Some(("sinh-1", Asinh)), None),
+            k("x^2", X2, Normal, None, None),
             k("cosh", Cosh, Normal, Some(("cosh-1", Acosh)), None),
             k("tanh", Tanh, Normal, Some(("tanh-1", Atanh)), None),
             k("EXP", Exp, Normal, None, None),
