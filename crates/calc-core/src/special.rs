@@ -463,6 +463,81 @@ pub fn ci_real(x: &Real, prec: Precision) -> Result<Real, CalcError> {
     Ok(sum)
 }
 
+// ---------- Lambert W (principal branch) ----------
+// W(x) satisfies W * exp(W) = x, for x >= -1/e.
+
+pub fn lambertw_f64(x: f64) -> Result<f64, CalcError> {
+    if x < -1.0 / std::f64::consts::E - 1e-12 {
+        return Err(CalcError::DomainError(
+            "lambertw argument below -1/e".to_string(),
+        ));
+    }
+    if x == 0.0 {
+        return Ok(0.0);
+    }
+    let mut w = if x > 1.0 {
+        x.ln() - x.ln().ln()
+    } else if x < 0.0 {
+        // Branch-point expansion: W(x) ~ -1 + sqrt(2(e*x + 1)).
+        -1.0 + (2.0 * (std::f64::consts::E * x + 1.0)).sqrt()
+    } else {
+        x
+    };
+    for _ in 0..50 {
+        let ew = w.exp();
+        let f = w * ew - x;
+        let fp = ew * (w + 1.0);
+        let fpp = ew * (w + 2.0);
+        let delta = 2.0 * f * fp / (2.0 * fp * fp - f * fpp);
+        w -= delta;
+        if delta.abs() < 1e-16 * w.abs().max(1.0) {
+            break;
+        }
+    }
+    Ok(w)
+}
+
+pub fn lambertw_real(x: &Real, prec: Precision) -> Result<Real, CalcError> {
+    let xf = x.to_f64_lossy();
+    if xf < -1.0 / std::f64::consts::E - 1e-12 {
+        return Err(CalcError::DomainError(
+            "lambertw argument below -1/e".to_string(),
+        ));
+    }
+    if xf == 0.0 {
+        return Ok(int_real(0, prec));
+    }
+    let mut w = if xf > 1.0 {
+        x.ln(prec)?.sub(&x.ln(prec)?.ln(prec)?, prec)?
+    } else if xf < 0.0 {
+        // Branch-point expansion: W(x) ~ -1 + sqrt(2(e*x + 1)).
+        let e = Real::from_f64(std::f64::consts::E, prec)?;
+        let inside = e.mul(x, prec)?.add(&int_real(1, prec), prec)?;
+        int_real(-1, prec).add(&inside.mul(&int_real(2, prec), prec)?.sqrt(prec)?, prec)?
+    } else {
+        x.clone()
+    };
+    for _ in 0..50 {
+        let ew = w.exp(prec)?;
+        let f = w.mul(&ew, prec)?.sub(x, prec)?;
+        let fp = ew.mul(&w.add(&int_real(1, prec), prec)?, prec)?;
+        let fpp = ew.mul(&w.add(&int_real(2, prec), prec)?, prec)?;
+        let denom = fp
+            .mul(&fp, prec)?
+            .mul(&int_real(2, prec), prec)?
+            .sub(&f.mul(&fpp, prec)?, prec)?;
+        let delta = f
+            .mul(&fp, prec)?
+            .mul(&int_real(2, prec), prec)?
+            .div(&denom, prec)?;
+        w = w.sub(&delta, prec)?;
+        if delta.to_f64_lossy().abs() < 1e-28 {
+            break;
+        }
+    }
+    Ok(w)
+}
+
 // ---------- Gamma / digamma (Lanczos) ----------
 
 #[allow(clippy::excessive_precision)]

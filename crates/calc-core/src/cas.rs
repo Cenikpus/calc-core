@@ -3337,6 +3337,15 @@ fn differentiate_inner(expr: &Expr, var: &str, angle: AngleMode) -> Result<Expr,
                     call("gamma", vec![u.clone()]),
                     call("digamma", vec![u.clone()]),
                 ),
+                "lambertw" => bin(
+                    BinOp::Div,
+                    call("lambertw", vec![u.clone()]),
+                    bin(
+                        BinOp::Mul,
+                        u.clone(),
+                        bin(BinOp::Add, num(1), call("lambertw", vec![u.clone()])),
+                    ),
+                ),
                 "abs" => bin(BinOp::Div, u.clone(), call("abs", vec![u.clone()])),
                 _ => {
                     return Err(CalcError::Unsupported(format!(
@@ -5074,6 +5083,269 @@ fn solve_trig_exp(expr: &Expr, var: &str, angle: AngleMode) -> Option<Vec<Value>
     Some(roots)
 }
 
+/// Parse `expr` as a polynomial in `var` whose coefficients are
+/// arbitrary expressions in other variables.
+fn poly_expr_from_expr(expr: &Expr, var: &str) -> Option<Vec<Expr>> {
+    match expr {
+        Expr::Number(_) | Expr::Constant(_) => Some(vec![expr.clone()]),
+        Expr::Variable(n) if n == var => Some(vec![num(0), num(1)]),
+        Expr::Variable(_) => Some(vec![expr.clone()]),
+        Expr::Neg(inner) => {
+            poly_expr_from_expr(inner, var).map(|cs| cs.into_iter().map(neg).collect())
+        }
+        Expr::BinOp { op, lhs, rhs } => match op {
+            BinOp::Add => {
+                let (mut a, mut b) = (
+                    poly_expr_from_expr(lhs, var)?,
+                    poly_expr_from_expr(rhs, var)?,
+                );
+                while a.len() < b.len() {
+                    a.push(num(0));
+                }
+                while b.len() < a.len() {
+                    b.push(num(0));
+                }
+                Some(
+                    a.into_iter()
+                        .zip(b)
+                        .map(|(x, y)| bin(BinOp::Add, x, y))
+                        .collect(),
+                )
+            }
+            BinOp::Sub => {
+                let (mut a, mut b) = (
+                    poly_expr_from_expr(lhs, var)?,
+                    poly_expr_from_expr(rhs, var)?,
+                );
+                while a.len() < b.len() {
+                    a.push(num(0));
+                }
+                while b.len() < a.len() {
+                    b.push(num(0));
+                }
+                Some(
+                    a.into_iter()
+                        .zip(b)
+                        .map(|(x, y)| bin(BinOp::Sub, x, y))
+                        .collect(),
+                )
+            }
+            BinOp::Mul => {
+                let (a, b) = (
+                    poly_expr_from_expr(lhs, var)?,
+                    poly_expr_from_expr(rhs, var)?,
+                );
+                let mut out: Vec<Expr> = vec![num(0); a.len() + b.len() - 1];
+                for (i, x) in a.iter().enumerate() {
+                    for (j, y) in b.iter().enumerate() {
+                        let term = bin(BinOp::Mul, x.clone(), y.clone());
+                        out[i + j] = if i == 0 && j == 0 {
+                            term
+                        } else {
+                            bin(BinOp::Add, out[i + j].clone(), term)
+                        };
+                    }
+                }
+                Some(out)
+            }
+            BinOp::Div => {
+                let a = poly_expr_from_expr(lhs, var)?;
+                let b = poly_expr_from_expr(rhs, var)?;
+                if b.len() == 1 {
+                    Some(
+                        a.into_iter()
+                            .map(|c| bin(BinOp::Div, c, b[0].clone()))
+                            .collect(),
+                    )
+                } else {
+                    None
+                }
+            }
+            BinOp::Pow => {
+                let (p, q) = rational_parts(&const_value(rhs)?)?;
+                if q != 1 || !(0..=64).contains(&p) {
+                    return None;
+                }
+                let base = poly_expr_from_expr(lhs, var)?;
+                let mut result: Vec<Expr> = vec![num(1)];
+                for _ in 0..p {
+                    let mut out: Vec<Expr> = vec![num(0); result.len() + base.len() - 1];
+                    for (i, x) in result.iter().enumerate() {
+                        for (j, y) in base.iter().enumerate() {
+                            let term = bin(BinOp::Mul, x.clone(), y.clone());
+                            out[i + j] = if i == 0 && j == 0 {
+                                term
+                            } else {
+                                bin(BinOp::Add, out[i + j].clone(), term)
+                            };
+                        }
+                    }
+                    result = out;
+                }
+                Some(result)
+            }
+        },
+        _ => None,
+    }
+}
+
+/// Solve a linear or quadratic equation in `var` symbolically,
+/// returning roots as expressions in the other variables
+/// (e.g. `a*x + b -> -b/a`). Errors for higher degrees or
+/// non-polynomial expressions.
+pub fn solve_symbolic(expr: &Expr, var: &str) -> Result<Vec<Expr>, CalcError> {
+    let mut coeffs = poly_expr_from_expr(expr, var).ok_or_else(|| {
+        CalcError::Unsupported(format!("symbolic solving of non-polynomial: {expr}"))
+    })?;
+    for c in coeffs.iter_mut() {
+        *c = simplify(c)?;
+    }
+    while coeffs.len() > 1 && is_zero(coeffs.last().unwrap()) {
+        coeffs.pop();
+    }
+    match coeffs.len() {
+        2 => {
+            let root = simplify(&bin(BinOp::Div, neg(coeffs[0].clone()), coeffs[1].clone()))?;
+            Ok(vec![root])
+        }
+        3 => {
+            let (c0, c1, c2) = (coeffs[0].clone(), coeffs[1].clone(), coeffs[2].clone());
+            let disc = simplify(&bin(
+                BinOp::Sub,
+                bin(BinOp::Pow, c1.clone(), num(2)),
+                bin(BinOp::Mul, num(4), bin(BinOp::Mul, c2.clone(), c0.clone())),
+            ))?;
+            let denom = bin(BinOp::Mul, num(2), c2.clone());
+            let plus = simplify(&bin(
+                BinOp::Div,
+                bin(
+                    BinOp::Add,
+                    neg(c1.clone()),
+                    call("sqrt", vec![disc.clone()]),
+                ),
+                denom.clone(),
+            ))?;
+            let minus = simplify(&bin(
+                BinOp::Div,
+                bin(BinOp::Sub, neg(c1), call("sqrt", vec![disc])),
+                denom,
+            ))?;
+            Ok(vec![plus, minus])
+        }
+        _ => Err(CalcError::Unsupported(format!(
+            "symbolic solving only supports linear and quadratic equations: {expr}"
+        ))),
+    }
+}
+
+/// Solve `var * exp(a*var + c) = k` and `exp(a*var) = b*var` forms
+// Solve `var * exp(a*var + c) = k` and `exp(a*var + c) = b*var` forms
+// via the Lambert W function. Returns `None` when the pattern
+// does not match; `Some(vec![])` when there are no real solutions.
+fn solve_lambertw(expr: &Expr, var: &str) -> Option<Vec<Value>> {
+    // Decompose `var * exp(a*var + c)` in either factor order.
+    let var_exp = |e: &Expr| -> Option<(Rational, Rational)> {
+        let prod = match e {
+            Expr::BinOp {
+                op: BinOp::Mul,
+                lhs,
+                rhs,
+            } if matches!(lhs.as_ref(), Expr::Variable(n) if n == var) => rhs,
+            Expr::BinOp {
+                op: BinOp::Mul,
+                lhs,
+                rhs,
+            } if matches!(rhs.as_ref(), Expr::Variable(n) if n == var) => lhs,
+            _ => return None,
+        };
+        if let Expr::Call { name, args } = &**prod {
+            if name == "exp" && args.len() == 1 {
+                if let Some((a, b)) = linear_argument(&args[0], var) {
+                    if let Some(bv) = const_value(&b) {
+                        if !rational_is_zero(&a) {
+                            return Some((a, bv));
+                        }
+                    }
+                }
+            }
+        }
+        None
+    };
+    let exp_parts = |e: &Expr| -> Option<(Rational, Rational)> {
+        if let Expr::Call { name, args } = e {
+            if name == "exp" && args.len() == 1 {
+                if let Some((a, b)) = linear_argument(&args[0], var) {
+                    if let Some(bv) = const_value(&b) {
+                        if !rational_is_zero(&a) {
+                            return Some((a, bv));
+                        }
+                    }
+                }
+            }
+        }
+        None
+    };
+    let coeff_of_var = |e: &Expr| -> Option<Rational> {
+        match e {
+            Expr::Variable(n) if n == var => Some(Rational::from_i64(1, 1).unwrap()),
+            Expr::BinOp {
+                op: BinOp::Mul,
+                lhs,
+                rhs,
+            } if matches!(lhs.as_ref(), Expr::Variable(n) if n == var) => const_value(rhs),
+            Expr::BinOp {
+                op: BinOp::Mul,
+                lhs,
+                rhs,
+            } if matches!(rhs.as_ref(), Expr::Variable(n) if n == var) => const_value(lhs),
+            _ => None,
+        }
+    };
+    let root_from_w = |w_arg: f64, a: f64, sign: f64| -> Option<Vec<Value>> {
+        if w_arg < -1.0 / std::f64::consts::E - 1e-12 {
+            return Some(Vec::new());
+        }
+        let w = crate::special::lambertw_f64(w_arg).ok()?;
+        Real::from_f64(sign * w / a, Precision::DEFAULT)
+            .ok()
+            .map(|v| vec![Value::Real(v)])
+    };
+    if let Expr::BinOp { op, lhs, rhs } = expr {
+        if matches!(op, BinOp::Add | BinOp::Sub) {
+            let sgn: f64 = if *op == BinOp::Add { 1.0 } else { -1.0 };
+            // var*exp(a*var + c) +/- k = 0  =>  var*exp(a*var+c) = -sgn*k
+            for prod_side in [lhs, rhs] {
+                if let Some((a, c0)) = var_exp(prod_side) {
+                    let const_side = if prod_side == lhs { rhs } else { lhs };
+                    if let Some(k) = const_value(const_side) {
+                        let rhs_val = -sgn * rational_to_f64(&k);
+                        let arg = rational_to_f64(&a) * (-rational_to_f64(&c0)).exp() * rhs_val;
+                        return root_from_w(arg, rational_to_f64(&a), 1.0);
+                    }
+                }
+            }
+            // exp(a*var + c) +/- b*var = 0  =>  exp(a*var+c) = -sgn*b*var
+            for exp_side_e in [lhs, rhs] {
+                if let Some((a, c0)) = exp_parts(exp_side_e) {
+                    let var_side = if exp_side_e == lhs { rhs } else { lhs };
+                    if let Some(b) = coeff_of_var(var_side) {
+                        if !rational_is_zero(&b) {
+                            // (-a*var) * exp(-a*var) = sgn * a * exp(-c0) / b
+                            let arg = sgn * rational_to_f64(&a) * (-rational_to_f64(&c0)).exp()
+                                / rational_to_f64(&b);
+                            return root_from_w(arg, rational_to_f64(&a), -1.0);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Bare var * exp(a*var + c) = 0 has the single root var = 0.
+    if var_exp(expr).is_some() {
+        return Some(vec![Value::Real(Real::from_integer(0, Precision::DEFAULT))]);
+    }
+    None
+}
 pub fn solve(expr: &Expr, var: &str) -> Result<Vec<Value>, CalcError> {
     solve_with_angle(expr, var, AngleMode::Radians)
 }
@@ -5193,6 +5465,9 @@ pub fn solve_with_angle(expr: &Expr, var: &str, angle: AngleMode) -> Result<Vec<
         }
     }
     if let Some(roots) = solve_trig_exp(expr, var, angle) {
+        return Ok(roots);
+    }
+    if let Some(roots) = solve_lambertw(expr, var) {
         return Ok(roots);
     }
     let mut out = Vec::new();
@@ -6728,6 +7003,64 @@ mod tests {
         // (x - 1)^2 * sin(x) has a double root at 1 (no sign change).
         let roots = solve(&p("(x - 1) ^ 2 * sin(x)"), "x").unwrap();
         assert!(roots.iter().any(|r| (value_to_f64(r) - 1.0).abs() < 1e-6));
+    }
+
+    #[test]
+    fn solve_symbolic_coefficients() {
+        // Linear with symbolic coefficients: x = -b/a.
+        let roots = solve_symbolic(&p("a * x + b"), "x").unwrap();
+        assert_eq!(roots.len(), 1);
+        let mut b = HashMap::new();
+        b.insert("a".to_string(), 3.0);
+        b.insert("b".to_string(), 6.0);
+        assert!((eval_f64(&roots[0], &b, AngleMode::Radians).unwrap() + 2.0).abs() < 1e-12);
+        // Quadratic with symbolic coefficients: the quadratic formula.
+        let roots = solve_symbolic(&p("a * x ^ 2 + b * x + c"), "x").unwrap();
+        assert_eq!(roots.len(), 2);
+        let mut b = HashMap::new();
+        b.insert("a".to_string(), 1.0);
+        b.insert("b".to_string(), 0.0);
+        b.insert("c".to_string(), -4.0);
+        let mut vals: Vec<f64> = roots
+            .iter()
+            .map(|r| eval_f64(r, &b, AngleMode::Radians).unwrap())
+            .collect();
+        vals.sort_by(|x, y| x.partial_cmp(y).unwrap());
+        assert!((vals[0] + 2.0).abs() < 1e-12);
+        assert!((vals[1] - 2.0).abs() < 1e-12);
+        // Non-polynomial and high-degree inputs are not symbolic.
+        assert!(solve_symbolic(&p("sin(x)"), "x").is_err());
+        assert!(solve_symbolic(&p("x ^ 3 - 1"), "x").is_err());
+    }
+
+    #[test]
+    fn solve_lambert_w() {
+        // x * exp(x) = 1 -> W(1).
+        let roots = solve(&p("x * exp(x) - 1"), "x").unwrap();
+        assert_eq!(roots.len(), 1);
+        assert!((value_to_f64(&roots[0]) - 0.5671432904097839).abs() < 1e-9);
+        // exp(x) = 3x -> principal branch root.
+        let roots = solve(&p("exp(x) - 3 * x"), "x").unwrap();
+        assert_eq!(roots.len(), 1);
+        let r = value_to_f64(&roots[0]);
+        assert!((r.exp() - 3.0 * r).abs() < 1e-9);
+        // No real solutions when the W argument is below -1/e.
+        assert!(solve(&p("x * exp(x) + 1"), "x").unwrap().is_empty());
+        // Lambert W builtin values.
+        let close = |s: &str, expected: f64| {
+            let v = crate::eval::eval_str(s, &Env::new(), &Context::default()).unwrap();
+            assert!(
+                (v.to_string().parse::<f64>().unwrap() - expected).abs() < 1e-12,
+                "{s} = {v}, expected {expected}"
+            );
+        };
+        close("lambertw(0)", 0.0);
+        close("lambertw(1)", 0.5671432904097839);
+        close("lambertw(-0.1)", -0.11183255915896297);
+        // d/dx W(x) = W(x) / (x * (1 + W(x))).
+        let d = differentiate(&p("lambertw(x)"), "x").unwrap();
+        let w = 0.5671432904097839;
+        assert!((eval_num(&d, "x", 1.0) - w / (1.0 + w)).abs() < 1e-12);
     }
 
     #[test]

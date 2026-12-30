@@ -242,6 +242,7 @@ pub fn is_builtin_name(name: &str) -> bool {
             | "si"
             | "gamma"
             | "digamma"
+            | "lambertw"
     )
 }
 
@@ -329,7 +330,7 @@ pub fn eval_f64(
                 "sin" | "cos" | "tan" | "sec" | "csc" | "cot" | "exp" | "ln" | "log10" | "sqrt"
                 | "abs" | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "asinh"
                 | "acosh" | "atanh" | "erf" | "erfi" | "fresnels" | "fresnelc" | "ei" | "ci"
-                | "si" | "gamma" | "digamma" => {
+                | "si" | "gamma" | "digamma" | "lambertw" => {
                     if args.len() != 1 {
                         return Err(arity_error(name, 1, args.len()));
                     }
@@ -441,6 +442,7 @@ pub fn eval_f64(
                         "ci" => crate::special::ci_f64(arg)?,
                         "si" => crate::special::si_f64(arg),
                         "gamma" => crate::special::gamma_f64(arg)?,
+                        "lambertw" => crate::special::lambertw_f64(arg)?,
                         "digamma" => crate::special::digamma_f64(arg)?,
                         _ => unreachable!(),
                     };
@@ -1213,13 +1215,23 @@ fn eval_call(
     match name {
         "sin" | "cos" | "tan" | "sec" | "csc" | "cot" | "exp" | "ln" | "log10" | "sqrt" | "abs"
         | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh"
-        | "erf" | "erfi" | "fresnels" | "fresnelc" | "ei" | "ci" | "si" | "gamma" | "digamma" => {
+        | "erf" | "erfi" | "fresnels" | "fresnelc" | "ei" | "ci" | "si" | "gamma" | "digamma"
+        | "lambertw" => {
             if args.len() != 1 {
                 return Err(arity_error(name, 1, args.len()));
             }
             if matches!(
                 name,
-                "erf" | "erfi" | "fresnels" | "fresnelc" | "ei" | "ci" | "si" | "gamma" | "digamma"
+                "erf"
+                    | "erfi"
+                    | "fresnels"
+                    | "fresnelc"
+                    | "ei"
+                    | "ci"
+                    | "si"
+                    | "gamma"
+                    | "digamma"
+                    | "lambertw"
             ) {
                 let arg = value_to_real(&eval_inner(&args[0], env, ctx, depth)?, ctx)?;
                 let result = match name {
@@ -1232,6 +1244,7 @@ fn eval_call(
                     "si" => crate::special::si_real(&arg, ctx.precision)?,
                     "gamma" => crate::special::gamma_real(&arg, ctx.precision)?,
                     "digamma" => crate::special::digamma_real(&arg, ctx.precision)?,
+                    "lambertw" => crate::special::lambertw_real(&arg, ctx.precision)?,
                     _ => unreachable!(),
                 };
                 return Ok(Value::Real(result));
