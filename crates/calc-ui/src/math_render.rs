@@ -38,7 +38,7 @@ fn measure(painter: &Painter, expr: &Expr, size: f32) -> Metrics {
     match expr {
         Expr::Number(n) => match n.to_string().split_once('/') {
             Some((num, den)) => {
-                let (nw, _nh) = text_size(painter, num, size);
+                let (nw, nh) = text_size(painter, num, size);
                 let (dw, dh) = text_size(painter, den, size);
                 let w = nw.max(dw) + 6.0;
                 let h = nh + dh + 4.0;
