@@ -248,7 +248,7 @@ fn draw_child(
     }
     let (_, mh, _) = measure(painter, child, size);
     let ps = paren_size(painter, mh, size);
-    let (pw, ph) = text_size(painter, "(", ps);
+    let (_pw, ph) = text_size(painter, "(", ps);
     // Center the parens vertically on the child's height.
     let paren_y = pos.y + (mh - ph) / 2.0;
     let (pw, _) = draw_text(painter, Pos2::new(pos.x, paren_y), "(", ps, color);
