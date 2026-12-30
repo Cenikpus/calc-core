@@ -216,7 +216,9 @@ fn needs_parens(child: &Expr, parent: BinOp, is_left: bool) -> bool {
 /// `(rgba bytes, width, height)` on success.
 fn render_math_image(expr: &Expr) -> Option<(Vec<u8>, u32, u32)> {
     let math = to_typst_math(expr);
-    let source_text = format!("#set page(width: auto, height: auto, margin: 0pt)\nHello ${math}$");
+    let source_text = format!(
+        "#set page(width: auto, height: auto, margin: 0pt)\n#set text(size: 22pt)\n${math}$"
+    );
     let source = Source::detached(source_text);
     let mut fonts: Vec<Font> =
         Font::iter(Bytes::new(include_bytes!("../assets/DejaVuSans.ttf"))).collect();
