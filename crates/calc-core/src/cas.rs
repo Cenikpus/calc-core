@@ -6100,48 +6100,90 @@ pub fn limit_directional(
 }
 
 pub fn series(expr: &Expr, var: &str, center: f64, terms: usize) -> Result<Expr, CalcError> {
+    series_with_angle(expr, var, center, terms, AngleMode::Radians)
+}
+
+fn contains_var(expr: &Expr, var: &str) -> bool {
+    match expr {
+        Expr::Variable(n) => n == var,
+        Expr::Neg(inner) => contains_var(inner, var),
+        Expr::BinOp { lhs, rhs, .. } => contains_var(lhs, var) || contains_var(rhs, var),
+        Expr::Call { args, .. } => args.iter().any(|a| contains_var(a, var)),
+        Expr::Matrix(rows) => rows.iter().flatten().any(|e| contains_var(e, var)),
+        Expr::Unit(amount, _) => contains_var(amount, var),
+        _ => false,
+    }
+}
+
+pub fn series_with_angle(
+    expr: &Expr,
+    var: &str,
+    center: f64,
+    terms: usize,
+    angle: AngleMode,
+) -> Result<Expr, CalcError> {
     if terms == 0 {
         return Err(CalcError::DomainError(
             "series needs at least 1 term".to_string(),
         ));
     }
+    // Center as an expression: exact rational when possible, else a
+    // 15-digit decimal approximation.
+    let center_expr = if center == 0.0 {
+        num(0)
+    } else if let Some(r) = rationalize(center) {
+        rat(r)
+    } else {
+        rat(Rational::from_decimal_str(&format!("{center:.15}"))?)
+    };
     let mut current = expr.clone();
     let mut parts: Vec<Expr> = Vec::new();
     let mut bindings = HashMap::new();
     bindings.insert(var.to_string(), center);
     for k in 0..terms {
-        let coeff = eval_f64(&current, &bindings, AngleMode::Radians).map_err(|_| {
-            CalcError::Unsupported(format!("series term {k} not evaluable at {center}"))
-        })?;
-        // Divide by k!.
-        let mut fact = 1.0f64;
-        for i in 2..=k {
-            fact *= i as f64;
-        }
-        let coeff = coeff / fact;
-        let mut term = if let Some(r) = rationalize(coeff) {
-            rat(r)
+        // Prefer a symbolic coefficient: substitute the center and
+        // simplify (keeps `e`, `pi`, `cos(1)`, ... exact).
+        let coeff_expr: Option<Expr> = simplify(&substitute_var(&current, var, &center_expr))
+            .ok()
+            .filter(|e| !contains_var(e, var));
+        let mut term = if let Some(coeff_expr) = coeff_expr {
+            let mut fact = 1i64;
+            for i in 2..=k as i64 {
+                fact *= i;
+            }
+            if k == 0 {
+                coeff_expr
+            } else {
+                simplify(&bin(BinOp::Div, coeff_expr, num(fact)))?
+            }
         } else {
-            // Irrational coefficient: fall back to a 15-digit decimal.
-            let s = format!("{coeff:.15}");
-            rat(Rational::from_decimal_str(&s)?)
+            let coeff = eval_f64(&current, &bindings, angle).map_err(|_| {
+                CalcError::Unsupported(format!("series term {k} not evaluable at {center}"))
+            })?;
+            let mut fact = 1.0f64;
+            for i in 2..=k {
+                fact *= i as f64;
+            }
+            let coeff = coeff / fact;
+            if let Some(r) = rationalize(coeff) {
+                rat(r)
+            } else {
+                rat(Rational::from_decimal_str(&format!("{coeff:.15}"))?)
+            }
         };
         if k > 0 {
             let offset = if center == 0.0 {
                 vexpr(var)
-            } else if let Some(r) = rationalize(center) {
-                bin(BinOp::Sub, vexpr(var), rat(r))
             } else {
-                return Err(CalcError::Unsupported(
-                    "series center must be a rational number".to_string(),
-                ));
+                bin(BinOp::Sub, vexpr(var), center_expr.clone())
             };
             let power = if k == 1 {
                 offset
             } else {
                 bin(BinOp::Pow, offset, num(k as i64))
             };
-            term = if rational_is_one(&rat_coeff(&term)) || rat_coeff_str(&term) == "1" {
+            let is_one_coeff = matches!(&term, Expr::Number(r) if rational_is_one(r));
+            term = if is_one_coeff {
                 power
             } else {
                 bin(BinOp::Mul, term, power)
@@ -6149,21 +6191,14 @@ pub fn series(expr: &Expr, var: &str, center: f64, terms: usize) -> Result<Expr,
         }
         parts.push(term);
         if k + 1 < terms {
-            current = differentiate(&current, var)?;
+            current = differentiate_with_angle(&current, var, angle)?;
         }
     }
     let mut result = parts.remove(0);
     for p in parts {
         result = bin(BinOp::Add, result, p);
     }
-    Ok(result)
-}
-
-fn rat_coeff(e: &Expr) -> Rational {
-    match e {
-        Expr::Number(r) => r.clone(),
-        _ => Rational::from_i64(1, 1).unwrap(),
-    }
+    simplify(&result)
 }
 
 // ---------- advanced CAS: sums, eigenvalues, ODEs ----------
@@ -6406,13 +6441,6 @@ pub fn solve_ode(
         out.push((x, y));
     }
     Ok(out)
-}
-
-fn rat_coeff_str(e: &Expr) -> String {
-    match e {
-        Expr::Number(r) => r.to_string(),
-        _ => "1".to_string(),
-    }
 }
 
 #[cfg(test)]
@@ -7663,6 +7691,31 @@ mod tests {
     fn series_exp() {
         let s = series(&p("exp(x)"), "x", 0.0, 4).unwrap();
         assert_eq!(s.to_string(), "1 + x + 1/2 * x ^ 2 + 1/6 * x ^ 3");
+    }
+
+    #[test]
+    fn series_symbolic_coefficients() {
+        // Coefficients stay symbolic at nonzero centers.
+        let s = series(&p("exp(x)"), "x", 1.0, 3).unwrap();
+        assert!(s.to_string().contains("exp(1)"), "got {s}");
+        let s = series(&p("sin(x)"), "x", 1.0, 3).unwrap();
+        assert!(s.to_string().contains("sin(1)"), "got {s}");
+        assert!(s.to_string().contains("cos(1)"), "got {s}");
+        // Rational coefficients stay exact.
+        let s = series(&p("1 / (1 + x)"), "x", 0.0, 4).unwrap();
+        assert_eq!(s.to_string(), "1 - x + x ^ 2 - x ^ 3");
+        // Irrational centers are accepted.
+        let s = series(&p("exp(x)"), "x", (2.0f64).sqrt(), 2).unwrap();
+        let mut b = HashMap::new();
+        b.insert("x".to_string(), (2.0f64).sqrt());
+        let v = eval_f64(&s, &b, AngleMode::Radians).unwrap();
+        assert!((v - (2.0f64).sqrt().exp()).abs() < 1e-12);
+        // Degrees mode scales the linear coefficient by pi/180.
+        let s = series_with_angle(&p("sin(x)"), "x", 0.0, 2, AngleMode::Degrees).unwrap();
+        let mut b = HashMap::new();
+        b.insert("x".to_string(), 0.5);
+        let v = eval_f64(&s, &b, AngleMode::Degrees).unwrap();
+        assert!((v - (0.5f64).to_radians().sin()).abs() < 1e-6);
     }
 
     #[test]

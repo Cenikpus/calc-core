@@ -1686,7 +1686,9 @@ impl CalcApp {
                 }
             }
             if ui.button("series (4 terms)").clicked() {
-                match parser::parse(&self.cas_input).and_then(|e| cas::series(&e, "x", 0.0, 4)) {
+                match parser::parse(&self.cas_input)
+                    .and_then(|e| cas::series_with_angle(&e, "x", 0.0, 4, self.calc.ctx.angle_mode))
+                {
                     Ok(s) => self.cas_result = s.to_string(),
                     Err(e) => self.cas_result = format!("Error: {e}"),
                 }
