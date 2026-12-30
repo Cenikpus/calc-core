@@ -1452,14 +1452,16 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
                     if let (Expr::Call { name: n1, args: a1 }, Expr::Call { name: n2, args: a2 }) =
                         (&l, &r)
                     {
-                        if a1.len() == 1 && a2.len() == 1 && a1[0] == a2[0] {
-                            if (n1 == "sin" && n2 == "cos") || (n1 == "cos" && n2 == "sin") {
-                                return Ok(bin(
-                                    BinOp::Div,
-                                    call("sin", vec![bin(BinOp::Mul, num(2), a1[0].clone())]),
-                                    num(2),
-                                ));
-                            }
+                        if a1.len() == 1
+                            && a2.len() == 1
+                            && a1[0] == a2[0]
+                            && ((n1 == "sin" && n2 == "cos") || (n1 == "cos" && n2 == "sin"))
+                        {
+                            return Ok(bin(
+                                BinOp::Div,
+                                call("sin", vec![bin(BinOp::Mul, num(2), a1[0].clone())]),
+                                num(2),
+                            ));
                         }
                     }
                     // Power combining: x^a * x^b -> x^(a+b), and
