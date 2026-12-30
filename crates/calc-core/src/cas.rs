@@ -7038,7 +7038,7 @@ mod tests {
         // x * exp(x) = 1 -> W(1).
         let roots = solve(&p("x * exp(x) - 1"), "x").unwrap();
         assert_eq!(roots.len(), 1);
-        assert!((value_to_f64(&roots[0]) - 0.5671432904097839).abs() < 1e-9);
+        assert!((value_to_f64(&roots[0]) - 0.567_143_290_409_784).abs() < 1e-9);
         // exp(x) = 3x -> principal branch root.
         let roots = solve(&p("exp(x) - 3 * x"), "x").unwrap();
         assert_eq!(roots.len(), 1);
@@ -7055,11 +7055,11 @@ mod tests {
             );
         };
         close("lambertw(0)", 0.0);
-        close("lambertw(1)", 0.5671432904097839);
+        close("lambertw(1)", 0.567_143_290_409_784);
         close("lambertw(-0.1)", -0.11183255915896297);
         // d/dx W(x) = W(x) / (x * (1 + W(x))).
         let d = differentiate(&p("lambertw(x)"), "x").unwrap();
-        let w = 0.5671432904097839;
+        let w = 0.567_143_290_409_784;
         assert!((eval_num(&d, "x", 1.0) - w / (1.0 + w)).abs() < 1e-12);
     }
 
