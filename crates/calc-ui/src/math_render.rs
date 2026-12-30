@@ -82,8 +82,10 @@ fn measure(painter: &Painter, expr: &Expr, size: f32) -> Metrics {
             BinOp::Pow => {
                 let (bw, bh, bb) = measure_child(painter, lhs, BinOp::Pow, true, size);
                 let (ew, eh, eb) = measure(painter, rhs, size * 0.7);
-                let h = bh.max(bb + eh - eb + 0.4 * size).max(bb + 0.35 * size);
-                (bw + ew, h, bb)
+                let top = bb - 0.45 * size - eb;
+                let pad = (-top).max(0.0);
+                let h = pad + bh.max(top + eh);
+                (bw + ew, h, pad + bb)
             }
             _ => {
                 let (lw, lh, lb) = measure_child(painter, lhs, *op, true, size);
@@ -91,7 +93,18 @@ fn measure(painter: &Painter, expr: &Expr, size: f32) -> Metrics {
                 let (sw, sh) = match op {
                     BinOp::Add => text_size(painter, "+", size),
                     BinOp::Sub => text_size(painter, "−", size),
-                    BinOp::Mul => (0.25 * size, size * 0.6),
+                    BinOp::Mul => {
+                        // Juxtapose a numeric coefficient with its
+                        // term (`6(x + ...)`, `28x^6`); otherwise a
+                        // small gap.
+                        if matches!(lhs.as_ref(), Expr::Number(_))
+                            || matches!(rhs.as_ref(), Expr::Number(_))
+                        {
+                            (0.0, size * 0.6)
+                        } else {
+                            (0.25 * size, size * 0.6)
+                        }
+                    }
                     _ => (0.0, 0.0),
                 };
                 let gap = if matches!(op, BinOp::Add | BinOp::Sub) {
@@ -113,8 +126,10 @@ fn measure(painter: &Painter, expr: &Expr, size: f32) -> Metrics {
                 let (bw, bh) = text_size(painter, "e", size);
                 let bb = bh * 0.8;
                 let (ew, eh, eb) = measure(painter, &args[0], size * 0.7);
-                let h = bh.max(bb + eh - eb + 0.4 * size).max(bb + 0.35 * size);
-                (bw + ew, h, bb)
+                let top = bb - 0.45 * size - eb;
+                let pad = (-top).max(0.0);
+                let h = pad + bh.max(top + eh);
+                (bw + ew, h, pad + bb)
             } else if name == "abs" && args.len() == 1 {
                 let (aw, ah, ab) = base(&args[0]);
                 let (bw, bh) = text_size(painter, "|", size);
@@ -373,11 +388,27 @@ fn draw_at(painter: &Painter, pos: Pos2, expr: &Expr, size: f32, color: Color32)
                 (w, nh2 + dh2 + 4.0, nh2 + 2.0)
             }
             BinOp::Pow => {
-                let (bw, bh, bb) = draw_child(painter, pos, lhs, BinOp::Pow, true, size, color);
-                let exp_pos = Pos2::new(pos.x + bw, pos.y + bb - 0.45 * size);
-                let (ew, eh, eb) = draw_at(painter, exp_pos, rhs, size * 0.7, color);
-                let h = bh.max(bb + eh - eb + 0.4 * size).max(bb + 0.35 * size);
-                (bw + ew, h, bb)
+                let (_, bh, bb) = measure_child(painter, lhs, BinOp::Pow, true, size);
+                let (_, eh, eb) = measure(painter, rhs, size * 0.7);
+                let top = bb - 0.45 * size - eb;
+                let pad = (-top).max(0.0);
+                let (bw, _, _) = draw_child(
+                    painter,
+                    Pos2::new(pos.x, pos.y + pad),
+                    lhs,
+                    BinOp::Pow,
+                    true,
+                    size,
+                    color,
+                );
+                let (ew, _, _) = draw_at(
+                    painter,
+                    Pos2::new(pos.x + bw, pos.y + pad + top),
+                    rhs,
+                    size * 0.7,
+                    color,
+                );
+                (bw + ew, pad + bh.max(top + eh), pad + bb)
             }
             _ => {
                 let (lw, lh, lb) = measure_child(painter, lhs, *op, true, size);
@@ -385,7 +416,18 @@ fn draw_at(painter: &Painter, pos: Pos2, expr: &Expr, size: f32, color: Color32)
                 let (sw, sh) = match op {
                     BinOp::Add => text_size(painter, "+", size),
                     BinOp::Sub => text_size(painter, "−", size),
-                    BinOp::Mul => (0.25 * size, size * 0.6),
+                    BinOp::Mul => {
+                        // Juxtapose a numeric coefficient with its
+                        // term (`6(x + ...)`, `28x^6`); otherwise a
+                        // small gap.
+                        if matches!(lhs.as_ref(), Expr::Number(_))
+                            || matches!(rhs.as_ref(), Expr::Number(_))
+                        {
+                            (0.0, size * 0.6)
+                        } else {
+                            (0.25 * size, size * 0.6)
+                        }
+                    }
                     _ => (0.0, 0.0),
                 };
                 let gap = if matches!(op, BinOp::Add | BinOp::Sub) {
@@ -457,12 +499,20 @@ fn draw_at(painter: &Painter, pos: Pos2, expr: &Expr, size: f32, color: Color32)
                 return (rw + aw + 2.0, ah, ab);
             }
             if name == "exp" && args.len() == 1 {
-                let (bw, bh) = draw_text(painter, pos, "e", size, color);
+                let (_, bh, _) = measure(painter, &Expr::Constant(Constant::E), size);
+                let (_, eh, eb) = measure(painter, &args[0], size * 0.7);
                 let bb = bh * 0.8;
-                let exp_pos = Pos2::new(pos.x + bw, pos.y + bb - 0.45 * size);
-                let (ew, eh, eb) = draw_at(painter, exp_pos, &args[0], size * 0.7, color);
-                let h = bh.max(bb + eh - eb + 0.4 * size).max(bb + 0.35 * size);
-                return (bw + ew, h, bb);
+                let top = bb - 0.45 * size - eb;
+                let pad = (-top).max(0.0);
+                let (bw, _) = draw_text(painter, Pos2::new(pos.x, pos.y + pad), "e", size, color);
+                let (ew2, _, _) = draw_at(
+                    painter,
+                    Pos2::new(pos.x + bw, pos.y + pad + top),
+                    &args[0],
+                    size * 0.7,
+                    color,
+                );
+                return (bw + ew2, pad + bh.max(top + eh), pad + bb);
             }
             if name == "abs" && args.len() == 1 {
                 let (bw, bh) = draw_text(painter, pos, "|", size, color);
