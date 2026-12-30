@@ -9,20 +9,21 @@ const BASE_SIZE: f32 = 22.0;
 
 /// Draw `expr` typeset in the UI, allocating exactly its measured size.
 pub fn draw_math(ui: &mut Ui, expr: &Expr) {
-    let (w, h, _) = measure(ui, expr, BASE_SIZE);
+    let (w, h, _) = measure(ui.painter(), expr, BASE_SIZE);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), eframe::egui::Sense::hover());
     let color = ui.visuals().text_color();
-    draw_at(ui, rect.left_top(), expr, BASE_SIZE, color);
+    let painter = ui.painter().clone();
+    draw_at(&painter, rect.left_top(), expr, BASE_SIZE, color);
 }
 
 /// (width, height, baseline offset from the top)
 type Metrics = (f32, f32, f32);
 
-fn text_size(ui: &Ui, s: &str, size: f32) -> (f32, f32) {
-    let g = ui.painter().layout_no_wrap(
+fn text_size(painter: &Painter, s: &str, size: f32) -> (f32, f32) {
+    let g = painter.layout_no_wrap(
         s.to_string(),
         FontId::proportional(size),
-        ui.visuals().text_color(),
+        painter.ctx().style().visuals.text_color(),
     );
     (g.rect.width(), g.rect.height())
 }
@@ -32,44 +33,40 @@ fn draw_text(painter: &Painter, pos: Pos2, s: &str, size: f32, color: Color32) -
     (g.width(), g.height())
 }
 
-fn measure(ui: &Ui, expr: &Expr, size: f32) -> Metrics {
-    let base = |e: &Expr| measure(ui, e, size);
+fn measure(painter: &Painter, expr: &Expr, size: f32) -> Metrics {
+    let base = |e: &Expr| measure(painter, e, size);
     match expr {
         Expr::Number(n) => match n.to_string().split_once('/') {
             Some((num, den)) => {
-                let (nw, nh) = text_size(ui, num, size);
-                let (dw, dh) = text_size(ui, den, size);
+                let (nw, nh) = text_size(painter, num, size);
+                let (dw, dh) = text_size(painter, den, size);
                 let w = nw.max(dw) + 6.0;
                 let h = nh + dh + 4.0;
                 (w, h, nh + 2.0)
             }
             None => {
-                let (w, h) = text_size(ui, &n.to_string(), size);
+                let (w, h) = text_size(painter, &n.to_string(), size);
                 (w, h, h * 0.8)
             }
         },
         Expr::Variable(name) => {
-            let (w, h) = text_size(ui, name, size);
+            let (w, h) = text_size(painter, name, size);
             (w, h, h * 0.8)
         }
         Expr::Constant(Constant::Pi) => {
-            let (w, h) = text_size(ui, "π", size);
+            let (w, h) = text_size(painter, "π", size);
             (w, h, h * 0.8)
         }
         Expr::Constant(Constant::E) => {
-            let (w, h) = text_size(ui, "e", size);
+            let (w, h) = text_size(painter, "e", size);
             (w, h, h * 0.8)
         }
         Expr::Neg(inner) => {
             let (mw, mh, mb) = base(inner);
-            let (sw, sh) = text_size(ui, "-", size);
+            let (sw, sh) = text_size(painter, "-", size);
             if matches!(inner.as_ref(), Expr::BinOp { .. }) {
-                let (pw, ph) = text_size(ui, "(", size);
-                (
-                    mw + sw + 2.0 * pw + 2.0,
-                    mh.max(sh).max(ph),
-                    mb.max(sh * 0.8),
-                )
+                let (pw, ph) = text_size(painter, "(", size);
+                (mw + sw + 2.0 * pw, mh.max(sh).max(ph), mb.max(sh * 0.8))
             } else {
                 (mw + sw, mh.max(sh), mb.max(sh * 0.8))
             }
@@ -84,7 +81,7 @@ fn measure(ui: &Ui, expr: &Expr, size: f32) -> Metrics {
             }
             BinOp::Pow => {
                 let (bw, bh, bb) = base(lhs);
-                let (ew, eh, eb) = measure(ui, rhs, size * 0.7);
+                let (ew, eh, eb) = measure(painter, rhs, size * 0.7);
                 let h = bh.max(bb + eh - eb + 0.4 * size).max(bb + 0.35 * size);
                 (bw + ew, h, bb)
             }
@@ -92,8 +89,8 @@ fn measure(ui: &Ui, expr: &Expr, size: f32) -> Metrics {
                 let (lw, lh, lb) = base(lhs);
                 let (rw, rh, rb) = base(rhs);
                 let (sw, sh) = match op {
-                    BinOp::Add => text_size(ui, "+", size),
-                    BinOp::Sub => text_size(ui, "−", size),
+                    BinOp::Add => text_size(painter, "+", size),
+                    BinOp::Sub => text_size(painter, "−", size),
                     BinOp::Mul => (0.25 * size, size * 0.6),
                     _ => (0.0, 0.0),
                 };
@@ -110,29 +107,29 @@ fn measure(ui: &Ui, expr: &Expr, size: f32) -> Metrics {
         Expr::Call { name, args } => {
             if name == "sqrt" && args.len() == 1 {
                 let (aw, ah, ab) = base(&args[0]);
-                let (rw, rh) = text_size(ui, "√", size);
+                let (rw, rh) = text_size(painter, "√", size);
                 (rw + aw + 2.0, ah.max(rh), ab.max(rh * 0.8))
             } else if name == "exp" && args.len() == 1 {
-                let (bw, bh) = text_size(ui, "e", size);
+                let (bw, bh) = text_size(painter, "e", size);
                 let bb = bh * 0.8;
-                let (ew, eh, eb) = measure(ui, &args[0], size * 0.7);
+                let (ew, eh, eb) = measure(painter, &args[0], size * 0.7);
                 let h = bh.max(bb + eh - eb + 0.4 * size).max(bb + 0.35 * size);
                 (bw + ew, h, bb)
             } else if name == "abs" && args.len() == 1 {
                 let (aw, ah, ab) = base(&args[0]);
-                let (bw, bh) = text_size(ui, "|", size);
+                let (bw, bh) = text_size(painter, "|", size);
                 (aw + 2.0 * bw, ah.max(bh), ab.max(bh * 0.8))
             } else {
                 let label = call_label(name);
-                let (lw, lh) = text_size(ui, label, size);
-                let (pw, ph) = text_size(ui, "(", size);
-                let (cw, ch) = text_size(ui, ")", size);
+                let (lw, lh) = text_size(painter, label, size);
+                let (pw, ph) = text_size(painter, "(", size);
+                let (cw, ch) = text_size(painter, ")", size);
                 let mut w = lw + pw + cw;
                 let mut h = lh.max(ph).max(ch);
                 let mut baseline = lh * 0.8;
                 for (i, arg) in args.iter().enumerate() {
                     if i > 0 {
-                        let (kw, kh) = text_size(ui, ", ", size);
+                        let (kw, kh) = text_size(painter, ", ", size);
                         w += kw;
                         h = h.max(kh);
                     }
@@ -146,17 +143,17 @@ fn measure(ui: &Ui, expr: &Expr, size: f32) -> Metrics {
         }
         Expr::Unit(amount, unit) => {
             let (aw, ah, ab) = base(amount);
-            let (uw, uh) = text_size(ui, unit, size * 0.7);
+            let (uw, uh) = text_size(painter, unit, size * 0.7);
             let h = ah.max(ab + uh - 0.7 * size * 0.8 + 0.35 * size);
             (aw + uw, h, ab)
         }
         Expr::Text(s) => {
-            let (w, h) = text_size(ui, &format!("\"{s}\""), size);
+            let (w, h) = text_size(painter, &format!("\"{s}\""), size);
             (w, h, h * 0.8)
         }
         Expr::Matrix(rows) => {
             if rows.is_empty() {
-                let (w, h) = text_size(ui, "[]", size);
+                let (w, h) = text_size(painter, "[]", size);
                 return (w, h, h * 0.8);
             }
             let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
@@ -177,7 +174,7 @@ fn measure(ui: &Ui, expr: &Expr, size: f32) -> Metrics {
                 col_w.iter().sum::<f32>() + 0.3 * size * (cols.saturating_sub(1)) as f32;
             let total_h: f32 =
                 row_h.iter().sum::<f32>() + 0.25 * size * (rows.len().saturating_sub(1)) as f32;
-            let (bw, _) = text_size(ui, "[", size);
+            let (bw, _) = text_size(painter, "[", size);
             (
                 grid_w + 2.0 * bw,
                 total_h,
@@ -220,13 +217,60 @@ fn call_label(name: &str) -> &'static str {
     }
 }
 
-fn draw_at(ui: &Ui, pos: Pos2, expr: &Expr, size: f32, color: Color32) -> Metrics {
-    let painter = ui.painter().clone();
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use calc_core::number::Rational;
+    use calc_core::parser::parse;
+    use eframe::egui::{Context, LayerId, Rect};
+
+    #[test]
+    fn draw_math_smoke() {
+        let ctx = Context::default();
+        // Load fonts before any layout.
+        let _ = ctx.run(eframe::egui::RawInput::default(), |_| {});
+        let painter = Painter::new(
+            ctx.clone(),
+            LayerId::background(),
+            Rect::from_min_size(Pos2::ZERO, Vec2::new(2000.0, 1000.0)),
+        );
+        let color = Color32::WHITE;
+        for src in [
+            "3 * x ^ 2 + 3",
+            "(x ^ 2 - 4) / (x + 2)",
+            "1 / 2",
+            "sqrt(x ^ 2 + 1)",
+            "sin(x) + cos(2 * x)",
+            "exp(x) + ln(x)",
+            "[[1, 2], [3, 4]]",
+            "5_m",
+            "-x ^ 2",
+            "abs(x - 1)",
+            "x ^ (1 / 2)",
+            "(x + 1) ^ 3",
+        ] {
+            let expr = parse(src).unwrap();
+            let (w, h, _) = measure(&painter, &expr, BASE_SIZE);
+            assert!(w > 0.0 && h > 0.0, "bad metrics for {src}: {w}x{h}");
+            let (w2, h2, _) = draw_at(&painter, Pos2::new(0.0, 0.0), &expr, BASE_SIZE, color);
+            assert!(
+                (w - w2).abs() < 1e-3 && (h - h2).abs() < 1e-3,
+                "measure/draw mismatch for {src}: ({w}, {h}) vs ({w2}, {h2})"
+            );
+        }
+        // Rational fraction rendering path.
+        let n = Expr::Number(Rational::from_i64(3, 2).unwrap());
+        let (w, h, _) = draw_at(&painter, Pos2::new(0.0, 0.0), &n, BASE_SIZE, color);
+        assert!(w > 0.0 && h > 0.0);
+    }
+}
+
+fn draw_at(painter: &Painter, pos: Pos2, expr: &Expr, size: f32, color: Color32) -> Metrics {
     match expr {
         Expr::Number(n) => match n.to_string().split_once('/') {
             Some((num, den)) => {
                 let (nw, nh) = draw_text(&painter, pos, num, size, color);
-                let (dw, _dh) = text_size(ui, den, size);
+                let (dw, _dh) = text_size(painter, den, size);
                 let w = nw.max(dw) + 6.0;
                 let den_pos = Pos2::new(pos.x + (w - dw) / 2.0, pos.y + nh + 2.0);
                 let (_dw2, dh2) = draw_text(&painter, den_pos, den, size, color);
@@ -259,8 +303,13 @@ fn draw_at(ui: &Ui, pos: Pos2, expr: &Expr, size: f32, color: Color32) -> Metric
             let (sw, sh) = draw_text(&painter, pos, "-", size, color);
             if matches!(inner.as_ref(), Expr::BinOp { .. }) {
                 let (pw, _) = draw_text(&painter, Pos2::new(pos.x + sw, pos.y), "(", size, color);
-                let (mw, mh, mb) =
-                    draw_at(ui, Pos2::new(pos.x + sw + pw, pos.y), inner, size, color);
+                let (mw, mh, mb) = draw_at(
+                    painter,
+                    Pos2::new(pos.x + sw + pw, pos.y),
+                    inner,
+                    size,
+                    color,
+                );
                 let (pw2, ph) = draw_text(
                     &painter,
                     Pos2::new(pos.x + sw + pw + mw, pos.y),
@@ -270,17 +319,18 @@ fn draw_at(ui: &Ui, pos: Pos2, expr: &Expr, size: f32, color: Color32) -> Metric
                 );
                 (sw + pw + mw + pw2, mh.max(sh).max(ph), mb.max(sh * 0.8))
             } else {
-                let (mw, mh, mb) = draw_at(ui, Pos2::new(pos.x + sw, pos.y), inner, size, color);
+                let (mw, mh, mb) =
+                    draw_at(painter, Pos2::new(pos.x + sw, pos.y), inner, size, color);
                 (sw + mw, mh.max(sh), mb.max(sh * 0.8))
             }
         }
         Expr::BinOp { op, lhs, rhs } => match op {
             BinOp::Div => {
-                let (nw, nh, _) = draw_at(ui, pos, lhs, size, color);
-                let (dw, _dh, _) = measure(ui, rhs, size);
+                let (nw, nh, _) = draw_at(painter, pos, lhs, size, color);
+                let (dw, _dh, _) = measure(painter, rhs, size);
                 let w = nw.max(dw) + 6.0;
                 let den_pos = Pos2::new(pos.x + (w - dw) / 2.0, pos.y + nh + 2.0);
-                let (_, dh2, _) = draw_at(ui, den_pos, rhs, size, color);
+                let (_, dh2, _) = draw_at(painter, den_pos, rhs, size, color);
                 let bar_y = pos.y + nh + 2.0;
                 painter.line_segment(
                     [Pos2::new(pos.x, bar_y), Pos2::new(pos.x + w, bar_y)],
@@ -289,18 +339,18 @@ fn draw_at(ui: &Ui, pos: Pos2, expr: &Expr, size: f32, color: Color32) -> Metric
                 (w, nh + dh2 + 4.0, nh + 2.0)
             }
             BinOp::Pow => {
-                let (bw, bh, bb) = draw_at(ui, pos, lhs, size, color);
+                let (bw, bh, bb) = draw_at(painter, pos, lhs, size, color);
                 let exp_pos = Pos2::new(pos.x + bw, pos.y + bb - 0.45 * size);
-                let (ew, eh, eb) = draw_at(ui, exp_pos, rhs, size * 0.7, color);
+                let (ew, eh, eb) = draw_at(painter, exp_pos, rhs, size * 0.7, color);
                 let h = bh.max(bb + eh - eb + 0.4 * size).max(bb + 0.35 * size);
                 (bw + ew, h, bb)
             }
             _ => {
-                let (lw, _lh, lb) = draw_at(ui, pos, lhs, size, color);
-                let (rw, rh, rb) = measure(ui, rhs, size);
+                let (lw, lh, lb) = draw_at(painter, pos, lhs, size, color);
+                let (rw, rh, rb) = measure(painter, rhs, size);
                 let (sw, sh) = match op {
-                    BinOp::Add => text_size(ui, "+", size),
-                    BinOp::Sub => text_size(ui, "−", size),
+                    BinOp::Add => text_size(painter, "+", size),
+                    BinOp::Sub => text_size(painter, "−", size),
                     BinOp::Mul => (0.25 * size, size * 0.6),
                     _ => (0.0, 0.0),
                 };
@@ -333,17 +383,22 @@ fn draw_at(ui: &Ui, pos: Pos2, expr: &Expr, size: f32, color: Color32) -> Metric
                     _ => {}
                 }
                 x += sw + gap;
-                let (rw2, rh2, _) =
-                    draw_at(ui, Pos2::new(x, pos.y + baseline - rb), rhs, size, color);
+                let (rw2, rh2, _) = draw_at(
+                    painter,
+                    Pos2::new(x, pos.y + baseline - rb),
+                    rhs,
+                    size,
+                    color,
+                );
                 let _ = (rw, rh);
-                (x - pos.x + rw2, rh2.max(sh), baseline)
+                (x - pos.x + rw2, lh.max(rh2).max(sh), baseline)
             }
         },
         Expr::Call { name, args } => {
             if name == "sqrt" && args.len() == 1 {
                 let (rw, _) = draw_text(&painter, pos, "√", size, color);
                 let arg_pos = Pos2::new(pos.x + rw, pos.y);
-                let (aw, ah, ab) = draw_at(ui, arg_pos, &args[0], size, color);
+                let (aw, ah, ab) = draw_at(painter, arg_pos, &args[0], size, color);
                 painter.line_segment(
                     [
                         Pos2::new(arg_pos.x, pos.y - 1.0),
@@ -357,13 +412,14 @@ fn draw_at(ui: &Ui, pos: Pos2, expr: &Expr, size: f32, color: Color32) -> Metric
                 let (bw, bh) = draw_text(&painter, pos, "e", size, color);
                 let bb = bh * 0.8;
                 let exp_pos = Pos2::new(pos.x + bw, pos.y + bb - 0.45 * size);
-                let (ew, eh, eb) = draw_at(ui, exp_pos, &args[0], size * 0.7, color);
+                let (ew, eh, eb) = draw_at(painter, exp_pos, &args[0], size * 0.7, color);
                 let h = bh.max(bb + eh - eb + 0.4 * size).max(bb + 0.35 * size);
                 return (bw + ew, h, bb);
             }
             if name == "abs" && args.len() == 1 {
                 let (bw, bh) = draw_text(&painter, pos, "|", size, color);
-                let (aw, ah, ab) = draw_at(ui, Pos2::new(pos.x + bw, pos.y), &args[0], size, color);
+                let (aw, ah, ab) =
+                    draw_at(painter, Pos2::new(pos.x + bw, pos.y), &args[0], size, color);
                 draw_text(
                     &painter,
                     Pos2::new(pos.x + bw + aw, pos.y),
@@ -385,9 +441,14 @@ fn draw_at(ui: &Ui, pos: Pos2, expr: &Expr, size: f32, color: Color32) -> Metric
                     x += kw;
                     h = h.max(kh);
                 }
-                let (_, _, ab) = measure(ui, arg, size);
-                let (aw, ah, ab2) =
-                    draw_at(ui, Pos2::new(x, pos.y + baseline - ab), arg, size, color);
+                let (_, _, ab) = measure(painter, arg, size);
+                let (aw, ah, ab2) = draw_at(
+                    painter,
+                    Pos2::new(x, pos.y + baseline - ab),
+                    arg,
+                    size,
+                    color,
+                );
                 x += aw;
                 h = h.max(ah);
                 baseline = baseline.max(ab2);
@@ -396,9 +457,15 @@ fn draw_at(ui: &Ui, pos: Pos2, expr: &Expr, size: f32, color: Color32) -> Metric
             (x - pos.x + cw, h.max(ch), baseline)
         }
         Expr::Unit(amount, unit) => {
-            let (aw, ah, ab) = draw_at(ui, pos, amount, size, color);
+            let (aw, ah, ab) = draw_at(painter, pos, amount, size, color);
             let upos = Pos2::new(pos.x + aw, pos.y + ab - 0.35 * size);
-            let (uw, uh, _) = draw_at(ui, upos, &Expr::Variable(unit.clone()), size * 0.7, color);
+            let (uw, uh, _) = draw_at(
+                painter,
+                upos,
+                &Expr::Variable(unit.clone()),
+                size * 0.7,
+                color,
+            );
             let h = ah.max(ab + uh - 0.7 * size * 0.8 + 0.35 * size);
             (aw + uw, h, ab)
         }
@@ -417,20 +484,20 @@ fn draw_at(ui: &Ui, pos: Pos2, expr: &Expr, size: f32, color: Color32) -> Metric
             let mut row_base = vec![0.0f32; rows.len()];
             for (i, row) in rows.iter().enumerate() {
                 for (j, cell) in row.iter().enumerate() {
-                    let (w, h, b) = measure(ui, cell, size);
+                    let (w, h, b) = measure(painter, cell, size);
                     col_w[j] = col_w[j].max(w);
                     row_h[i] = row_h[i].max(h);
                     row_base[i] = row_base[i].max(b);
                 }
             }
-            let (bw, _) = text_size(ui, "[", size);
+            let (bw, _) = text_size(painter, "[", size);
             let mut y = pos.y;
             for (i, row) in rows.iter().enumerate() {
                 let mut x = pos.x + bw;
                 for (j, cell) in row.iter().enumerate() {
-                    let (cw, _, cb) = measure(ui, cell, size);
+                    let (cw, _, cb) = measure(painter, cell, size);
                     draw_at(
-                        ui,
+                        painter,
                         Pos2::new(x + (col_w[j] - cw) / 2.0, y + row_base[i] - cb),
                         cell,
                         size,
