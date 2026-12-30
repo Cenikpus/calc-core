@@ -240,21 +240,21 @@ pub fn keypad() -> Vec<Vec<Key>> {
         ],
         vec![
             k(
-                "SIN",
+                "sin",
                 Sin,
                 Normal,
                 Some(("sin-1", Asin)),
                 Some(("sinh", Sinh)),
             ),
             k(
-                "COS",
+                "cos",
                 Cos,
                 Normal,
                 Some(("cos-1", Acos)),
                 Some(("cosh", Cosh)),
             ),
             k(
-                "TAN",
+                "tan",
                 Tan,
                 Normal,
                 Some(("tan-1", Atan)),
