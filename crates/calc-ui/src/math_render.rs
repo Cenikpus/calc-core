@@ -80,14 +80,14 @@ fn measure(painter: &Painter, expr: &Expr, size: f32) -> Metrics {
                 (w, h, nh + 2.0)
             }
             BinOp::Pow => {
-                let (bw, bh, bb) = base(lhs);
+                let (bw, bh, bb) = measure_child(painter, lhs, BinOp::Pow, true, size);
                 let (ew, eh, eb) = measure(painter, rhs, size * 0.7);
                 let h = bh.max(bb + eh - eb + 0.4 * size).max(bb + 0.35 * size);
                 (bw + ew, h, bb)
             }
             _ => {
-                let (lw, lh, lb) = base(lhs);
-                let (rw, rh, rb) = base(rhs);
+                let (lw, lh, lb) = measure_child(painter, lhs, *op, true, size);
+                let (rw, rh, rb) = measure_child(painter, rhs, *op, false, size);
                 let (sw, sh) = match op {
                     BinOp::Add => text_size(painter, "+", size),
                     BinOp::Sub => text_size(painter, "−", size),
@@ -182,6 +182,66 @@ fn measure(painter: &Painter, expr: &Expr, size: f32) -> Metrics {
             )
         }
     }
+}
+
+/// Mirror of `needs_parens` in calc-core: whether `child` needs
+/// parentheses when displayed under `parent`.
+fn needs_parens(child: &Expr, parent: BinOp, is_left: bool) -> bool {
+    match child {
+        Expr::BinOp { op, .. } => {
+            let child_prec = op.precedence();
+            let parent_prec = parent.precedence();
+            if child_prec < parent_prec {
+                return true;
+            }
+            if child_prec > parent_prec {
+                return false;
+            }
+            match parent {
+                BinOp::Pow => is_left,
+                _ => !is_left,
+            }
+        }
+        Expr::Neg(_) => parent == BinOp::Pow && is_left,
+        _ => false,
+    }
+}
+
+/// Measure a child, adding parenthesis widths when required.
+fn measure_child(painter: &Painter, child: &Expr, parent: BinOp, is_left: bool, size: f32) -> Metrics {
+    let (w, h, b) = measure(painter, child, size);
+    if needs_parens(child, parent, is_left) {
+        let (pw, ph) = text_size(painter, "(", size);
+        (w + 2.0 * pw, h.max(ph), b.max(ph * 0.8))
+    } else {
+        (w, h, b)
+    }
+}
+
+fn draw_child(
+    painter: &Painter,
+    pos: Pos2,
+    child: &Expr,
+    parent: BinOp,
+    is_left: bool,
+    size: f32,
+    color: Color32,
+) -> Metrics {
+    if !needs_parens(child, parent, is_left) {
+        return draw_at(painter, pos, child, size, color);
+    }
+    let (pw, ph) = draw_text(painter, pos, "(", size, color);
+    let (mw, mh, mb) = draw_at(painter, Pos2::new(pos.x + pw, pos.y), child, size, color);
+    let (pw2, ph2) = draw_text(painter, Pos2::new(pos.x + pw + mw, pos.y), ")", size, color);
+    (
+        pw + mw + pw2,
+        mh.max(sh_max(ph, ph2)),
+        mb.max(sh_max(ph, ph2) * 0.8),
+    )
+}
+
+fn sh_max(a: f32, b: f32) -> f32 {
+    a.max(b)
 }
 
 fn call_label(name: &str) -> &'static str {
@@ -291,15 +351,15 @@ fn draw_at(painter: &Painter, pos: Pos2, expr: &Expr, size: f32, color: Color32)
                 (w, nh + dh2 + 4.0, nh + 2.0)
             }
             BinOp::Pow => {
-                let (bw, bh, bb) = draw_at(painter, pos, lhs, size, color);
+                let (bw, bh, bb) = draw_child(painter, pos, lhs, BinOp::Pow, true, size, color);
                 let exp_pos = Pos2::new(pos.x + bw, pos.y + bb - 0.45 * size);
                 let (ew, eh, eb) = draw_at(painter, exp_pos, rhs, size * 0.7, color);
                 let h = bh.max(bb + eh - eb + 0.4 * size).max(bb + 0.35 * size);
                 (bw + ew, h, bb)
             }
             _ => {
-                let (lw, lh, lb) = draw_at(painter, pos, lhs, size, color);
-                let (rw, rh, rb) = measure(painter, rhs, size);
+                let (lw, lh, lb) = draw_child(painter, pos, lhs, *op, true, size, color);
+                let (rw, rh, rb) = measure_child(painter, rhs, *op, false, size);
                 let (sw, sh) = match op {
                     BinOp::Add => text_size(painter, "+", size),
                     BinOp::Sub => text_size(painter, "−", size),
@@ -335,10 +395,12 @@ fn draw_at(painter: &Painter, pos: Pos2, expr: &Expr, size: f32, color: Color32)
                     _ => {}
                 }
                 x += sw + gap;
-                let (rw2, rh2, _) = draw_at(
+                let (rw2, rh2, _) = draw_child(
                     painter,
                     Pos2::new(x, pos.y + baseline - rb),
                     rhs,
+                    *op,
+                    false,
                     size,
                     color,
                 );
@@ -502,6 +564,7 @@ mod tests {
             "[[1, 2], [3, 4]]",
             "5_m",
             "-x ^ 2",
+            "6 * (x + 1 / 2)",
             "abs(x - 1)",
             "x ^ (1 / 2)",
             "(x + 1) ^ 3",
