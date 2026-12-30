@@ -223,12 +223,13 @@ fn needs_parens(child: &Expr, parent: BinOp, is_left: bool) -> bool {
 }
 
 /// Font size for a parenthesis that covers a child of height `h`.
+/// Overshoot slightly so the glyph ink reaches past the child's ink.
 fn paren_size(painter: &Painter, h: f32, size: f32) -> f32 {
     let (_, ph) = text_size(painter, "(", size);
     if ph <= 0.0 {
         return size;
     }
-    (h / ph * size).clamp(size, size * 3.0)
+    (h / ph * size * 1.2).clamp(size, size * 3.5)
 }
 
 /// Measure a child, adding parenthesis widths when required.
