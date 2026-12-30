@@ -301,7 +301,12 @@ pub fn execute_program(program: &Program, calc: &mut Calculator) -> Result<(), C
             ProgramOp::Drop => calc.drop()?,
             ProgramOp::Swap => calc.swap()?,
             ProgramOp::Store(name) => {
-                let v = calc.pop()?;
+                // HP-48 STO stores a copy; the stack is unchanged.
+                let v = calc
+                    .stack
+                    .last()
+                    .cloned()
+                    .ok_or(CalcError::StackUnderflow)?;
                 calc.env.define_variable(name, v);
             }
             ProgramOp::Recall(name) => {

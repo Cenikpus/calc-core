@@ -193,7 +193,7 @@ impl Real {
     }
 
     pub fn asin(&self, prec: Precision) -> Result<Self, CalcError> {
-        if self.to_f64_lossy() < -1.0 || self.to_f64_lossy() > 1.0 {
+        if self.0 < -malachite::Float::ONE || self.0 > malachite::Float::ONE {
             return Err(CalcError::DomainError(
                 "asin argument out of range".to_string(),
             ));
@@ -203,7 +203,7 @@ impl Real {
     }
 
     pub fn acos(&self, prec: Precision) -> Result<Self, CalcError> {
-        if self.to_f64_lossy() < -1.0 || self.to_f64_lossy() > 1.0 {
+        if self.0 < -malachite::Float::ONE || self.0 > malachite::Float::ONE {
             return Err(CalcError::DomainError(
                 "acos argument out of range".to_string(),
             ));
@@ -238,7 +238,7 @@ impl Real {
     }
 
     pub fn acosh(&self, prec: Precision) -> Result<Self, CalcError> {
-        if self.to_f64_lossy() < 1.0 {
+        if self.0 < malachite::Float::ONE {
             return Err(CalcError::DomainError("acosh argument < 1".to_string()));
         }
         let (value, _) = self.0.acosh_prec_ref(prec_bits(prec));
@@ -246,7 +246,7 @@ impl Real {
     }
 
     pub fn atanh(&self, prec: Precision) -> Result<Self, CalcError> {
-        if self.to_f64_lossy() <= -1.0 || self.to_f64_lossy() >= 1.0 {
+        if self.0 <= -malachite::Float::ONE || self.0 >= malachite::Float::ONE {
             return Err(CalcError::DomainError(
                 "atanh argument out of range".to_string(),
             ));

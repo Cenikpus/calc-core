@@ -159,6 +159,19 @@ fn value_to_real(value: &Value, ctx: &Context) -> Result<Real, CalcError> {
     }
 }
 
+/// Whether `name` is a built-in function name that user functions
+/// may not shadow.
+pub fn is_builtin_name(name: &str) -> bool {
+    matches!(
+        name,
+        "sin" | "cos" | "tan" | "exp" | "ln" | "log10" | "sqrt" | "abs" | "asin" | "acos"
+            | "atan" | "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh" | "complex"
+            | "re" | "im" | "conj" | "det" | "inv" | "transpose" | "trace" | "convert"
+            | "mean" | "variance" | "stddev" | "median" | "sum" | "product" | "normpdf"
+            | "normcdf" | "binompmf" | "poissonpmf" | "gcd" | "lcm" | "factorial" | "prime"
+    )
+}
+
 fn arity_error(name: &str, expected: usize, got: usize) -> CalcError {
     CalcError::ArityMismatch {
         name: name.to_string(),
@@ -223,7 +236,22 @@ pub fn eval_f64(
                             Ok(a / b)
                         }
                     }
-                    BinOp::Pow => Ok(a.powf(b)),
+                    BinOp::Pow => {
+                        if a == 0.0 && b == 0.0 {
+                            return Err(CalcError::DomainError(
+                                "0^0 is undefined".to_string(),
+                            ));
+                        }
+                        if a == 0.0 && b < 0.0 {
+                            return Err(CalcError::DivisionByZero);
+                        }
+                        if a < 0.0 && b.fract() != 0.0 {
+                            return Err(CalcError::DomainError(
+                                "negative base to a fractional power".to_string(),
+                            ));
+                        }
+                        Ok(a.powf(b))
+                    }
                 }
             }
             Expr::Call { name, args } => match name.as_str() {
@@ -270,26 +298,61 @@ pub fn eval_f64(
                             arg.sqrt()
                         }
                         "abs" => arg.abs(),
-                        "asin" => arg.asin(),
-                        "acos" => arg.acos(),
+                        "asin" => {
+                            if arg < -1.0 || arg > 1.0 {
+                                return Err(CalcError::DomainError(
+                                    "asin argument out of range".to_string(),
+                                ));
+                            }
+                            arg.asin()
+                        }
+                        "acos" => {
+                            if arg < -1.0 || arg > 1.0 {
+                                return Err(CalcError::DomainError(
+                                    "acos argument out of range".to_string(),
+                                ));
+                            }
+                            arg.acos()
+                        }
                         "atan" => arg.atan(),
                         "sinh" => arg.sinh(),
                         "cosh" => arg.cosh(),
                         "tanh" => arg.tanh(),
                         "asinh" => arg.asinh(),
-                        "acosh" => arg.acosh(),
-                        "atanh" => arg.atanh(),
+                        "acosh" => {
+                            if arg < 1.0 {
+                                return Err(CalcError::DomainError(
+                                    "acosh argument < 1".to_string(),
+                                ));
+                            }
+                            arg.acosh()
+                        }
+                        "atanh" => {
+                            if arg <= -1.0 || arg >= 1.0 {
+                                return Err(CalcError::DomainError(
+                                    "atanh argument out of range".to_string(),
+                                ));
+                            }
+                            arg.atanh()
+                        }
                         _ => unreachable!(),
                     };
-                    Ok(
-                        if matches!(name.as_str(), "asin" | "acos" | "atan")
-                            && angle == AngleMode::Degrees
-                        {
-                            result.to_degrees()
-                        } else {
-                            result
-                        },
-                    )
+                    let result = if matches!(name.as_str(), "asin" | "acos" | "atan")
+                        && angle == AngleMode::Degrees
+                    {
+                        result.to_degrees()
+                    } else {
+                        result
+                    };
+                    if result.is_nan() {
+                        return Err(CalcError::DomainError(format!(
+                            "{name} of out-of-domain argument"
+                        )));
+                    }
+                    if result.is_infinite() {
+                        return Err(CalcError::NonFiniteNumber);
+                    }
+                    Ok(result)
                 }
                 _ => Err(CalcError::UndefinedFunction(name.clone())),
             },
@@ -403,6 +466,56 @@ fn eval_pow(lhs: Value, rhs: Value, ctx: &Context) -> Result<Value, CalcError> {
     Ok(Value::Real(base.pow(&exp, ctx.precision)?))
 }
 
+fn integer_exponent(v: &Value) -> Option<i32> {
+    match v {
+        Value::Rational(r) => {
+            if r.is_integer() {
+                r.to_string().parse().ok()
+            } else {
+                None
+            }
+        }
+        Value::Real(r) => {
+            let f = r.to_f64_lossy();
+            if f.fract() == 0.0 && f.abs() <= i32::MAX as f64 {
+                Some(f as i32)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn complex_pow(re: &Real, im: &Real, mut exp: i32, ctx: &Context) -> Result<Value, CalcError> {
+    if exp < 0 {
+        if re.to_f64_lossy() == 0.0 && im.to_f64_lossy() == 0.0 {
+            return Err(CalcError::DivisionByZero);
+        }
+        // Invert first, then raise to |exp|.
+        let denom = re.mul(re, ctx.precision)?.add(&im.mul(im, ctx.precision)?, ctx.precision)?;
+        let (re, im) = (
+            re.div(&denom, ctx.precision)?,
+            im.neg(ctx.precision)?.div(&denom, ctx.precision)?,
+        );
+        exp = -exp;
+        return complex_pow(&re, &im, exp, ctx);
+    }
+    let mut result_re = Real::from_integer(1, ctx.precision);
+    let mut result_im = Real::from_integer(0, ctx.precision);
+    for _ in 0..exp {
+        let new_re = result_re
+            .mul(re, ctx.precision)?
+            .sub(&result_im.mul(im, ctx.precision)?, ctx.precision)?;
+        let new_im = result_re
+            .mul(im, ctx.precision)?
+            .add(&result_im.mul(re, ctx.precision)?, ctx.precision)?;
+        result_re = new_re;
+        result_im = new_im;
+    }
+    Ok(Value::Complex(result_re, result_im))
+}
+
 fn eval_binop_matrix_complex(
     op: BinOp,
     lhs: Value,
@@ -465,9 +578,15 @@ fn eval_binop_matrix_complex(
                     re.div(&s, ctx.precision)?,
                     im.div(&s, ctx.precision)?,
                 )),
-                BinOp::Pow => Err(CalcError::DomainError(
-                    "complex power not supported".to_string(),
-                )),
+                BinOp::Pow => {
+                    if let Some(exp) = integer_exponent(&rhs) {
+                        complex_pow(re, im, exp, ctx)
+                    } else {
+                        Err(CalcError::DomainError(
+                            "complex power requires an integer exponent".to_string(),
+                        ))
+                    }
+                }
             };
         }
     }
@@ -483,11 +602,19 @@ fn eval_binop_matrix_complex(
                     re.mul(&s, ctx.precision)?,
                     im.mul(&s, ctx.precision)?,
                 )),
-                BinOp::Div => Err(CalcError::DomainError(
-                    "division by complex number not supported".to_string(),
-                )),
+                BinOp::Div => {
+                    // (s + 0i) / (re + di)
+                    let denom = re.mul(re, ctx.precision)?.add(&im.mul(im, ctx.precision)?, ctx.precision)?;
+                    if denom.to_f64_lossy() == 0.0 {
+                        return Err(CalcError::DivisionByZero);
+                    }
+                    Ok(Value::Complex(
+                        s.mul(re, ctx.precision)?.div(&denom, ctx.precision)?,
+                        s.mul(im, ctx.precision)?.neg(ctx.precision)?.div(&denom, ctx.precision)?,
+                    ))
+                }
                 BinOp::Pow => Err(CalcError::DomainError(
-                    "complex power not supported".to_string(),
+                    "complex power requires an integer exponent".to_string(),
                 )),
             };
         }
@@ -547,46 +674,30 @@ fn eval_binop_matrix_complex(
             )),
         };
     }
-    // Scalar * matrix / matrix * scalar.
+    // Scalar * matrix / matrix * scalar: propagate errors.
+    let scalar_matrix = |m: &Vec<Vec<Value>>, s: &Real| -> Result<Value, CalcError> {
+        let reals = matrix_to_reals(m, ctx)?;
+        let mut out = Vec::with_capacity(reals.len());
+        for row in &reals {
+            let mut r = Vec::with_capacity(row.len());
+            for x in row {
+                r.push(Value::Real(x.mul(s, ctx.precision)?));
+            }
+            out.push(r);
+        }
+        Ok(Value::Matrix(out))
+    };
     if let (Value::Matrix(m), s) = (&lhs, &rhs) {
         if let Some(s) = scalar(s) {
             if op == BinOp::Mul {
-                let reals = matrix_to_reals(m, ctx)?;
-                return Ok(Value::Matrix(
-                    reals
-                        .iter()
-                        .map(|row| {
-                            row.iter()
-                                .map(|x| {
-                                    Value::Real(
-                                        x.mul(&s, ctx.precision).unwrap_or_else(|_| x.clone()),
-                                    )
-                                })
-                                .collect()
-                        })
-                        .collect(),
-                ));
+                return scalar_matrix(m, &s);
             }
         }
     }
     if let (s, Value::Matrix(m)) = (&lhs, &rhs) {
         if let Some(s) = scalar(s) {
             if op == BinOp::Mul {
-                let reals = matrix_to_reals(m, ctx)?;
-                return Ok(Value::Matrix(
-                    reals
-                        .iter()
-                        .map(|row| {
-                            row.iter()
-                                .map(|x| {
-                                    Value::Real(
-                                        x.mul(&s, ctx.precision).unwrap_or_else(|_| x.clone()),
-                                    )
-                                })
-                                .collect()
-                        })
-                        .collect(),
-                ));
+                return scalar_matrix(m, &s);
             }
         }
     }

@@ -122,6 +122,12 @@ impl Calculator {
     /// user-defined function. On a parse error nothing is stored.
     pub fn define_function_from_str(&mut self, input: &str) -> Result<(), CalcError> {
         let func = parse_function_definition(input)?;
+        if crate::eval::is_builtin_name(&func.name) {
+            return Err(CalcError::DomainError(format!(
+                "cannot redefine built-in function {}",
+                func.name
+            )));
+        }
         self.env.define_function(func);
         Ok(())
     }
@@ -150,7 +156,12 @@ impl Calculator {
         if name.trim().is_empty() {
             return Err(CalcError::DomainError("variable name is empty".to_string()));
         }
-        let value = self.pop()?;
+        // HP-48 STO stores a copy and leaves the stack unchanged.
+        let value = self
+            .stack
+            .last()
+            .cloned()
+            .ok_or(CalcError::StackUnderflow)?;
         self.env.define_variable(name, value);
         Ok(())
     }
