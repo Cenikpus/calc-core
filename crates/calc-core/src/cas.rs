@@ -902,6 +902,20 @@ fn differentiate_inner(expr: &Expr, var: &str) -> Result<Expr, CalcError> {
                 // literal or as `p / q`): (p/q) * x^(p/q - 1) * dx.
                 let exponent = match rhs.as_ref() {
                     Expr::Number(n) => rational_parts(n),
+                    Expr::Neg(inner) => match inner.as_ref() {
+                        Expr::BinOp {
+                            op: BinOp::Div,
+                            lhs: a,
+                            rhs: b,
+                        } => match (is_number(a), is_number(b)) {
+                            (Some(an), Some(bn)) => {
+                                rational_parts(&an.div(&bn)?).map(|(p, q)| (-p, q))
+                            }
+                            _ => None,
+                        },
+                        Expr::Number(n) => rational_parts(n).map(|(p, q)| (-p, q)),
+                        _ => None,
+                    },
                     Expr::BinOp {
                         op: BinOp::Div,
                         lhs: a,
@@ -1052,6 +1066,20 @@ fn integrate_inner(expr: &Expr, var: &str) -> Result<Expr, CalcError> {
             if matches!(lhs.as_ref(), Expr::Variable(n) if n == var) {
                 let exponent = match rhs.as_ref() {
                     Expr::Number(n) => rational_parts(n),
+                    Expr::Neg(inner) => match inner.as_ref() {
+                        Expr::BinOp {
+                            op: BinOp::Div,
+                            lhs: a,
+                            rhs: b,
+                        } => match (is_number(a), is_number(b)) {
+                            (Some(an), Some(bn)) => {
+                                rational_parts(&an.div(&bn)?).map(|(p, q)| (-p, q))
+                            }
+                            _ => None,
+                        },
+                        Expr::Number(n) => rational_parts(n).map(|(p, q)| (-p, q)),
+                        _ => None,
+                    },
                     Expr::BinOp {
                         op: BinOp::Div,
                         lhs: a,
