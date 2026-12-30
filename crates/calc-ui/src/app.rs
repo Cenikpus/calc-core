@@ -747,6 +747,18 @@ impl eframe::App for CalcApp {
     }
 }
 
+/// Colour for the plot at `idx`, cycling the palette. Labels and
+/// curves must both use this so they always match.
+fn plot_color(idx: usize) -> egui::Color32 {
+    const COLORS: [egui::Color32; 4] = [
+        egui::Color32::from_rgb(21, 101, 192),
+        egui::Color32::from_rgb(198, 40, 40),
+        egui::Color32::from_rgb(46, 125, 50),
+        egui::Color32::from_rgb(194, 124, 0),
+    ];
+    COLORS[idx % COLORS.len()]
+}
+
 /// Lighten a colour by `amt` per channel (for subtle backlighting).
 fn lighten(c: egui::Color32, amt: u8) -> egui::Color32 {
     egui::Color32::from_rgb(
@@ -1285,11 +1297,8 @@ impl CalcApp {
         if self.plots.is_empty() {
             ui.label("No plots yet — type a function of x and press ENTER.");
         } else {
-            for plot in &self.plots {
-                ui.colored_label(
-                    egui::Color32::from_rgb(21, 101, 192),
-                    format!("y = {}", plot.expr),
-                );
+            for (idx, plot) in self.plots.iter().enumerate() {
+                ui.colored_label(plot_color(idx), format!("y = {}", plot.expr));
             }
         }
         ui.horizontal(|ui| {
@@ -1334,12 +1343,6 @@ impl CalcApp {
                 egui::Stroke::new(1.0_f32, egui::Color32::GRAY),
             );
         }
-        let colors = [
-            egui::Color32::from_rgb(21, 101, 192),
-            egui::Color32::from_rgb(198, 40, 40),
-            egui::Color32::from_rgb(46, 125, 50),
-            egui::Color32::from_rgb(194, 124, 0),
-        ];
         let mut trace_text = String::new();
         for (idx, plot) in self.plots.iter().enumerate() {
             let Ok(expr) = parser::parse(&plot.expr) else {
@@ -1353,7 +1356,7 @@ impl CalcApp {
             ) else {
                 continue;
             };
-            let color = colors[idx % colors.len()];
+            let color = plot_color(idx);
             for line in &lines {
                 for pair in line.windows(2) {
                     painter.line_segment(
@@ -1612,6 +1615,15 @@ mod tests {
         assert_eq!(app.entry, "42");
         assert!(app.status.contains("f(x) = x ^ 2"));
         assert!(app.status.contains("name: 1 2 +"));
+    }
+
+    #[test]
+    fn plot_color_cycles_palette() {
+        assert_eq!(plot_color(0), egui::Color32::from_rgb(21, 101, 192));
+        assert_eq!(plot_color(1), egui::Color32::from_rgb(198, 40, 40));
+        assert_eq!(plot_color(2), egui::Color32::from_rgb(46, 125, 50));
+        assert_eq!(plot_color(3), egui::Color32::from_rgb(194, 124, 0));
+        assert_eq!(plot_color(4), plot_color(0));
     }
 
     #[test]
