@@ -511,11 +511,12 @@ impl CalcApp {
                 _ => {}
             },
             SoftMenu::Trig => match idx {
-                0 => self.entry.push_str("sec("),
-                1 => self.entry.push_str("csc("),
-                2 => self.entry.push_str("cot("),
-                3 => self.apply_key(KeyAction::X2),
-                4 => self.apply_key(KeyAction::Sqrt),
+                0 => self.entry.push_str("sinh("),
+                1 => self.entry.push_str("cosh("),
+                2 => self.entry.push_str("tanh("),
+                3 => self.entry.push_str("asinh("),
+                4 => self.entry.push_str("acosh("),
+                5 => self.entry.push_str("atanh("),
                 _ => {}
             },
             SoftMenu::Cas => {
