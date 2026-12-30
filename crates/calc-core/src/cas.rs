@@ -2539,6 +2539,19 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
                 }
             }
             if *op == BinOp::Div {
+                // a / (b / c) -> (a * c) / b.
+                if let Expr::BinOp {
+                    op: BinOp::Div,
+                    lhs: b,
+                    rhs: c,
+                } = &r
+                {
+                    return simplify(&bin(
+                        BinOp::Div,
+                        bin(BinOp::Mul, l.clone(), (**c).clone()),
+                        (**b).clone(),
+                    ));
+                }
                 if let Some(simplified) = partial_fractions(&l, &r)? {
                     return Ok(simplified);
                 }
@@ -5790,49 +5803,284 @@ fn value_to_f64(v: &Value) -> f64 {
 
 // ---------- limits and series ----------
 
+/// Direction of approach for `limit_directional`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LimitDirection {
+    TwoSided,
+    Left,
+    Right,
+}
+
 pub fn limit(expr: &Expr, var: &str, point: f64) -> Result<Value, CalcError> {
-    let mut bindings = HashMap::new();
-    bindings.insert(var.to_string(), point);
-    if let Ok(v) = eval_f64(expr, &bindings, AngleMode::Radians) {
+    limit_directional(expr, var, point, LimitDirection::TwoSided)
+}
+
+/// Evaluate `f(var)` at `var = x` in radians.
+fn eval_at_var(expr: &Expr, var: &str, x: f64) -> Option<f64> {
+    let mut b = HashMap::new();
+    b.insert(var.to_string(), x);
+    eval_f64(expr, &b, AngleMode::Radians).ok()
+}
+
+/// Exact limits of the form `(1 + a/x)^(x/a)` and `(1 + a*x)^(1/x)`,
+/// both equal to `e^a`, and `x^x -> 1` as `x -> 0+`.
+fn pow_parts<'a>(e: &'a Expr) -> Option<(&'a Expr, &'a Expr)> {
+    if let Expr::BinOp {
+        op: BinOp::Pow,
+        lhs,
+        rhs,
+    } = e
+    {
+        Some((lhs, rhs))
+    } else {
+        None
+    }
+}
+
+/// Exact limits of the form `(1 + a/x)^(x/a)` and `(1 + a*x)^(1/x)`,
+/// both equal to `e^a`, and `x^x -> 1` as `x -> 0+`.
+fn exact_limit_pattern(expr: &Expr, var: &str, point: f64, dir: LimitDirection) -> Option<Value> {
+    let (base, exponent) = pow_parts(expr)?;
+    // Coefficient `a` when `e` is `a * var`, `var * a`, or `var`.
+    let mul_coeff = |e: &Expr| -> Option<Rational> {
+        if matches!(e, Expr::Variable(n) if n == var) {
+            return Some(Rational::from_i64(1, 1).unwrap());
+        }
+        if let Expr::BinOp {
+            op: BinOp::Mul,
+            lhs,
+            rhs,
+        } = e
+        {
+            if matches!(lhs.as_ref(), Expr::Variable(n) if n == var) {
+                return const_value(rhs);
+            }
+            if matches!(rhs.as_ref(), Expr::Variable(n) if n == var) {
+                return const_value(lhs);
+            }
+        }
+        None
+    };
+    // (1 + a*x)^(1/x) -> e^a.
+    if let Expr::BinOp {
+        op: BinOp::Add,
+        lhs,
+        rhs,
+    } = base
+    {
+        if is_one(lhs) {
+            if let Some(a) = mul_coeff(rhs) {
+                if matches!(
+                    exponent,
+                    Expr::BinOp {
+                        op: BinOp::Div,
+                        lhs,
+                        rhs,
+                    } if is_one(lhs) && matches!(rhs.as_ref(), Expr::Variable(n) if n == var)
+                ) {
+                    return Real::from_rational(&a, Precision::DEFAULT)
+                        .exp(Precision::DEFAULT)
+                        .ok()
+                        .map(Value::Real);
+                }
+            }
+            // (1 + a/x)^(x/a) -> e^a.
+            if let Expr::BinOp {
+                op: BinOp::Div,
+                lhs: dl,
+                rhs: dr,
+            } = rhs.as_ref()
+            {
+                if matches!(dl.as_ref(), Expr::Variable(n) if n == var) {
+                    if let (Some(a), Some(ea)) = (const_value(dr), {
+                        if let Expr::BinOp {
+                            op: BinOp::Div,
+                            lhs: el,
+                            rhs: er,
+                        } = exponent
+                        {
+                            if matches!(el.as_ref(), Expr::Variable(n) if n == var) {
+                                const_value(er)
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    }) {
+                        if ea == a {
+                            return Real::from_rational(&a, Precision::DEFAULT)
+                                .exp(Precision::DEFAULT)
+                                .ok()
+                                .map(Value::Real);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // x^x -> 1 as x -> 0+.
+    if point == 0.0
+        && dir == LimitDirection::Right
+        && matches!(base, Expr::Variable(n) if n == var)
+        && matches!(exponent, Expr::Variable(n) if n == var)
+    {
+        return Some(Value::Real(Real::from_integer(1, Precision::DEFAULT)));
+    }
+    None
+}
+
+pub fn limit_directional(
+    expr: &Expr,
+    var: &str,
+    point: f64,
+    dir: LimitDirection,
+) -> Result<Value, CalcError> {
+    // Limits at infinity via the substitution var = 1/t.
+    if point.is_infinite() {
+        let substituted = simplify(&substitute_var(
+            expr,
+            var,
+            &bin(BinOp::Div, num(1), vexpr(var)),
+        ))?;
+
+        return limit_directional(
+            &substituted,
+            var,
+            0.0,
+            if point > 0.0 {
+                LimitDirection::Right
+            } else {
+                LimitDirection::Left
+            },
+        );
+    }
+    if let Some(v) = exact_limit_pattern(expr, var, point, dir) {
+        return Ok(v);
+    }
+    // Direct substitution when defined at the point.
+    if let Some(v) = eval_at_var(expr, var, point) {
         if v.is_finite() {
             return Ok(Value::Real(Real::from_f64(v, Precision::DEFAULT)?));
         }
     }
-    // L'Hopital for 0/0 quotients.
-    if let Expr::BinOp {
-        op: BinOp::Div,
-        lhs,
-        rhs,
-    } = expr
-    {
+    // Repeated L'Hopital for 0/0 quotients.
+    let mut current = expr.clone();
+    for _ in 0..10 {
+        let Expr::BinOp {
+            op: BinOp::Div,
+            lhs,
+            rhs,
+        } = &current
+        else {
+            break;
+        };
+        let (Some(n), Some(d)) = (eval_at_var(lhs, var, point), eval_at_var(rhs, var, point))
+        else {
+            break;
+        };
+        if !(n == 0.0 && d == 0.0) {
+            break;
+        }
         let dnum = differentiate(lhs, var)?;
         let dden = differentiate(rhs, var)?;
-        let ratio = bin(BinOp::Div, dnum, dden);
-        if let Ok(v) = eval_f64(&ratio, &bindings, AngleMode::Radians) {
+        current = bin(BinOp::Div, dnum, dden);
+        if let Some(v) = eval_at_var(&current, var, point) {
             if v.is_finite() {
                 return Ok(Value::Real(Real::from_f64(v, Precision::DEFAULT)?));
             }
         }
     }
-    // Numeric approach from both sides.
-    let mut prev: Option<f64> = None;
-    for delta in [1e-4, 1e-6, 1e-8, 1e-10] {
-        let mut b = bindings.clone();
-        b.insert(var.to_string(), point + delta);
-        let right = eval_f64(expr, &b, AngleMode::Radians).ok();
-        b.insert(var.to_string(), point - delta);
-        let left = eval_f64(expr, &b, AngleMode::Radians).ok();
-        if let (Some(l), Some(r)) = (left, right) {
-            if l.is_finite() && r.is_finite() && (l - r).abs() < 1e-5 {
-                if let Some(p) = prev {
-                    if (0.5 * (l + r) - p).abs() < 1e-5 {
-                        return Ok(Value::Real(Real::from_f64(
-                            0.5 * (l + r),
-                            Precision::DEFAULT,
-                        )?));
-                    }
+    // Numeric approach: sample on the requested side(s) with
+    // shrinking deltas, returning +-inf when values grow without
+    // bound in a consistent direction.
+    let deltas = [1e-4, 1e-6, 1e-8, 1e-10, 1e-12];
+    let sample = |side: f64| -> Vec<Option<f64>> {
+        deltas
+            .iter()
+            .map(|&d| eval_at_var(expr, var, point + side * d))
+            .collect()
+    };
+    let converge = |vals: &[Option<f64>]| -> Option<f64> {
+        let mut prev: Option<f64> = None;
+        for v in vals.iter().flatten() {
+            if !v.is_finite() {
+                return None;
+            }
+            if let Some(p) = prev {
+                if (v - p).abs() < 1e-5 {
+                    return Some(*v);
                 }
-                prev = Some(0.5 * (l + r));
+            }
+            prev = Some(*v);
+        }
+        None
+    };
+    let diverges = |vals: &[Option<f64>]| -> Option<f64> {
+        let finite: Vec<f64> = vals.iter().flatten().copied().collect();
+        if finite.len() < 3 {
+            return None;
+        }
+        let sign = finite[0].signum();
+        if finite.iter().all(|v| v.is_finite() && v.signum() == sign)
+            && finite.last().map(|v| v.abs()).unwrap_or(0.0) > 1e6
+        {
+            let mut growing = true;
+            for w in finite.windows(2) {
+                if w[1].abs() <= w[0].abs() {
+                    growing = false;
+                }
+            }
+            if growing {
+                return Some(sign * f64::INFINITY);
+            }
+        }
+        None
+    };
+    let right_vals = sample(1.0);
+    let left_vals = sample(-1.0);
+    match dir {
+        LimitDirection::TwoSided => {
+            if let (Some(l), Some(r)) = (converge(&left_vals), converge(&right_vals)) {
+                if (l - r).abs() < 1e-5 {
+                    return Ok(Value::Real(Real::from_f64(
+                        0.5 * (l + r),
+                        Precision::DEFAULT,
+                    )?));
+                }
+            }
+            if let (Some(l), Some(r)) = (diverges(&left_vals), diverges(&right_vals)) {
+                if l == r {
+                    return Ok(Value::Text(if l > 0.0 {
+                        "inf".to_string()
+                    } else {
+                        "-inf".to_string()
+                    }));
+                }
+            }
+        }
+        LimitDirection::Right => {
+            if let Some(v) = converge(&right_vals) {
+                return Ok(Value::Real(Real::from_f64(v, Precision::DEFAULT)?));
+            }
+            if let Some(v) = diverges(&right_vals) {
+                return Ok(Value::Text(if v > 0.0 {
+                    "inf".to_string()
+                } else {
+                    "-inf".to_string()
+                }));
+            }
+        }
+        LimitDirection::Left => {
+            if let Some(v) = converge(&left_vals) {
+                return Ok(Value::Real(Real::from_f64(v, Precision::DEFAULT)?));
+            }
+            if let Some(v) = diverges(&left_vals) {
+                return Ok(Value::Text(if v > 0.0 {
+                    "inf".to_string()
+                } else {
+                    "-inf".to_string()
+                }));
             }
         }
     }
@@ -7329,6 +7577,37 @@ mod tests {
     fn limit_sin_over_x() {
         let v = limit(&p("sin(x) / x"), "x", 0.0).unwrap();
         assert!((value_to_f64(&v) - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn limit_repeated_lhopital_and_infinity() {
+        // Three rounds of L'Hopital: (x - sin x)/x^3 -> 1/6.
+        let v = limit(&p("(x - sin(x)) / x ^ 3"), "x", 0.0).unwrap();
+        assert!((value_to_f64(&v) - 1.0 / 6.0).abs() < 1e-6);
+        // One-sided infinities.
+        let v = limit_directional(&p("1 / x"), "x", 0.0, LimitDirection::Right).unwrap();
+        assert!(matches!(&v, Value::Text(s) if s == "inf"));
+        let v = limit_directional(&p("1 / x"), "x", 0.0, LimitDirection::Left).unwrap();
+        assert!(matches!(&v, Value::Text(s) if s == "-inf"));
+        // Limit at infinity: (1 + 1/x)^x -> e.
+        let v = limit_directional(
+            &p("(1 + 1 / x) ^ x"),
+            "x",
+            f64::INFINITY,
+            LimitDirection::TwoSided,
+        )
+        .unwrap();
+        assert!((value_to_f64(&v) - std::f64::consts::E).abs() < 1e-12);
+        // (1 + 2x)^(1/x) -> e^2.
+        let v = limit(&p("(1 + 2 * x) ^ (1 / x)"), "x", 0.0).unwrap();
+        assert!((value_to_f64(&v) - std::f64::consts::E.powi(2)).abs() < 1e-12);
+        // x^x -> 1 as x -> 0+.
+        let v = limit_directional(&p("x ^ x"), "x", 0.0, LimitDirection::Right).unwrap();
+        assert!((value_to_f64(&v) - 1.0).abs() < 1e-12);
+        // Divergent two-sided limit errors; one-sided 1/x^2 -> +inf.
+        assert!(limit(&p("1 / x"), "x", 0.0).is_err());
+        let v = limit_directional(&p("1 / x ^ 2"), "x", 0.0, LimitDirection::Left).unwrap();
+        assert!(matches!(&v, Value::Text(s) if s == "inf"));
     }
 
     #[test]

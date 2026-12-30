@@ -1665,10 +1665,24 @@ impl CalcApp {
                     Err(e) => self.cas_result = format!("Error: {e}"),
                 }
             }
-            if ui.button("limit x->0").clicked() {
-                match parser::parse(&self.cas_input).and_then(|e| cas::limit(&e, "x", 0.0)) {
-                    Ok(v) => self.cas_result = v.to_string(),
-                    Err(e) => self.cas_result = format!("Error: {e}"),
+            let limits: [(&str, f64, calc_core::cas::LimitDirection); 4] = [
+                ("limit x->0", 0.0, calc_core::cas::LimitDirection::TwoSided),
+                ("limit x->0+", 0.0, calc_core::cas::LimitDirection::Right),
+                ("limit x->0-", 0.0, calc_core::cas::LimitDirection::Left),
+                (
+                    "limit x->inf",
+                    f64::INFINITY,
+                    calc_core::cas::LimitDirection::TwoSided,
+                ),
+            ];
+            for (label, point, dir) in limits {
+                if ui.button(label).clicked() {
+                    match parser::parse(&self.cas_input)
+                        .and_then(|e| cas::limit_directional(&e, "x", point, dir))
+                    {
+                        Ok(v) => self.cas_result = v.to_string(),
+                        Err(e) => self.cas_result = format!("Error: {e}"),
+                    }
                 }
             }
             if ui.button("series (4 terms)").clicked() {
