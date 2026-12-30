@@ -228,7 +228,7 @@ fn measure_child(
     if needs_parens(child, parent, is_left) {
         let ps = paren_size(painter, h, size);
         let (pw, ph) = text_size(painter, "(", ps);
-        (w + 2.0 * pw, h.max(ph), b.max(ph * 0.8))
+        (w + 2.0 * pw, h.max(ph), b)
     } else {
         (w, h, b)
     }
@@ -246,30 +246,21 @@ fn draw_child(
     if !needs_parens(child, parent, is_left) {
         return draw_at(painter, pos, child, size, color);
     }
-    let (_, mh, mb) = measure(painter, child, size);
+    let (_, mh, _) = measure(painter, child, size);
     let ps = paren_size(painter, mh, size);
-    let (_pw, ph) = text_size(painter, "(", ps);
-    let (pw, _) = draw_text(
-        painter,
-        Pos2::new(pos.x, pos.y + mb - ph * 0.8),
-        "(",
-        ps,
-        color,
-    );
+    let (pw, ph) = text_size(painter, "(", ps);
+    // Center the parens vertically on the child's height.
+    let paren_y = pos.y + (mh - ph) / 2.0;
+    let (pw, _) = draw_text(painter, Pos2::new(pos.x, paren_y), "(", ps, color);
     let (mw2, mh2, mb2) = draw_at(painter, Pos2::new(pos.x + pw, pos.y), child, size, color);
-    let (_pw2, ph2) = text_size(painter, ")", ps);
     let (pw2, _) = draw_text(
         painter,
-        Pos2::new(pos.x + pw + mw2, pos.y + mb2 - ph2 * 0.8),
+        Pos2::new(pos.x + pw + mw2, paren_y),
         ")",
         ps,
         color,
     );
-    (
-        pw + mw2 + pw2,
-        mh2.max(ph).max(ph2),
-        mb2.max(ph * 0.8).max(ph2 * 0.8),
-    )
+    (pw + mw2 + pw2, mh2.max(ph), mb2)
 }
 
 fn call_label(name: &str) -> &'static str {
