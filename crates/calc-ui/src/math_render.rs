@@ -697,6 +697,16 @@ mod tests {
         let (w, h, b) = measure(&painter, &expr, BASE_SIZE);
 
         let (w2, h2, b2) = draw_at(&painter, Pos2::new(0.0, 0.0), &expr, BASE_SIZE, color);
+        eprintln!("6*(x+2/3) measure: w={w} h={h} baseline={b}");
+        eprintln!("6*(x+2/3) draw: w={w2} h={h2} baseline={b2}");
+        let (_, ph) = text_size(&painter, "(", BASE_SIZE);
+        eprintln!("paren text height at base size: {ph}");
+        let child = parse("x + 2 / 3").unwrap();
+        let (cw, ch, cb) = measure(&painter, &child, BASE_SIZE);
+        eprintln!(
+            "child measure: w={cw} h={ch} baseline={cb} paren_size={}",
+            paren_size(&painter, ch, BASE_SIZE)
+        );
 
         assert!((w - w2).abs() < 1e-3 && (h - h2).abs() < 1e-3 && (b - b2).abs() < 1e-3);
         let frac = parse("2 / 3").unwrap();
