@@ -247,7 +247,7 @@ fn build_keypad() -> Vec<Vec<Key>> {
             k("DEF", Define, Normal, None, None),
             k("", AppNoop(""), Normal, None, None),
             ka("STO", Store, Normal, 'N'),
-            k("SWAP", SwapKey, Normal, None, None),
+            ka("EVAL", Eval, Normal, 'B'),
         ],
         vec![
             k(
@@ -289,7 +289,7 @@ fn build_keypad() -> Vec<Vec<Key>> {
             k("π", Pi, Normal, None, None),
             k("DUP", Dup, Normal, None, None),
             k("x", VarX, Normal, None, None),
-            ka("EVAL", Eval, Normal, 'B'),
+            k("SWAP", SwapKey, Normal, None, None),
         ],
         vec![
             wide("ENTER", Enter, Dark),
