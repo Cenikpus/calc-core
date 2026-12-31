@@ -3,17 +3,20 @@
 //! Source format: `name: <tokens...>`, whitespace separated. Tokens:
 //! numbers, `+ - * / ^`, `NEG DUP DROP SWAP ENTER`, `STO:name`,
 //! `RCL:name`, builtin names (`sin`, `cos`, ...), variable names,
+//! string literals (`"yd"` or `'yd'`, pushing a `Text` value),
 //! `IF` / `ELSE` / `ENDIF`, `REPEAT` / `UNTIL`, `FOR name lo hi` /
 //! `NEXT`. Execution runs on a [`Calculator`]'s stack with a
 //! 100,000-step limit.
 //!
 //! Builtins: every fixed-arity builtin in `eval` is available as a
 //! token, popping its arguments from the stack (last argument on
-//! top). The exceptions are intentional: the variadic
-//! `mean`/`variance`/`stddev`/`median`/`sum`/`product` have no
-//! arity a token could declare, and `convert` needs `Text` unit
-//! names, which program tokens cannot push. Those remain
-//! algebraic-expression only.
+//! top), including `convert` (value, from-unit `Text`, to-unit
+//! `Text`). The variadic `mean`/`variance`/`stddev`/`median`/`sum`/
+//! `product` use a count-on-top convention: push the values, then
+//! push how many values there are (a non-negative integer), then
+//! the builtin pops the count and that many arguments, preserving
+//! anything below them. A count of 0 delegates to `eval`, which
+//! errors with an arity mismatch.
 
 use crate::error::CalcError;
 use crate::eval::{eval, eval_with_bindings, Value};
@@ -30,6 +33,9 @@ pub enum ProgramOp {
     Push(Value),
     Variable(String),
     Call(String),
+    /// Variadic builtin: pop a count from the top, then that many
+    /// arguments, and apply the builtin to them.
+    VariadicCall(String),
     Binary(BinOp),
     /// Comparison: pop rhs then lhs, push `Bool(lhs OP rhs)`.
     Compare(CompareOp),
@@ -194,8 +200,9 @@ fn parse_error(message: impl Into<String>) -> CalcError {
 }
 
 /// Arity of a fixed-arity builtin usable as a program token, or
-/// `None` for non-builtins and for the variadic/`convert` builtins
-/// programs cannot express (see the module docs).
+/// `None` for non-builtins and for the variadic builtins (see
+/// [`is_variadic_builtin`]). `convert` is fixed-arity 3: its unit
+/// arguments are `Text` values pushed by string literals.
 fn builtin_arity(name: &str) -> Option<usize> {
     Some(match name {
         // Unary numeric / special functions.
@@ -208,11 +215,36 @@ fn builtin_arity(name: &str) -> Option<usize> {
         | "pfact" | "normpdf" | "normcdf" => 1,
         // Binary extended builtins.
         "complex" | "gcd" | "lcm" | "binompmf" | "poissonpmf" => 2,
+        // convert(value, from-unit Text, to-unit Text).
+        "convert" => 3,
         _ => return None,
     })
 }
 
+/// Whether `name` is a variadic builtin usable as a program token
+/// under the count-on-top convention (see the module docs).
+fn is_variadic_builtin(name: &str) -> bool {
+    matches!(
+        name,
+        "mean" | "variance" | "stddev" | "median" | "sum" | "product"
+    )
+}
+
 fn parse_simple_op(tok: &str) -> Result<ProgramOp, CalcError> {
+    // String literal: `"yd"` or `'yd'`, pushing a `Text` value. The
+    // program tokenizer is whitespace-based, so a literal is a single
+    // whitespace-delimited token; embedded quotes are rejected.
+    if tok.starts_with('"') || tok.starts_with('\'') {
+        let quote = tok.chars().next().unwrap();
+        if tok.len() < 2 || !tok.ends_with(quote) {
+            return Err(parse_error(format!("unterminated string literal {tok:?}")));
+        }
+        let inner = &tok[1..tok.len() - 1];
+        if inner.contains(quote) {
+            return Err(parse_error(format!("invalid string literal {tok:?}")));
+        }
+        return Ok(ProgramOp::Push(Value::Text(inner.to_string())));
+    }
     match tok {
         "+" => Ok(ProgramOp::Binary(BinOp::Add)),
         "-" => Ok(ProgramOp::Binary(BinOp::Sub)),
@@ -244,6 +276,7 @@ fn parse_simple_op(tok: &str) -> Result<ProgramOp, CalcError> {
             }
         }
         _ if builtin_arity(tok).is_some() => Ok(ProgramOp::Call(tok.to_string())),
+        _ if is_variadic_builtin(tok) => Ok(ProgramOp::VariadicCall(tok.to_string())),
         _ => {
             if let Ok(r) = Rational::from_decimal_str(tok) {
                 Ok(ProgramOp::Push(Value::Rational(r)))
@@ -362,6 +395,32 @@ fn apply_builtin(name: &str, args: Vec<Value>, calc: &Calculator) -> Result<Valu
     eval_with_bindings(&expr, &calc.env, &calc.ctx, &binding_refs)
 }
 
+/// Validate a variadic builtin's count (the value on top of the
+/// stack): a non-negative integer, as a `Rational` or an integral
+/// `Real`. Anything else is a domain error, not a panic.
+fn variadic_count(name: &str, value: &Value) -> Result<usize, CalcError> {
+    let bad = || {
+        CalcError::DomainError(format!(
+            "{name} count must be a non-negative integer, got {value}"
+        ))
+    };
+    match value {
+        Value::Rational(r) if r.is_integer() => match r.as_i64() {
+            Some(n) if n >= 0 => Ok(n as usize),
+            _ => Err(bad()),
+        },
+        Value::Real(r) => {
+            let n = r.to_f64_lossy();
+            if n.is_finite() && n >= 0.0 && n.fract() == 0.0 && n <= usize::MAX as f64 {
+                Ok(n as usize)
+            } else {
+                Err(bad())
+            }
+        }
+        _ => Err(bad()),
+    }
+}
+
 /// Execute `program` on `calc`'s stack and environment.
 pub fn execute_program(program: &Program, calc: &mut Calculator) -> Result<(), CalcError> {
     let mut ip: usize = 0;
@@ -397,6 +456,21 @@ pub fn execute_program(program: &Program, calc: &mut Calculator) -> Result<(), C
                 // Pop in reverse: the top of the stack is the last arg.
                 let mut args = Vec::with_capacity(arity);
                 for _ in 0..arity {
+                    args.push(calc.pop()?);
+                }
+                args.reverse();
+                calc.enter(apply_builtin(name, args, calc)?);
+            }
+            ProgramOp::VariadicCall(name) => {
+                // Count-on-top: pop the count, then that many args.
+                // A count of 0 delegates to `eval`, which errors
+                // with an arity mismatch rather than panicking.
+                let count = variadic_count(name, &calc.pop()?)?;
+                if calc.stack.len() < count {
+                    return Err(CalcError::StackUnderflow);
+                }
+                let mut args = Vec::with_capacity(count);
+                for _ in 0..count {
                     args.push(calc.pop()?);
                 }
                 args.reverse();
@@ -682,11 +756,121 @@ mod tests {
             }
             other => panic!("expected Real, got {other:?}"),
         }
-        // Variadic builtins are not program tokens: `sum` falls back
-        // to a variable lookup and errors.
+        // Variadic builtins use count-on-top: `1 2 sum` reads 2 as
+        // the count but only one argument remains, so it underflows.
         let program = parse_program("p: 1 2 sum").unwrap();
         let mut calc = Calculator::new();
         assert!(execute_program(&program, &mut calc).is_err());
+    }
+
+    #[test]
+    fn program_variadic_builtins() {
+        // Count-on-top convention: push the values, then push how many
+        // values there are, then the builtin pops the count and that
+        // many arguments (preserving anything below them).
+        assert_eq!(
+            run("p: 1 2 3 4 4 sum").stack.last().unwrap().to_string(),
+            "10"
+        );
+        assert_eq!(
+            run("p: 2 3 4 3 product").stack.last().unwrap().to_string(),
+            "24"
+        );
+        assert_eq!(
+            run("p: 1 2 3 4 4 mean").stack.last().unwrap().to_string(),
+            "5/2"
+        );
+        assert_eq!(
+            run("p: 3 1 2 3 median").stack.last().unwrap().to_string(),
+            "2"
+        );
+        assert_eq!(
+            run("p: 1 2 3 4 4 median").stack.last().unwrap().to_string(),
+            "5/2"
+        );
+        assert_eq!(
+            run("p: 1 2 3 4 4 variance")
+                .stack
+                .last()
+                .unwrap()
+                .to_string(),
+            "5/4"
+        );
+        match run("p: 1 2 3 4 4 stddev").stack.last().unwrap() {
+            Value::Real(r) => {
+                assert!((r.to_f64_lossy() - 1.25f64.sqrt()).abs() < 1e-12)
+            }
+            other => panic!("expected Real stddev, got {other:?}"),
+        }
+        // Single argument and stack preservation below the arguments.
+        assert_eq!(run("p: 42 1 mean").stack.last().unwrap().to_string(), "42");
+        let calc = run("p: 99 1 2 2 sum");
+        assert_eq!(calc.stack.len(), 2);
+        assert_eq!(calc.stack[0].to_string(), "99");
+        assert_eq!(calc.stack.last().unwrap().to_string(), "3");
+    }
+
+    #[test]
+    fn program_variadic_empty_and_bad_counts_error_cleanly() {
+        // Empty argument list (count 0) must error, not panic.
+        for source in ["p: 0 sum", "p: 0 mean", "p: 0 median", "p: 0 product"] {
+            let program = parse_program(source).unwrap();
+            let mut calc = Calculator::new();
+            assert!(execute_program(&program, &mut calc).is_err(), "{source}");
+        }
+        // Count larger than the stack, negative, and fractional counts.
+        for source in ["p: 1 3 sum", "p: 1 2 -1 sum", "p: 1 2 1.5 sum"] {
+            let program = parse_program(source).unwrap();
+            let mut calc = Calculator::new();
+            assert!(execute_program(&program, &mut calc).is_err(), "{source}");
+        }
+    }
+
+    #[test]
+    fn program_convert_builtin() {
+        // 1 yd = 914/3125 m exactly (0.9144).
+        let calc = run(r#"p: 1 "yd" "m" convert"#);
+        match calc.stack.last().unwrap() {
+            Value::Rational(r) => assert_eq!(r.to_string(), "914/3125"),
+            other => panic!("expected Rational, got {other:?}"),
+        }
+        // 25 C = 5963/20 K exactly.
+        assert_eq!(
+            run(r#"p: 25 "C" "K" convert"#)
+                .stack
+                .last()
+                .unwrap()
+                .to_string(),
+            "5963/20"
+        );
+        // Single-quoted literals push the same Text values.
+        assert_eq!(
+            run("p: 1 'yd' 'm' convert")
+                .stack
+                .last()
+                .unwrap()
+                .to_string(),
+            "914/3125"
+        );
+        // A bare string literal pushes a Text value.
+        assert_eq!(
+            run(r#"p: "yd""#).stack.last().unwrap().to_string(),
+            "\"yd\""
+        );
+    }
+
+    #[test]
+    fn program_convert_and_string_literal_errors() {
+        // Unterminated / mismatched string literals are parse errors.
+        assert!(parse_program(r#"p: 1 "yd "m" convert"#).is_err());
+        assert!(parse_program(r#"p: "yd"#).is_err());
+        assert!(parse_program(r#"p: "yd'"#).is_err());
+        // Non-Text unit arguments and stack underflow error cleanly.
+        for source in [r#"p: 1 2 "m" convert"#, r#"p: 1 "yd" convert"#] {
+            let program = parse_program(source).unwrap();
+            let mut calc = Calculator::new();
+            assert!(execute_program(&program, &mut calc).is_err(), "{source}");
+        }
     }
 
     #[test]
