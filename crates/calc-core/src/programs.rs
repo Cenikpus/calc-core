@@ -207,9 +207,9 @@ fn builtin_arity(name: &str) -> Option<usize> {
     Some(match name {
         // Unary numeric / special functions.
         "sin" | "cos" | "tan" | "sec" | "csc" | "cot" | "exp" | "ln" | "log10" | "sqrt" | "abs"
-        | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh"
-        | "erf" | "erfi" | "fresnels" | "fresnelc" | "ei" | "ci" | "si" | "gamma" | "digamma"
-        | "lambertw" => 1,
+        | "asin" | "acos" | "atan" | "arcsec" | "arccsc" | "arccot" | "sinh" | "cosh" | "tanh"
+        | "asinh" | "acosh" | "atanh" | "erf" | "erfi" | "fresnels" | "fresnelc" | "ei" | "ci"
+        | "si" | "gamma" | "digamma" | "lambertw" => 1,
         // Unary extended builtins.
         "re" | "im" | "conj" | "det" | "inv" | "transpose" | "trace" | "factorial" | "prime"
         | "pfact" | "normpdf" | "normcdf" => 1,
@@ -745,6 +745,13 @@ mod tests {
         }
         match run("p: 1 2 complex re").stack.last().unwrap() {
             Value::Real(r) => assert_eq!(r.to_f64_lossy(), 1.0),
+            other => panic!("expected Real, got {other:?}"),
+        }
+        // Unary: arcsec(2) = pi/3.
+        match run("p: 2 arcsec").stack.last().unwrap() {
+            Value::Real(r) => {
+                assert!((r.to_f64_lossy() - std::f64::consts::PI / 3.0).abs() < 1e-12)
+            }
             other => panic!("expected Real, got {other:?}"),
         }
         // Unary: normpdf(0).

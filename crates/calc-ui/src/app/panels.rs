@@ -217,15 +217,20 @@ impl CalcApp {
                     self.entry.clone()
                 });
             });
-        // Soft menu: labels follow the selected page.
-        ui.horizontal(|ui| {
-            for (i, label) in self.soft_menu.labels().iter().enumerate() {
-                if ui.button(*label).clicked() {
-                    self.shift = ShiftMode::None;
-                    self.apply_soft(i);
+        // Soft menu: labels follow the selected page. Render in
+        // rows of six so wider pages (e.g. TRIG with 12 labels) do
+        // not overflow one horizontal row.
+        for (row, group) in self.soft_menu.labels().chunks(6).enumerate() {
+            ui.horizontal(|ui| {
+                for (j, label) in group.iter().enumerate() {
+                    let i = row * 6 + j;
+                    if ui.button(*label).clicked() {
+                        self.shift = ShiftMode::None;
+                        self.apply_soft(i);
+                    }
                 }
-            }
-        });
+            });
+        }
         ui.horizontal(|ui| {
             for (menu, label) in [
                 (SoftMenu::Calc, "CALC"),

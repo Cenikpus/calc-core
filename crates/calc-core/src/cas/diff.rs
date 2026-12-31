@@ -185,6 +185,35 @@ pub(crate) fn differentiate_inner(
                     num(1),
                     bin(BinOp::Add, num(1), bin(BinOp::Pow, u.clone(), num(2))),
                 ),
+                "arcsec" => bin(
+                    BinOp::Div,
+                    num(1),
+                    bin(
+                        BinOp::Mul,
+                        call("abs", vec![u.clone()]),
+                        call(
+                            "sqrt",
+                            vec![bin(BinOp::Sub, bin(BinOp::Pow, u.clone(), num(2)), num(1))],
+                        ),
+                    ),
+                ),
+                "arccsc" => neg(bin(
+                    BinOp::Div,
+                    num(1),
+                    bin(
+                        BinOp::Mul,
+                        call("abs", vec![u.clone()]),
+                        call(
+                            "sqrt",
+                            vec![bin(BinOp::Sub, bin(BinOp::Pow, u.clone(), num(2)), num(1))],
+                        ),
+                    ),
+                )),
+                "arccot" => neg(bin(
+                    BinOp::Div,
+                    num(1),
+                    bin(BinOp::Add, num(1), bin(BinOp::Pow, u.clone(), num(2))),
+                )),
                 "sinh" => call("cosh", vec![u.clone()]),
                 "cosh" => call("sinh", vec![u.clone()]),
                 "tanh" => bin(
@@ -280,7 +309,7 @@ pub(crate) fn differentiate_inner(
                     "sin" | "cos" | "tan" | "sec" | "csc" | "cot" => {
                         Some(bin(BinOp::Div, Expr::Constant(Constant::Pi), num(180)))
                     }
-                    "asin" | "acos" | "atan" => {
+                    "asin" | "acos" | "atan" | "arcsec" | "arccsc" | "arccot" => {
                         Some(bin(BinOp::Div, num(180), Expr::Constant(Constant::Pi)))
                     }
                     _ => None,
@@ -362,6 +391,31 @@ mod tests {
         // tan derivative is 1 + tan^2 (not 2 + tan^2).
         let d = differentiate(&p("tan(x)"), "x").unwrap();
         assert!((eval_num(&d, "x", 0.7) - 1.0 / 0.7f64.cos().powi(2)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn differentiate_reciprocal_inverse_trig() {
+        // d/dx arcsec(x) = 1 / (|x| * sqrt(x^2 - 1))
+        let d = differentiate(&p("arcsec(x)"), "x").unwrap();
+        assert!(
+            (eval_num(&d, "x", 2.0) - 1.0 / (2.0 * 3.0f64.sqrt())).abs() < 1e-12,
+            "arcsec derivative at 2: {d}"
+        );
+        // d/dx arccsc(x) = -1 / (|x| * sqrt(x^2 - 1))
+        let d = differentiate(&p("arccsc(x)"), "x").unwrap();
+        assert!(
+            (eval_num(&d, "x", 2.0) + 1.0 / (2.0 * 3.0f64.sqrt())).abs() < 1e-12,
+            "arccsc derivative at 2: {d}"
+        );
+        // d/dx arccot(x) = -1 / (1 + x^2)
+        let d = differentiate(&p("arccot(x)"), "x").unwrap();
+        assert!(
+            (eval_num(&d, "x", 1.0) + 0.5).abs() < 1e-12,
+            "arccot derivative at 1: {d}"
+        );
+        // Chain rule: d/dx arcsec(2*x) at x=1 is 2 / (2 * sqrt(3)).
+        let d = differentiate(&p("arcsec(2 * x)"), "x").unwrap();
+        assert!((eval_num(&d, "x", 1.0) - 1.0 / 3.0f64.sqrt()).abs() < 1e-12);
     }
 
     #[test]

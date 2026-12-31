@@ -203,9 +203,9 @@ impl Expr {
             },
             Expr::Call { name, args } => match name.as_str() {
                 "sin" | "cos" | "tan" | "sec" | "csc" | "cot" | "ln" | "exp" | "abs" | "sinh"
-                | "cosh" | "tanh" | "asin" | "acos" | "atan" | "asinh" | "acosh" | "atanh"
-                | "erf" | "erfi" | "fresnels" | "fresnelc" | "ei" | "ci" | "si" | "gamma"
-                | "digamma" | "lambertw" => {
+                | "cosh" | "tanh" | "asin" | "acos" | "atan" | "arcsec" | "arccsc" | "arccot"
+                | "asinh" | "acosh" | "atanh" | "erf" | "erfi" | "fresnels" | "fresnelc" | "ei"
+                | "ci" | "si" | "gamma" | "digamma" | "lambertw" => {
                     if name == "exp" && args.len() == 1 {
                         return format!("e^{{{}}}", args[0].to_latex());
                     }
@@ -226,6 +226,9 @@ impl Expr {
                         "asin" => r"\arcsin",
                         "acos" => r"\arccos",
                         "atan" => r"\arctan",
+                        "arcsec" => r"\operatorname{arcsec}",
+                        "arccsc" => r"\operatorname{arccsc}",
+                        "arccot" => r"\operatorname{arccot}",
                         "asinh" => r"\operatorname{arsinh}",
                         "acosh" => r"\operatorname{arcosh}",
                         "atanh" => r"\operatorname{artanh}",
@@ -374,6 +377,17 @@ mod tests {
             args: vec![var("x")],
         };
         assert_eq!(e.to_latex(), "e^{x}");
+        for (name, latex) in [
+            ("arcsec", r"\operatorname{arcsec}(x)"),
+            ("arccsc", r"\operatorname{arccsc}(x)"),
+            ("arccot", r"\operatorname{arccot}(x)"),
+        ] {
+            let e = Expr::Call {
+                name: name.to_string(),
+                args: vec![var("x")],
+            };
+            assert_eq!(e.to_latex(), latex);
+        }
         assert_eq!(Expr::Constant(Constant::Pi).to_latex(), r"\pi");
         assert_eq!(Expr::Constant(Constant::E).to_latex(), "e");
     }

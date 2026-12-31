@@ -224,6 +224,9 @@ pub fn is_builtin_name(name: &str) -> bool {
             | "asin"
             | "acos"
             | "atan"
+            | "arcsec"
+            | "arccsc"
+            | "arccot"
             | "sinh"
             | "cosh"
             | "tanh"
@@ -375,9 +378,9 @@ pub fn eval_f64(
             }
             Expr::Call { name, args } => match name.as_str() {
                 "sin" | "cos" | "tan" | "sec" | "csc" | "cot" | "exp" | "ln" | "log10" | "sqrt"
-                | "abs" | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "asinh"
-                | "acosh" | "atanh" | "erf" | "erfi" | "fresnels" | "fresnelc" | "ei" | "ci"
-                | "si" | "gamma" | "digamma" | "lambertw" => {
+                | "abs" | "asin" | "acos" | "atan" | "arcsec" | "arccsc" | "arccot" | "sinh"
+                | "cosh" | "tanh" | "asinh" | "acosh" | "atanh" | "erf" | "erfi" | "fresnels"
+                | "fresnelc" | "ei" | "ci" | "si" | "gamma" | "digamma" | "lambertw" => {
                     if args.len() != 1 {
                         return Err(arity_error(name, 1, args.len()));
                     }
@@ -461,6 +464,33 @@ pub fn eval_f64(
                             arg.acos()
                         }
                         "atan" => arg.atan(),
+                        "arcsec" => {
+                            if arg.abs() < 1.0 {
+                                return Err(CalcError::DomainError(
+                                    "arcsec argument with |x| < 1".to_string(),
+                                ));
+                            }
+                            (1.0 / arg).acos()
+                        }
+                        "arccsc" => {
+                            if arg.abs() < 1.0 {
+                                return Err(CalcError::DomainError(
+                                    "arccsc argument with |x| < 1".to_string(),
+                                ));
+                            }
+                            (1.0 / arg).asin()
+                        }
+                        "arccot" => {
+                            if arg == 0.0 {
+                                return Err(CalcError::DomainError("arccot of 0".to_string()));
+                            }
+                            let result = (1.0 / arg).atan();
+                            if arg < 0.0 {
+                                result + std::f64::consts::PI
+                            } else {
+                                result
+                            }
+                        }
                         "sinh" => arg.sinh(),
                         "cosh" => arg.cosh(),
                         "tanh" => arg.tanh(),
@@ -493,8 +523,10 @@ pub fn eval_f64(
                         "digamma" => crate::special::digamma_f64(arg)?,
                         _ => unreachable!(),
                     };
-                    let result = if matches!(name.as_str(), "asin" | "acos" | "atan")
-                        && angle == AngleMode::Degrees
+                    let result = if matches!(
+                        name.as_str(),
+                        "asin" | "acos" | "atan" | "arcsec" | "arccsc" | "arccot"
+                    ) && angle == AngleMode::Degrees
                     {
                         result.to_degrees()
                     } else {
@@ -1316,9 +1348,9 @@ fn eval_call(
 ) -> Result<Value, CalcError> {
     match name {
         "sin" | "cos" | "tan" | "sec" | "csc" | "cot" | "exp" | "ln" | "log10" | "sqrt" | "abs"
-        | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh"
-        | "erf" | "erfi" | "fresnels" | "fresnelc" | "ei" | "ci" | "si" | "gamma" | "digamma"
-        | "lambertw" => {
+        | "asin" | "acos" | "atan" | "arcsec" | "arccsc" | "arccot" | "sinh" | "cosh" | "tanh"
+        | "asinh" | "acosh" | "atanh" | "erf" | "erfi" | "fresnels" | "fresnelc" | "ei" | "ci"
+        | "si" | "gamma" | "digamma" | "lambertw" => {
             if args.len() != 1 {
                 return Err(arity_error(name, 1, args.len()));
             }
@@ -1373,6 +1405,38 @@ fn eval_call(
                 } else {
                     Ok(Value::Real(result))
                 };
+            }
+            if matches!(name, "arcsec" | "arccsc" | "arccot") {
+                let arg =
+                    value_to_real(&eval_inner(&args[0], env, ctx, depth + 1, bindings)?, ctx)?;
+                if matches!(name, "arcsec" | "arccsc") && arg.abs().to_f64_lossy() < 1.0 {
+                    return Err(CalcError::DomainError(format!(
+                        "{name} argument with |x| < 1"
+                    )));
+                }
+                if name == "arccot" && arg.is_zero() {
+                    return Err(CalcError::DomainError("arccot of 0".to_string()));
+                }
+                let recip = Real::from_integer(1, ctx.precision).div(&arg, ctx.precision)?;
+                let mut result = match name {
+                    "arcsec" => recip.acos(ctx.precision)?,
+                    "arccsc" => recip.asin(ctx.precision)?,
+                    "arccot" => {
+                        let r = recip.atan(ctx.precision)?;
+                        if arg.is_negative() {
+                            r.add(&constant_real(Constant::Pi, ctx)?, ctx.precision)?
+                        } else {
+                            r
+                        }
+                    }
+                    _ => unreachable!(),
+                };
+                if ctx.angle_mode == AngleMode::Degrees {
+                    let factor = constant_real(Constant::Pi, ctx)?
+                        .div(&Real::from_integer(180, ctx.precision), ctx.precision)?;
+                    result = result.div(&factor, ctx.precision)?;
+                }
+                return Ok(Value::Real(result));
             }
             if matches!(name, "sinh" | "cosh" | "tanh") {
                 let arg =
@@ -2090,6 +2154,66 @@ mod tests {
         ctx.angle_mode = AngleMode::Degrees;
         let value = eval_str("sin(90)", &Env::new(), &ctx).unwrap();
         assert_real_approx_one(value, Precision::DEFAULT);
+    }
+
+    #[test]
+    fn reciprocal_inverse_trig() {
+        fn real_f64(input: &str, ctx: &Context) -> f64 {
+            match eval_str(input, &Env::new(), ctx).unwrap() {
+                Value::Real(r) => r.to_f64_lossy(),
+                other => panic!("expected Real for {input}, got {other:?}"),
+            }
+        }
+        let pi = std::f64::consts::PI;
+        assert!(is_builtin_name("arcsec"));
+        assert!(is_builtin_name("arccsc"));
+        assert!(is_builtin_name("arccot"));
+        assert!((real_f64("arcsec(2)", &ctx()) - pi / 3.0).abs() < 1e-12);
+        assert!((real_f64("arcsec(-2)", &ctx()) - 2.0 * pi / 3.0).abs() < 1e-12);
+        assert!((real_f64("arccsc(2)", &ctx()) - pi / 6.0).abs() < 1e-12);
+        assert!((real_f64("arccsc(-2)", &ctx()) + pi / 6.0).abs() < 1e-12);
+        assert!((real_f64("arccot(1)", &ctx()) - pi / 4.0).abs() < 1e-12);
+        assert!((real_f64("arccot(-1)", &ctx()) - 3.0 * pi / 4.0).abs() < 1e-12);
+        assert!(eval_str("arcsec(0.5)", &Env::new(), &ctx()).is_err());
+        assert!(eval_str("arccsc(0.5)", &Env::new(), &ctx()).is_err());
+        assert!(eval_str("arccot(0)", &Env::new(), &ctx()).is_err());
+        // Degrees mode converts the result like asin/acos/atan.
+        let mut deg = ctx();
+        deg.angle_mode = AngleMode::Degrees;
+        assert!((real_f64("arcsec(2)", &deg) - 60.0).abs() < 1e-9);
+        assert!((real_f64("arccot(1)", &deg) - 45.0).abs() < 1e-9);
+        // f64 fast path honours the same values and domain checks.
+        let mut b = std::collections::HashMap::new();
+        b.insert("x".to_string(), 2.0);
+        assert!(
+            (eval_f64(&parser::parse("arcsec(x)").unwrap(), &b, AngleMode::Radians).unwrap()
+                - pi / 3.0)
+                .abs()
+                < 1e-12
+        );
+        assert!(
+            (eval_f64(
+                &parser::parse("arcsec(2)").unwrap(),
+                &std::collections::HashMap::new(),
+                AngleMode::Degrees
+            )
+            .unwrap()
+                - 60.0)
+                .abs()
+                < 1e-12
+        );
+        assert!(eval_f64(
+            &parser::parse("arcsec(0.5)").unwrap(),
+            &std::collections::HashMap::new(),
+            AngleMode::Radians
+        )
+        .is_err());
+        assert!(eval_f64(
+            &parser::parse("arccot(0)").unwrap(),
+            &std::collections::HashMap::new(),
+            AngleMode::Radians
+        )
+        .is_err());
     }
 
     #[test]

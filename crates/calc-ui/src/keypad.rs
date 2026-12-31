@@ -122,7 +122,10 @@ impl SoftMenu {
     pub fn labels(self) -> &'static [&'static str] {
         match self {
             SoftMenu::Calc => &["ALPHA", "STO", "RCL", "DEFINE", "pfact"],
-            SoftMenu::Trig => &["sinh", "cosh", "tanh", "sinh-1", "cosh-1", "tanh-1"],
+            SoftMenu::Trig => &[
+                "sinh", "cosh", "tanh", "sinh-1", "cosh-1", "tanh-1", "sec", "csc", "cot", "sec-1",
+                "csc-1", "cot-1",
+            ],
             SoftMenu::Cas => &["d/dx", "int", "simplify", "expand", "factor"],
             SoftMenu::Graph => &["Plot", "Roots", "Zoom+", "Zoom-", "Reset"],
             SoftMenu::Programs => &["Define", "Run", "Save", "Load", "Autosave"],
@@ -354,6 +357,17 @@ impl From<SoftMenuAction> for KeyAction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trig_soft_menu_labels_include_reciprocal_trig() {
+        assert_eq!(
+            SoftMenu::Trig.labels(),
+            &[
+                "sinh", "cosh", "tanh", "sinh-1", "cosh-1", "tanh-1", "sec", "csc", "cot", "sec-1",
+                "csc-1", "cot-1"
+            ]
+        );
+    }
 
     #[test]
     fn keypad_is_built_once() {

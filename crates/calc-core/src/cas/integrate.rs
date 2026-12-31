@@ -931,6 +931,9 @@ fn integrate_inner_d(expr: &Expr, var: &str, depth: usize) -> Result<Expr, CalcE
                             | "asin"
                             | "acos"
                             | "atan"
+                            | "arcsec"
+                            | "arccsc"
+                            | "arccot"
                             | "sqrt"
                     ) {
                         let inner =
@@ -989,6 +992,62 @@ fn integrate_inner_d(expr: &Expr, var: &str, depth: usize) -> Result<Expr, CalcE
                 "atan" => Ok(bin(
                     BinOp::Sub,
                     bin(BinOp::Mul, vexpr(var), call("atan", vec![vexpr(var)])),
+                    bin(
+                        BinOp::Mul,
+                        rat(Rational::from_i64(1, 2).unwrap()),
+                        call(
+                            "ln",
+                            vec![bin(BinOp::Add, num(1), bin(BinOp::Pow, vexpr(var), num(2)))],
+                        ),
+                    ),
+                )),
+                "arcsec" => Ok(bin(
+                    BinOp::Sub,
+                    bin(BinOp::Mul, vexpr(var), call("arcsec", vec![vexpr(var)])),
+                    call(
+                        "ln",
+                        vec![call(
+                            "abs",
+                            vec![bin(
+                                BinOp::Add,
+                                vexpr(var),
+                                call(
+                                    "sqrt",
+                                    vec![bin(
+                                        BinOp::Sub,
+                                        bin(BinOp::Pow, vexpr(var), num(2)),
+                                        num(1),
+                                    )],
+                                ),
+                            )],
+                        )],
+                    ),
+                )),
+                "arccsc" => Ok(bin(
+                    BinOp::Add,
+                    bin(BinOp::Mul, vexpr(var), call("arccsc", vec![vexpr(var)])),
+                    call(
+                        "ln",
+                        vec![call(
+                            "abs",
+                            vec![bin(
+                                BinOp::Add,
+                                vexpr(var),
+                                call(
+                                    "sqrt",
+                                    vec![bin(
+                                        BinOp::Sub,
+                                        bin(BinOp::Pow, vexpr(var), num(2)),
+                                        num(1),
+                                    )],
+                                ),
+                            )],
+                        )],
+                    ),
+                )),
+                "arccot" => Ok(bin(
+                    BinOp::Add,
+                    bin(BinOp::Mul, vexpr(var), call("arccot", vec![vexpr(var)])),
                     bin(
                         BinOp::Mul,
                         rat(Rational::from_i64(1, 2).unwrap()),
@@ -1599,6 +1658,38 @@ mod tests {
         assert!((eval_num(&i, "x", 0.5) - (0.5 * 0.5f64.acos() - (0.75f64).sqrt())).abs() < 1e-12);
         let i = integrate(&p("atan(x)"), "x").unwrap();
         assert!((eval_num(&i, "x", 1.0) - ((1.0f64).atan() - 0.5 * (2.0f64).ln())).abs() < 1e-12);
+        // Reciprocal inverse-trig integrals.
+        let i = integrate(&p("arcsec(x)"), "x").unwrap();
+        assert!(
+            (eval_num(&i, "x", 2.0)
+                - (2.0 * std::f64::consts::PI / 3.0 - (2.0 + 3.0f64.sqrt()).ln()))
+            .abs()
+                < 1e-12,
+            "arcsec integral: {i}"
+        );
+        let i = integrate(&p("arccsc(x)"), "x").unwrap();
+        assert!(
+            (eval_num(&i, "x", 2.0)
+                - (2.0 * std::f64::consts::PI / 6.0 + (2.0 + 3.0f64.sqrt()).ln()))
+            .abs()
+                < 1e-12,
+            "arccsc integral: {i}"
+        );
+        let i = integrate(&p("arccot(x)"), "x").unwrap();
+        assert!(
+            (eval_num(&i, "x", 1.0) - (std::f64::consts::PI / 4.0 + 0.5 * (2.0f64).ln())).abs()
+                < 1e-12,
+            "arccot integral: {i}"
+        );
+        // Linear substitution for the reciprocal inverse-trig functions.
+        let i = integrate(&p("arcsec(2 * x)"), "x").unwrap();
+        assert!(
+            (eval_num(&i, "x", 1.0)
+                - (2.0 * std::f64::consts::PI / 3.0 - (2.0 + 3.0f64.sqrt()).ln()) / 2.0)
+                .abs()
+                < 1e-12,
+            "arcsec(2x) integral: {i}"
+        );
         // Trig powers.
         let i = integrate(&p("sin(x) ^ 2"), "x").unwrap();
         assert!(

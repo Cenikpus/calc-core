@@ -604,6 +604,12 @@ impl CalcApp {
                     3 => self.entry.push_str("asinh("),
                     4 => self.entry.push_str("acosh("),
                     5 => self.entry.push_str("atanh("),
+                    6 => self.entry.push_str("sec("),
+                    7 => self.entry.push_str("csc("),
+                    8 => self.entry.push_str("cot("),
+                    9 => self.entry.push_str("arcsec("),
+                    10 => self.entry.push_str("arccsc("),
+                    11 => self.entry.push_str("arccot("),
                     _ => {}
                 }
                 self.mark_dirty();
@@ -1256,6 +1262,26 @@ mod tests {
         app.apply_soft(4);
         assert!(app.dirty, "pfact soft key must mark dirty");
         assert_eq!(app.entry, "pfact(");
+    }
+
+    #[test]
+    fn apply_soft_trig_reciprocal_inverse() {
+        for (idx, expected) in [
+            (6, "sec("),
+            (7, "csc("),
+            (8, "cot("),
+            (9, "arcsec("),
+            (10, "arccsc("),
+            (11, "arccot("),
+        ] {
+            let mut app = CalcApp {
+                soft_menu: SoftMenu::Trig,
+                ..Default::default()
+            };
+            app.apply_soft(idx);
+            assert_eq!(app.entry, expected, "idx {idx}");
+            assert!(app.dirty);
+        }
     }
 
     #[test]
