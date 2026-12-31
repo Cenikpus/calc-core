@@ -2,7 +2,7 @@
 
 use super::legend::{draw_arrow, draw_legend_bold, measured_legend_width};
 use super::*;
-use crate::keypad::{keypad, KeyAction, KeyKind, ShiftMode, SoftMenu};
+use crate::keypad::{keypad, CursorDir, KeyAction, KeyKind, ShiftMode, SoftMenu};
 use calc_core::cas;
 use calc_core::expr::{BinOp, Expr};
 use calc_core::graph::{sample_curve, Curve, Polyline};
@@ -519,6 +519,22 @@ impl CalcApp {
                 self.viewport = Viewport::default();
             }
         });
+        // Arrow buttons: same action as the face arrow keys
+        // (`KeyAction::Cursor`), which pan the viewport by 10%.
+        ui.horizontal(|ui| {
+            if ui.button("<").clicked() {
+                self.apply_key(KeyAction::Cursor(CursorDir::Left));
+            }
+            if ui.button("^").clicked() {
+                self.apply_key(KeyAction::Cursor(CursorDir::Up));
+            }
+            if ui.button("v").clicked() {
+                self.apply_key(KeyAction::Cursor(CursorDir::Down));
+            }
+            if ui.button(">").clicked() {
+                self.apply_key(KeyAction::Cursor(CursorDir::Right));
+            }
+        });
         let available = ui.available_rect_before_wrap();
         let (rect, response) = ui.allocate_exact_size(available.size(), egui::Sense::hover());
         let painter = ui.painter().clone();
@@ -846,5 +862,39 @@ mod tests {
         );
         app.sampled_curve(&plot).expect("resample after env change");
         assert_eq!(app.graph_cache.len(), 2, "env change must miss cache");
+    }
+
+    #[test]
+    fn cursor_arrows_pan_viewport_only_on_graph_tab() {
+        // The graph-tab arrow buttons call the same Cursor action as
+        // the face arrow keys: pan by 10% of the viewport.
+        let mut app = CalcApp {
+            tab: Tab::Graph,
+            ..Default::default()
+        };
+        let before = app.viewport;
+        app.apply_key(KeyAction::Cursor(CursorDir::Right));
+        assert_eq!(
+            app.viewport.xmin,
+            before.xmin + 0.1 * (before.xmax - before.xmin)
+        );
+        assert_eq!(
+            app.viewport.xmax,
+            before.xmax + 0.1 * (before.xmax - before.xmin)
+        );
+        app.apply_key(KeyAction::Cursor(CursorDir::Up));
+        assert_eq!(
+            app.viewport.ymin,
+            before.ymin + 0.1 * (before.ymax - before.ymin)
+        );
+        assert_eq!(
+            app.viewport.ymax,
+            before.ymax + 0.1 * (before.ymax - before.ymin)
+        );
+        // Off the Graph tab the arrows are a no-op, as on the face keys.
+        app.tab = Tab::Cas;
+        let before = app.viewport;
+        app.apply_key(KeyAction::Cursor(CursorDir::Left));
+        assert_eq!(app.viewport, before);
     }
 }
