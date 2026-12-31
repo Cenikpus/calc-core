@@ -234,7 +234,7 @@ pub fn keypad() -> Vec<Vec<Key>> {
             k("(", LParen, Normal, None, None),
             k(")", RParen, Normal, None, None),
             k("DEF", Define, Normal, None, None),
-            k("UP", AppNoop("UP"), Normal, None, None),
+            k("MODE", Modes, Normal, None, None),
             k("GRAPH", SoftMenuAction::Graph.into(), Normal, None, None),
             k("SWAP", SwapKey, Normal, None, None),
         ],
