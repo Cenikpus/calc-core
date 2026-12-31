@@ -9,6 +9,7 @@
 //! and inverse trig are their `f` functions.
 
 use calc_core::expr::BinOp;
+use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CursorDir {
@@ -78,8 +79,6 @@ pub enum KeyAction {
     Power,
     SaveKey,
     LoadKey,
-    /// Application keys not yet wired (e.g. PRINT, LIBRARY).
-    AppNoop(&'static str),
     SoftMenu(SoftMenu),
     SwapKey,
     HistoryKey,
@@ -171,7 +170,14 @@ pub enum KeyKind {
 }
 
 /// The keypad, HP-48SX arrangement (rows of six, ENTER wide).
-pub fn keypad() -> Vec<Vec<Key>> {
+/// Built once and shared: the layout is static, so rebuilding it
+/// every frame was pure allocation churn.
+pub fn keypad() -> &'static Vec<Vec<Key>> {
+    static KEYPAD: OnceLock<Vec<Vec<Key>>> = OnceLock::new();
+    KEYPAD.get_or_init(build_keypad)
+}
+
+fn build_keypad() -> Vec<Vec<Key>> {
     use KeyAction::*;
     use KeyKind::*;
     fn k(
@@ -342,5 +348,17 @@ impl From<SoftMenuAction> for KeyAction {
             SoftMenuAction::Graph => KeyAction::SoftMenu(SoftMenu::Graph),
             SoftMenuAction::Programs => KeyAction::SoftMenu(SoftMenu::Programs),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keypad_is_built_once() {
+        assert!(std::ptr::eq(keypad(), keypad()));
+        assert_eq!(keypad().len(), 11);
+        assert_eq!(keypad()[0].len(), 6);
     }
 }

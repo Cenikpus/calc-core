@@ -1,0 +1,845 @@
+//! UI panels: keypad, right-hand tab area, graph, CAS, and modes.
+
+use super::legend::{draw_arrow, draw_legend_bold, measured_legend_width};
+use super::*;
+use crate::keypad::{keypad, KeyAction, KeyKind, ShiftMode, SoftMenu};
+use calc_core::cas;
+use calc_core::expr::{BinOp, Expr};
+use calc_core::graph::{sample_curve, Curve, Polyline};
+use calc_core::parser;
+
+/// Guard against inverted or degenerate viewport ranges: an empty
+/// range (`xmin == xmax`) must be widened, not swapped in place.
+pub(crate) fn normalize_viewport(vp: &mut Viewport) {
+    if vp.xmin > vp.xmax {
+        std::mem::swap(&mut vp.xmin, &mut vp.xmax);
+    }
+    if vp.xmin == vp.xmax {
+        vp.xmax = vp.xmin + 1.0;
+    }
+    if vp.ymin > vp.ymax {
+        std::mem::swap(&mut vp.ymin, &mut vp.ymax);
+    }
+    if vp.ymin == vp.ymax {
+        vp.ymax = vp.ymin + 1.0;
+    }
+}
+
+/// Cache key for sampled curves, as a string: the expression, the
+/// viewport bits, the evaluation context, and a fingerprint of the
+/// environment (stored variables and user functions) that sampling
+/// consults. (Precision/AngleMode do not implement Hash, so they are
+/// encoded textually.)
+fn graph_cache_key(
+    expr: &str,
+    vp: &Viewport,
+    ctx: &calc_core::eval::Context,
+    env_fingerprint: &str,
+) -> String {
+    format!(
+        "{expr}|{}|{}|{}|{}|{ctx:?}|{env_fingerprint}",
+        vp.xmin.to_bits(),
+        vp.xmax.to_bits(),
+        vp.ymin.to_bits(),
+        vp.ymax.to_bits(),
+    )
+}
+
+/// Colour for the plot at `idx`, cycling the palette. Labels and
+/// curves must both use this so they always match.
+fn plot_color(idx: usize) -> egui::Color32 {
+    const COLORS: [egui::Color32; 4] = [
+        egui::Color32::from_rgb(21, 101, 192),
+        egui::Color32::from_rgb(198, 40, 40),
+        egui::Color32::from_rgb(46, 125, 50),
+        egui::Color32::from_rgb(194, 124, 0),
+    ];
+    COLORS[idx % COLORS.len()]
+}
+
+/// Lighten a colour by `amt` per channel (for subtle backlighting).
+fn lighten(c: egui::Color32, amt: u8) -> egui::Color32 {
+    egui::Color32::from_rgb(
+        c.r().saturating_add(amt),
+        c.g().saturating_add(amt),
+        c.b().saturating_add(amt),
+    )
+}
+
+/// Split `lhs <op> rhs` at the first top-level comparison operator
+/// (`<=`, `>=`, `<`, `>`) outside parens.
+fn split_inequality(text: &str) -> Option<(String, calc_core::cas::Ineq, String)> {
+    use calc_core::cas::Ineq;
+    let bytes = text.as_bytes();
+    let mut depth: i32 = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'(' => depth += 1,
+            b')' => depth = (depth - 1).max(0),
+            b'<' | b'>' if depth == 0 => {
+                let (rel, len) = if bytes.get(i + 1) == Some(&b'=') {
+                    if bytes[i] == b'<' {
+                        (Ineq::Le, 2)
+                    } else {
+                        (Ineq::Ge, 2)
+                    }
+                } else if bytes[i] == b'<' {
+                    (Ineq::Lt, 1)
+                } else {
+                    (Ineq::Gt, 1)
+                };
+                let lhs = text[..i].trim();
+                let rhs = text[i + len..].trim();
+                if lhs.is_empty() || rhs.is_empty() {
+                    return None;
+                }
+                return Some((lhs.to_string(), rel, rhs.to_string()));
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Parse series center/term-count fields, falling back to 0 and 4.
+fn parse_series_params(center: &str, terms: &str) -> (f64, usize) {
+    (
+        center.trim().parse::<f64>().unwrap_or(0.0),
+        terms.trim().parse::<usize>().unwrap_or(4),
+    )
+}
+
+/// Split `lhs = rhs` at the first top-level `=` (outside parens).
+fn split_equation(text: &str) -> Option<(String, String)> {
+    let mut depth: i32 = 0;
+    for (i, ch) in text.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = (depth - 1).max(0),
+            '=' if depth == 0 => {
+                let (lhs, rhs) = text.split_at(i);
+                let lhs = lhs.trim();
+                let rhs = rhs[1..].trim();
+                if lhs.is_empty() || rhs.is_empty() {
+                    return None;
+                }
+                return Some((lhs.to_string(), rhs.to_string()));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+impl CalcApp {
+    fn env_fingerprint(&self) -> String {
+        let mut vars: Vec<String> = self
+            .calc
+            .env
+            .variables()
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect();
+        vars.sort();
+        let mut funcs: Vec<String> = self
+            .calc
+            .env
+            .functions()
+            .iter()
+            .map(|(k, f)| format!("{k}({})={}", f.params.join(","), f.body))
+            .collect();
+        funcs.sort();
+        format!("{}|{}", vars.join(";"), funcs.join(";"))
+    }
+
+    /// Sample `plot` over the current viewport, reusing the cached
+    /// polylines when expression, viewport, context, and environment
+    /// are unchanged since the last sample.
+    fn sampled_curve(&mut self, plot: &PlotEntry) -> Option<Vec<Polyline>> {
+        let key = graph_cache_key(
+            &plot.expr,
+            &self.viewport,
+            &self.calc.ctx,
+            &self.env_fingerprint(),
+        );
+        if let Some(lines) = self.graph_cache.get(&key) {
+            return Some(lines.clone());
+        }
+        let expr = parser::parse(&plot.expr).ok()?;
+        let lines = sample_curve(
+            &Curve::Function(expr),
+            &self.viewport,
+            &self.calc.env,
+            &self.calc.ctx,
+        )
+        .ok()?;
+        if self.graph_cache.len() >= 32 {
+            self.graph_cache.clear();
+        }
+        self.graph_cache.insert(key, lines.clone());
+        Some(lines)
+    }
+
+    pub(crate) fn keypad_panel(&mut self, ui: &mut egui::Ui) {
+        ui.heading(
+            egui::RichText::new("MagiCalc")
+                .color(egui::Color32::WHITE)
+                .strong(),
+        );
+        // LCD stack display: always four stack lines plus an entry
+        // line, at a readable size.
+        egui::Frame::new()
+            .fill(egui::Color32::from_rgb(185, 198, 166))
+            .inner_margin(egui::Margin::symmetric(10, 10))
+            .show(ui, |ui| {
+                ui.style_mut().override_font_id = Some(egui::FontId::monospace(16.0));
+                // HP-48 ordering: the newest entry sits at the
+                // bottom as level 1, older entries move up to 2,
+                // 3, 4 as new entries are pushed.
+                let stack = &self.calc.stack;
+                for slot in 0..4 {
+                    // slot 0 is the top line (level 4), slot 3 the
+                    // bottom line (level 1). Only show slots that
+                    // correspond to a real stack entry.
+                    let index = stack.len() as i64 - 4 + slot as i64;
+                    if index >= 0 && (index as usize) < stack.len() {
+                        ui.label(format!("{}: {}", 4 - slot, stack[index as usize]));
+                    } else {
+                        ui.label(" ");
+                    }
+                }
+                ui.separator();
+                ui.label(if self.entry.is_empty() {
+                    " ".to_string()
+                } else {
+                    self.entry.clone()
+                });
+            });
+        // Soft menu: labels follow the selected page.
+        ui.horizontal(|ui| {
+            for (i, label) in self.soft_menu.labels().iter().enumerate() {
+                if ui.button(*label).clicked() {
+                    self.shift = ShiftMode::None;
+                    self.apply_soft(i);
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            for (menu, label) in [
+                (SoftMenu::Calc, "CALC"),
+                (SoftMenu::Trig, "TRIG"),
+                (SoftMenu::Cas, "CAS"),
+                (SoftMenu::Graph, "GRAPH"),
+                (SoftMenu::Programs, "PROG"),
+            ] {
+                if ui.selectable_label(self.soft_menu == menu, label).clicked() {
+                    self.select_soft_menu(menu);
+                }
+            }
+        });
+        // Keypad: HP-48SX rows of beveled dark keys. The primary
+        // legend sits at the bottom; the f legend (purple) at the
+        // upper left and the g legend (green) at the upper right.
+        // Arming f or g backlights the corresponding legends.
+        // One key width for every row, derived once from the panel
+        // width with a fixed allowance of five 4px gaps (the wide
+        // ENTER key's internal split counts as one gap), so all rows
+        // are exactly the same total width.
+        ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+        let key_w = ((ui.available_width() - 20.0) / 6.0).clamp(40.0, 77.0);
+        for row in keypad() {
+            ui.horizontal(|ui| {
+                for key in row {
+                    let width = if key.wide { key_w * 2.0 + 4.0 } else { key_w };
+                    let (rect, response) =
+                        ui.allocate_exact_size(egui::vec2(width, 57.6), egui::Sense::click());
+                    if response.clicked() {
+                        if self.alpha != AlphaMode::Off {
+                            if let Some(letter) = key.alpha {
+                                self.entry.push(letter);
+                                if self.alpha == AlphaMode::OneShot {
+                                    self.alpha = AlphaMode::Off;
+                                }
+                                self.mark_dirty();
+                                continue;
+                            }
+                        }
+                        // Shift keys toggle themselves: do not resolve
+                        // them against the current shift state, or a
+                        // second press would re-arm instead of clearing.
+                        if matches!(key.action, KeyAction::ShiftF | KeyAction::ShiftG) {
+                            self.apply_key(key.action.clone());
+                        } else if let Some(action) = key.resolve(self.shift) {
+                            self.shift = ShiftMode::None;
+                            self.apply_key(action);
+                        } else {
+                            // Armed shift on a key with no shifted
+                            // legend: no-op, shift cancels.
+                            self.shift = ShiftMode::None;
+                        }
+                    }
+                    let painter = ui.painter().clone();
+                    let (fill, hi, lo) = match key.kind {
+                        KeyKind::Normal => (
+                            egui::Color32::from_rgb(52, 52, 52),
+                            egui::Color32::from_rgb(120, 120, 120),
+                            egui::Color32::from_rgb(12, 12, 12),
+                        ),
+                        KeyKind::Dark => (
+                            egui::Color32::from_rgb(40, 40, 40),
+                            egui::Color32::from_rgb(110, 110, 110),
+                            egui::Color32::from_rgb(8, 8, 8),
+                        ),
+                        KeyKind::Red => (
+                            egui::Color32::from_rgb(170, 45, 45),
+                            egui::Color32::from_rgb(230, 110, 110),
+                            egui::Color32::from_rgb(100, 20, 20),
+                        ),
+                        KeyKind::Purple => (
+                            egui::Color32::from_rgb(140, 80, 200),
+                            egui::Color32::from_rgb(200, 160, 250),
+                            egui::Color32::from_rgb(80, 40, 130),
+                        ),
+                        KeyKind::Green => (
+                            egui::Color32::from_rgb(60, 140, 90),
+                            egui::Color32::from_rgb(140, 220, 160),
+                            egui::Color32::from_rgb(25, 80, 45),
+                        ),
+                    };
+                    // Beveled key face: base fill, then a light edge
+                    // along the top/left and a dark edge along the
+                    // bottom/right, giving a raised plastic look.
+                    painter.rect(
+                        rect,
+                        6.0,
+                        fill,
+                        egui::Stroke::new(1.0_f32, lo),
+                        egui::StrokeKind::Inside,
+                    );
+                    painter.line_segment(
+                        [rect.left_top(), rect.right_top()],
+                        egui::Stroke::new(1.5_f32, hi),
+                    );
+                    painter.line_segment(
+                        [rect.left_top(), rect.left_bottom()],
+                        egui::Stroke::new(1.5_f32, hi),
+                    );
+                    painter.line_segment(
+                        [rect.right_bottom(), rect.left_bottom()],
+                        egui::Stroke::new(1.5_f32, lo),
+                    );
+                    painter.line_segment(
+                        [rect.right_top(), rect.right_bottom()],
+                        egui::Stroke::new(1.5_f32, lo),
+                    );
+                    let text_color = egui::Color32::WHITE;
+                    // f legend: upper left, purple. Arming f lightens
+                    // the key face subtly and outlines the legend.
+                    if let Some((f_label, _)) = key.f {
+                        if self.shift == ShiftMode::F {
+                            painter.rect(
+                                egui::Rect::from_min_max(
+                                    egui::pos2(rect.left() + 1.0, rect.top() + 1.0),
+                                    egui::pos2(
+                                        rect.left()
+                                            + measured_legend_width(&painter, f_label, 14.0)
+                                            + 7.0,
+                                        rect.top() + 20.0,
+                                    ),
+                                ),
+                                3.0,
+                                lighten(fill, 45),
+                                egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(190, 130, 245)),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                        draw_legend_bold(
+                            &painter,
+                            egui::pos2(rect.left() + 3.0, rect.top() + 2.0),
+                            f_label,
+                            14.0,
+                            egui::Color32::from_rgb(200, 150, 250),
+                        );
+                    }
+                    // g legend: upper right, green; backlit when g armed.
+                    if let Some((g_label, _)) = key.g {
+                        let g_width = measured_legend_width(&painter, g_label, 14.0);
+                        if self.shift == ShiftMode::G {
+                            painter.rect(
+                                egui::Rect::from_min_max(
+                                    egui::pos2(rect.right() - g_width - 7.0, rect.top() + 1.0),
+                                    egui::pos2(rect.right() - 1.0, rect.top() + 20.0),
+                                ),
+                                3.0,
+                                lighten(fill, 45),
+                                egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(110, 230, 130)),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                        draw_legend_bold(
+                            &painter,
+                            egui::pos2(rect.right() - 3.0 - g_width, rect.top() + 2.0),
+                            g_label,
+                            14.0,
+                            egui::Color32::from_rgb(120, 235, 140),
+                        );
+                    }
+                    // Alpha letter (bottom right, white) when present.
+                    if let Some(letter) = key.alpha {
+                        painter.text(
+                            egui::pos2(rect.right() - 3.0, rect.bottom() - 3.0),
+                            egui::Align2::RIGHT_BOTTOM,
+                            letter.to_string(),
+                            egui::FontId::proportional(11.0),
+                            if self.alpha != AlphaMode::Off {
+                                egui::Color32::from_rgb(255, 240, 120)
+                            } else {
+                                egui::Color32::from_rgb(220, 220, 220)
+                            },
+                        );
+                    }
+                    // Primary legend, vertically centred, with
+                    // superscripts drawn raised (x^2, y^x).
+                    if let KeyAction::Cursor(dir) = key.action {
+                        draw_arrow(&painter, rect.center(), dir, 13.0, text_color);
+                    } else {
+                        let primary_width = measured_legend_width(&painter, key.label, 18.0);
+                        // The 1/x fraction is taller than a single
+                        // glyph, so raise it further to centre its
+                        // full height on the key, like y^x.
+                        let primary_y = if key.label == "1/x" {
+                            rect.center().y - 18.0
+                        } else {
+                            rect.center().y - 18.0 * 0.55
+                        };
+                        draw_legend_bold(
+                            &painter,
+                            egui::pos2(rect.center().x - primary_width / 2.0, primary_y),
+                            key.label,
+                            18.0,
+                            text_color,
+                        );
+                    }
+                }
+            });
+        }
+        ui.separator();
+        ui.label(&self.status);
+    }
+
+    pub(crate) fn right_panel(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.tab, Tab::Graph, "Graph");
+            ui.selectable_value(&mut self.tab, Tab::Cas, "CAS");
+            ui.selectable_value(&mut self.tab, Tab::History, "History");
+            ui.selectable_value(&mut self.tab, Tab::Modes, "MODES");
+        });
+        match self.tab {
+            Tab::Graph => self.graph_panel(ui),
+            Tab::Cas => self.cas_panel(ui),
+            Tab::Modes => self.modes_panel(ui),
+            Tab::History => {
+                for line in self.history.iter().rev() {
+                    ui.label(line);
+                }
+                if self.history.is_empty() {
+                    ui.label("No history yet.");
+                }
+            }
+        }
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label("Path:");
+            ui.text_edit_singleline(&mut self.path);
+        });
+    }
+
+    fn modes_panel(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label("Angle:");
+            if ui
+                .selectable_label(!self.angle_degrees, "Radians")
+                .clicked()
+            {
+                self.set_angle_degrees(false);
+            }
+            if ui.selectable_label(self.angle_degrees, "Degrees").clicked() {
+                self.set_angle_degrees(true);
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Precision:");
+            let choices = [
+                (0, "Double"),
+                (25, "25"),
+                (34, "34"),
+                (50, "50"),
+                (100, "100"),
+            ];
+            for (digits, label) in choices {
+                if ui
+                    .selectable_label(self.precision_digits == digits, label)
+                    .clicked()
+                {
+                    self.set_precision(digits);
+                }
+            }
+        });
+    }
+
+    fn graph_panel(&mut self, ui: &mut egui::Ui) {
+        // Guard against inverted or degenerate ranges from the
+        // DragValues (an empty range would divide by zero below).
+        normalize_viewport(&mut self.viewport);
+        // Show what is currently being graphed.
+        if self.plots.is_empty() {
+            ui.label("No plots yet — type a function of x and press ENTER.");
+        } else {
+            for (idx, plot) in self.plots.iter().enumerate() {
+                ui.colored_label(plot_color(idx), format!("y = {}", plot.expr));
+            }
+        }
+        ui.horizontal(|ui| {
+            ui.label("x:");
+            ui.add(egui::DragValue::new(&mut self.viewport.xmin));
+            ui.label("..");
+            ui.add(egui::DragValue::new(&mut self.viewport.xmax));
+            ui.label("y:");
+            ui.add(egui::DragValue::new(&mut self.viewport.ymin));
+            ui.label("..");
+            ui.add(egui::DragValue::new(&mut self.viewport.ymax));
+            if ui.button("Reset").clicked() {
+                self.viewport = Viewport::default();
+            }
+        });
+        let available = ui.available_rect_before_wrap();
+        let (rect, response) = ui.allocate_exact_size(available.size(), egui::Sense::hover());
+        let painter = ui.painter().clone();
+        painter.rect_filled(rect, 4.0, egui::Color32::from_rgb(247, 251, 255));
+        let vp = self.viewport;
+        let to_screen = |x: f64, y: f64| {
+            egui::pos2(
+                rect.left() + ((x - vp.xmin) / (vp.xmax - vp.xmin) * rect.width() as f64) as f32,
+                rect.bottom() - ((y - vp.ymin) / (vp.ymax - vp.ymin) * rect.height() as f64) as f32,
+            )
+        };
+        // Axes.
+        if self.viewport.xmin < 0.0 && self.viewport.xmax > 0.0 {
+            let p = to_screen(0.0, 0.0);
+            painter.line_segment(
+                [egui::pos2(p.x, rect.top()), egui::pos2(p.x, rect.bottom())],
+                egui::Stroke::new(1.0_f32, egui::Color32::GRAY),
+            );
+        }
+        if self.viewport.ymin < 0.0 && self.viewport.ymax > 0.0 {
+            let p = to_screen(0.0, 0.0);
+            painter.line_segment(
+                [egui::pos2(rect.left(), p.y), egui::pos2(rect.right(), p.y)],
+                egui::Stroke::new(1.0_f32, egui::Color32::GRAY),
+            );
+        }
+        let mut trace_text = String::new();
+        // Sample each plot once (cached) and project every sample to
+        // screen coordinates once, so drawing and hover tracing both
+        // reuse the same positions instead of recomputing per pair.
+        type SampledPlot = (usize, PlotEntry, Vec<Vec<egui::Pos2>>, Vec<Vec<(f64, f64)>>);
+        let mut sampled: Vec<SampledPlot> = Vec::new();
+        for idx in 0..self.plots.len() {
+            let plot = self.plots[idx].clone();
+            let Some(lines) = self.sampled_curve(&plot) else {
+                continue;
+            };
+            let screen: Vec<Vec<egui::Pos2>> = lines
+                .iter()
+                .map(|line| line.iter().map(|pt| to_screen(pt.x, pt.y)).collect())
+                .collect();
+            let data: Vec<Vec<(f64, f64)>> = lines
+                .iter()
+                .map(|line| line.iter().map(|pt| (pt.x, pt.y)).collect())
+                .collect();
+            sampled.push((idx, plot, screen, data));
+        }
+        for (idx, plot, screen, data) in &sampled {
+            let color = plot_color(*idx);
+            for line in screen {
+                for pair in line.windows(2) {
+                    painter.line_segment([pair[0], pair[1]], egui::Stroke::new(2.0_f32, color));
+                }
+            }
+            if let Some(pointer) = response.hover_pos() {
+                if let Some(nearest) = screen
+                    .iter()
+                    .zip(data.iter())
+                    .flat_map(|(s, d)| s.iter().zip(d.iter()))
+                    .min_by(|a, b| {
+                        let da = (*a.0 - pointer).length();
+                        let db = (*b.0 - pointer).length();
+                        da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+                    })
+                {
+                    trace_text =
+                        format!("{}: ({:.4}, {:.4})", plot.label, nearest.1 .0, nearest.1 .1);
+                }
+            }
+        }
+        if !trace_text.is_empty() {
+            ui.label(trace_text);
+        }
+        ui.horizontal(|ui| {
+            if ui.button("Clear plots").clicked() {
+                self.plots.clear();
+            }
+        });
+    }
+
+    fn cas_panel(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label("Expression:");
+            ui.text_edit_singleline(&mut self.cas_input);
+        });
+        ui.horizontal(|ui| {
+            ui.label("Variable:");
+            for v in ["x", "y", "z", "t"] {
+                ui.selectable_value(&mut self.cas_var, v.to_string(), v);
+            }
+            ui.label("Series center:");
+            ui.text_edit_singleline(&mut self.series_center);
+            ui.label("terms:");
+            ui.text_edit_singleline(&mut self.series_terms);
+        });
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.typeset_math, "typeset");
+            if ui.button("LaTeX").clicked() {
+                if let Some(expr) = &self.cas_result_expr {
+                    self.cas_result = expr.to_latex();
+                    self.typeset_math = false;
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            if ui.button("d/dx").clicked() {
+                self.cas_op(0);
+            }
+            if ui.button("int").clicked() {
+                self.cas_op(1);
+            }
+            if ui.button("simplify").clicked() {
+                self.cas_op(2);
+            }
+            if ui.button("expand").clicked() {
+                self.cas_op(3);
+            }
+            if ui.button("factor").clicked() {
+                self.cas_op(4);
+            }
+        });
+        ui.horizontal(|ui| {
+            if ui.button("ineq").clicked() {
+                self.cas_result_expr = None;
+                let solved = match split_inequality(&self.cas_input) {
+                    Some((lhs, rel, rhs)) => parser::parse(&lhs)
+                        .and_then(|l| parser::parse(&rhs).map(|r| (l, rel, r)))
+                        .and_then(|(l, rel, r)| {
+                            cas::solve_inequality(
+                                &Expr::BinOp {
+                                    op: BinOp::Sub,
+                                    lhs: Box::new(l),
+                                    rhs: Box::new(r),
+                                },
+                                rel,
+                                "x",
+                                self.calc.ctx.angle_mode,
+                            )
+                        }),
+                    None => Err(calc_core::error::CalcError::Parse {
+                        pos: 0,
+                        message: "expected an inequality such as x ^ 2 - 4 > 0".to_string(),
+                    }),
+                };
+                match solved {
+                    Ok(intervals) => {
+                        self.cas_result = intervals
+                            .iter()
+                            .map(|iv| iv.to_string())
+                            .collect::<Vec<_>>()
+                            .join(" U ");
+                    }
+                    Err(e) => self.cas_result = format!("Error: {e}"),
+                }
+            }
+            if ui.button("solve").clicked() {
+                self.cas_result_expr = None;
+                let solved = match split_equation(&self.cas_input) {
+                    Some((lhs, rhs)) => parser::parse(&lhs)
+                        .and_then(|l| parser::parse(&rhs).map(|r| (l, r)))
+                        .and_then(|(l, r)| {
+                            cas::solve_eq(&l, &r, &self.cas_var.clone(), self.calc.ctx.angle_mode)
+                        }),
+                    None => parser::parse(&self.cas_input).and_then(|e| {
+                        cas::solve_with_angle(&e, &self.cas_var.clone(), self.calc.ctx.angle_mode)
+                    }),
+                };
+                match solved {
+                    Ok(roots) => {
+                        self.cas_result = roots
+                            .iter()
+                            .map(|r| r.to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    }
+                    Err(e) => self.cas_result = format!("Error: {e}"),
+                }
+            }
+            let limits: [(&str, f64, calc_core::cas::LimitDirection); 4] = [
+                ("limit x->0", 0.0, calc_core::cas::LimitDirection::TwoSided),
+                ("limit x->0+", 0.0, calc_core::cas::LimitDirection::Right),
+                ("limit x->0-", 0.0, calc_core::cas::LimitDirection::Left),
+                (
+                    "limit x->inf",
+                    f64::INFINITY,
+                    calc_core::cas::LimitDirection::TwoSided,
+                ),
+            ];
+            for (label, point, dir) in limits {
+                if ui.button(label).clicked() {
+                    self.cas_result_expr = None;
+                    match parser::parse(&self.cas_input).and_then(|e| {
+                        cas::limit_directional(
+                            &e,
+                            &self.cas_var.clone(),
+                            point,
+                            dir,
+                            self.calc.ctx.angle_mode,
+                        )
+                    }) {
+                        Ok(v) => self.cas_result = v.to_string(),
+                        Err(e) => self.cas_result = format!("Error: {e}"),
+                    }
+                }
+            }
+            if ui.button("series").clicked() {
+                let (center, terms) = parse_series_params(&self.series_center, &self.series_terms);
+                match parser::parse(&self.cas_input).and_then(|e| {
+                    cas::series_with_angle(
+                        &e,
+                        &self.cas_var.clone(),
+                        center,
+                        terms,
+                        self.calc.ctx.angle_mode,
+                    )
+                }) {
+                    Ok(s) => {
+                        self.cas_result_expr = Some(s.clone());
+                        self.cas_result = format!("{} + ...", s);
+                    }
+                    Err(e) => {
+                        self.cas_result_expr = None;
+                        self.cas_result = format!("Error: {e}");
+                    }
+                }
+            }
+        });
+        if self.typeset_math {
+            if let Some(expr) = &self.cas_result_expr {
+                if crate::typst_render::draw_typst_math(ui, expr, &mut self.math_cache) {
+                    return;
+                }
+                crate::math_render::draw_math(ui, expr);
+                return;
+            }
+        }
+        ui.label(&self.cas_result);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use calc_core::eval::Value;
+
+    #[test]
+    fn plot_color_cycles_palette() {
+        assert_eq!(plot_color(0), egui::Color32::from_rgb(21, 101, 192));
+        assert_eq!(plot_color(1), egui::Color32::from_rgb(198, 40, 40));
+        assert_eq!(plot_color(2), egui::Color32::from_rgb(46, 125, 50));
+        assert_eq!(plot_color(3), egui::Color32::from_rgb(194, 124, 0));
+        assert_eq!(plot_color(4), plot_color(0));
+    }
+
+    #[test]
+    fn series_params_parse_and_fallback() {
+        assert_eq!(parse_series_params("1", "6"), (1.0, 6));
+        assert_eq!(parse_series_params("bad", "nope"), (0.0, 4));
+        assert_eq!(parse_series_params("  -1.5 ", " 3 "), (-1.5, 3));
+    }
+
+    #[test]
+    fn normalize_viewport_guards_equality_and_inversion() {
+        let mut vp = Viewport {
+            xmin: 5.0,
+            xmax: 5.0,
+            ymin: -3.0,
+            ymax: -3.0,
+        };
+        normalize_viewport(&mut vp);
+        assert_eq!(vp.xmax, 6.0);
+        assert_eq!(vp.ymax, -2.0);
+        assert!(vp.xmin < vp.xmax && vp.ymin < vp.ymax);
+
+        let mut vp = Viewport {
+            xmin: 10.0,
+            xmax: -10.0,
+            ymin: 10.0,
+            ymax: -10.0,
+        };
+        normalize_viewport(&mut vp);
+        assert_eq!((vp.xmin, vp.xmax), (-10.0, 10.0));
+        assert_eq!((vp.ymin, vp.ymax), (-10.0, 10.0));
+    }
+
+    #[test]
+    fn sampled_curve_caches_by_expr_viewport_and_ctx() {
+        let mut app = CalcApp::default();
+        let plot = PlotEntry {
+            label: "sin(x)".to_string(),
+            expr: "sin(x)".to_string(),
+        };
+        let first = app.sampled_curve(&plot).expect("sample sin(x)");
+        assert!(!first.is_empty());
+        assert_eq!(app.graph_cache.len(), 1);
+        let second = app.sampled_curve(&plot).expect("cached sample");
+        assert_eq!(app.graph_cache.len(), 1, "second call must hit cache");
+        assert_eq!(first, second);
+
+        app.viewport.xmax = 5.0;
+        app.sampled_curve(&plot).expect("resample new viewport");
+        assert_eq!(app.graph_cache.len(), 2, "viewport change must miss");
+
+        app.set_angle_degrees(true);
+        app.sampled_curve(&plot).expect("resample degrees");
+        assert_eq!(app.graph_cache.len(), 3, "angle change must miss");
+    }
+
+    #[test]
+    fn sampled_curve_cache_invalidates_on_env_change() {
+        let mut app = CalcApp::default();
+        app.calc.env.define_variable(
+            "a",
+            Value::Rational(calc_core::number::Rational::from_i64(2, 1).unwrap()),
+        );
+        let plot = PlotEntry {
+            label: "a * x".to_string(),
+            expr: "a * x".to_string(),
+        };
+        app.sampled_curve(&plot).expect("sample a*x");
+        assert_eq!(app.graph_cache.len(), 1);
+        app.calc.env.define_variable(
+            "a",
+            Value::Rational(calc_core::number::Rational::from_i64(3, 1).unwrap()),
+        );
+        app.sampled_curve(&plot).expect("resample after env change");
+        assert_eq!(app.graph_cache.len(), 2, "env change must miss cache");
+    }
+}

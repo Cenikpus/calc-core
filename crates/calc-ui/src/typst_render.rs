@@ -3,7 +3,8 @@
 //! with `typst-render`, and displayed as an egui texture. Falls
 //! back to the hand-rolled renderer when compilation fails.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, OnceLock};
 
 use calc_core::expr::{BinOp, Constant, Expr};
 use eframe::egui::{self, TextureHandle, TextureOptions, Ui, Vec2};
@@ -44,6 +45,78 @@ fn load_system_fonts() -> Vec<Font> {
     #[cfg(not(windows))]
     {
         Vec::new()
+    }
+}
+
+/// Fonts and their book, loaded once: reading every file in
+/// `%WINDIR%\Fonts` on each cache miss was the dominant cost of a
+/// failed render.
+pub fn cached_fonts() -> &'static (Vec<Font>, FontBook) {
+    static FONTS: OnceLock<(Vec<Font>, FontBook)> = OnceLock::new();
+    FONTS.get_or_init(|| {
+        let mut fonts: Vec<Font> =
+            Font::iter(Bytes::new(include_bytes!("../assets/DejaVuSans.ttf"))).collect();
+        // Typst's default font stack (New Computer Modern, Libertinus
+        // Serif, ...) is not embedded, so load system fonts as well.
+        fonts.extend(load_system_fonts());
+        let book = FontBook::from_fonts(&fonts);
+        (fonts, book)
+    })
+}
+
+fn failed_keys() -> &'static Mutex<HashSet<String>> {
+    static FAILED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    FAILED.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+/// Whether `key` previously failed to compile, so the caller can
+/// fall back immediately instead of retrying every frame.
+pub fn typst_failed(key: &str) -> bool {
+    failed_keys()
+        .lock()
+        .map(|set| set.contains(key))
+        .unwrap_or(false)
+}
+
+pub fn mark_typst_failed(key: &str) {
+    if let Ok(mut set) = failed_keys().lock() {
+        set.insert(key.to_string());
+    }
+}
+
+/// Escape `s` for interpolation inside a Typst string literal.
+fn escape_typst_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn is_valid_typst_identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// A name safe to interpolate as a Typst math identifier; anything
+/// else degrades to a quoted `text(...)` instead of breaking the
+/// compilation with a raw `"` or other metacharacter.
+fn typst_identifier_or_text(name: &str) -> String {
+    if is_valid_typst_identifier(name) {
+        name.to_string()
+    } else {
+        format!("text(\"{}\")", escape_typst_string(name))
     }
 }
 
@@ -99,7 +172,7 @@ pub fn to_typst_math(expr: &Expr) -> String {
             Some((num, den)) => format!("frac({num}, {den})"),
             None => n.to_string(),
         },
-        Expr::Variable(name) => name.clone(),
+        Expr::Variable(name) => typst_identifier_or_text(name),
         Expr::Constant(Constant::Pi) => "pi".to_string(),
         Expr::Constant(Constant::E) => "e".to_string(),
         Expr::Neg(operand) => match operand.as_ref() {
@@ -139,17 +212,31 @@ pub fn to_typst_math(expr: &Expr) -> String {
             "abs" if args.len() == 1 => format!("|{}|", to_typst_math(&args[0])),
             "log10" if args.len() == 1 => format!("log_(10)({})", to_typst_math(&args[0])),
             "gamma" if args.len() == 1 => format!("Gamma({})", to_typst_math(&args[0])),
-            _ => format!(
-                "{}({})",
-                name,
-                args.iter()
-                    .map(to_typst_math)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
+            _ => {
+                if is_valid_typst_identifier(name) {
+                    format!(
+                        "{}({})",
+                        name,
+                        args.iter()
+                            .map(to_typst_math)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                } else {
+                    // An invalid call name cannot be a Typst function;
+                    // render it as text rather than breaking the source.
+                    typst_identifier_or_text(name)
+                }
+            }
         },
-        Expr::Unit(amount, unit) => format!("{} text(\"{unit}\")", to_typst_math(amount)),
-        Expr::Text(s) => format!("\"{s}\""),
+        Expr::Unit(amount, unit) => {
+            format!(
+                "{} text(\"{}\")",
+                to_typst_math(amount),
+                escape_typst_string(unit)
+            )
+        }
+        Expr::Text(s) => format!("\"{}\"", escape_typst_string(s)),
         Expr::Matrix(rows) => {
             let body = rows
                 .iter()
@@ -220,19 +307,14 @@ fn render_math_image(expr: &Expr) -> Option<(Vec<u8>, u32, u32)> {
         "#set page(width: auto, height: auto, margin: 12pt)\n#set text(size: 22pt)\n${math}$"
     );
     let source = Source::detached(source_text);
-    let mut fonts: Vec<Font> =
-        Font::iter(Bytes::new(include_bytes!("../assets/DejaVuSans.ttf"))).collect();
-    // Typst's default font stack (New Computer Modern, Libertinus
-    // Serif, ...) is not embedded, so load system fonts as well.
-    fonts.extend(load_system_fonts());
+    let (fonts, book) = cached_fonts();
     if fonts.is_empty() {
         return None;
     }
-    let book = FontBook::from_fonts(&fonts);
     let world = MathWorld {
         library: LazyHash::new(Library::builder().build()),
-        book: LazyHash::new(book),
-        fonts,
+        book: LazyHash::new(book.clone()),
+        fonts: fonts.clone(),
         source,
     };
     let compiled = typst::compile::<typst_layout::PagedDocument>(&world);
@@ -248,6 +330,10 @@ fn render_math_image(expr: &Expr) -> Option<(Vec<u8>, u32, u32)> {
     Some((pixmap.data().to_vec(), pixmap.width(), pixmap.height()))
 }
 
+/// Upper bound on cached math textures; evict the oldest entry
+/// (arbitrary first key) rather than growing without bound.
+const MAX_MATH_CACHE: usize = 64;
+
 /// Draw `expr` as a rasterized Typst rendering, caching textures by
 /// source string. Returns `false` when compilation failed, so the
 /// caller can fall back to the hand-rolled renderer.
@@ -257,10 +343,19 @@ pub fn draw_typst_math(
     cache: &mut HashMap<String, TextureHandle>,
 ) -> bool {
     let key = to_typst_math(expr);
+    if typst_failed(&key) {
+        return false;
+    }
     if !cache.contains_key(&key) {
         let Some((rgba, w, h)) = render_math_image(expr) else {
+            mark_typst_failed(&key);
             return false;
         };
+        if cache.len() >= MAX_MATH_CACHE {
+            if let Some(oldest) = cache.keys().next().cloned() {
+                cache.remove(&oldest);
+            }
+        }
         let image = egui::ColorImage::from_rgba_premultiplied([w as usize, h as usize], &rgba);
         let handle = ui.ctx().load_texture("math", image, TextureOptions::LINEAR);
         cache.insert(key.clone(), handle);
@@ -316,6 +411,47 @@ mod tests {
     }
 
     #[test]
+    fn to_typst_math_escapes_text_and_names() {
+        let text = Expr::Text("a\"b\\c\n".to_string());
+        assert_eq!(to_typst_math(&text), "\"a\\\"b\\\\c\\n\"");
+
+        let unit = Expr::Unit(
+            Box::new(Expr::Number(
+                calc_core::number::Rational::from_i64(5, 1).unwrap(),
+            )),
+            "m\"s".to_string(),
+        );
+        let out = to_typst_math(&unit);
+        assert!(out.contains("text(\"m\\\"s\")"), "unit output was {out:?}");
+
+        let call = Expr::Call {
+            name: "f\"oo".to_string(),
+            args: vec![],
+        };
+        let out = to_typst_math(&call);
+        assert!(!out.contains("f\"oo"), "call output was {out:?}");
+
+        let var = Expr::Variable("x\"".to_string());
+        let out = to_typst_math(&var);
+        assert!(!out.contains("x\""), "variable output was {out:?}");
+    }
+
+    #[test]
+    fn typst_failed_negative_cache_roundtrip() {
+        mark_typst_failed("unique-test-key-xyz-12345");
+        assert!(typst_failed("unique-test-key-xyz-12345"));
+        assert!(!typst_failed("unique-test-key-xyz-99999"));
+    }
+
+    #[test]
+    fn cached_fonts_returns_same_instance() {
+        let a = cached_fonts();
+        let b = cached_fonts();
+        assert!(std::ptr::eq(a, b), "fonts must be loaded once");
+        assert!(!a.0.is_empty(), "embedded DejaVu must be present");
+    }
+
+    #[test]
     fn render_math_image_smoke() {
         for src in [
             "6 * (x + 2 / 3)",
@@ -330,11 +466,14 @@ mod tests {
             let (rgba, w, h) =
                 render_math_image(&expr).unwrap_or_else(|| panic!("render failed for {src}"));
             assert!(w > 0 && h > 0, "empty pixmap for {src}");
-            // Some pixels must be opaque (background is white-filled).
-            assert!(
-                rgba.iter().any(|&b| b != 255) || rgba.iter().any(|&b| b != 0),
-                "blank pixmap for {src}"
-            );
+            // Ink pixels are darker than the white background.
+            let ink = rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|px| px[0] < 250 || px[1] < 250 || px[2] < 250)
+                .count();
+            assert!(ink > 0, "blank pixmap for {src}");
         }
     }
 }

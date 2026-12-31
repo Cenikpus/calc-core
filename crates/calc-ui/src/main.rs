@@ -30,11 +30,12 @@ fn main() -> eframe::Result {
                     "../assets/DejaVuSans.ttf"
                 ))),
             );
-            fonts
+            if let Some(family) = fonts
                 .families
                 .get_mut(&eframe::egui::FontFamily::Proportional)
-                .unwrap()
-                .insert(0, "DejaVu".to_string());
+            {
+                family.insert(0, "DejaVu".to_string());
+            }
             cc.egui_ctx.set_fonts(fonts);
             Ok(Box::new(app::CalcApp::default()))
         }),
