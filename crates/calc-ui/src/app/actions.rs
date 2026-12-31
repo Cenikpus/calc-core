@@ -600,9 +600,15 @@ impl CalcApp {
             }
             KeyAction::Op(op) => {
                 // While building an expression (it contains a letter,
-                // e.g. `x^3` or `sin(x)`), an operator continues the
-                // expression instead of flushing and applying it.
-                if self.entry.chars().any(|c| c.is_ascii_alphabetic()) {
+                // e.g. `x^3` or `sin(x)`, or an opening bracket/paren,
+                // e.g. a matrix literal `[[1, 2], [3, 4]]`), an
+                // operator continues the expression instead of
+                // flushing and applying it.
+                if self
+                    .entry
+                    .chars()
+                    .any(|c| c.is_ascii_alphabetic() || matches!(c, '[' | '{' | '('))
+                {
                     self.insert_entry_char(match op {
                         BinOp::Add => '+',
                         BinOp::Sub => '-',
@@ -1417,6 +1423,18 @@ mod tests {
         app.paste_into_entry("3+4\n");
         assert_eq!(app.entry, "13+42");
         assert_eq!(app.entry_cursor, 4);
+    }
+
+    #[test]
+    fn op_appends_after_matrix_literal_instead_of_flushing() {
+        let mut app = CalcApp {
+            entry: "[[1, 2], [3, 4]]".to_string(),
+            entry_cursor: 15,
+            ..Default::default()
+        };
+        app.apply_key(KeyAction::Op(BinOp::Mul));
+        assert_eq!(app.entry, "[[1, 2], [3, 4]] *");
+        assert!(app.calc.stack_snapshot().is_empty());
     }
 
     #[test]
