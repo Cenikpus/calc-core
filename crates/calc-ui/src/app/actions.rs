@@ -1429,7 +1429,7 @@ mod tests {
     fn op_appends_after_matrix_literal_instead_of_flushing() {
         let mut app = CalcApp {
             entry: "[[1, 2], [3, 4]]".to_string(),
-            entry_cursor: 15,
+            entry_cursor: 16,
             ..Default::default()
         };
         app.apply_key(KeyAction::Op(BinOp::Mul));
