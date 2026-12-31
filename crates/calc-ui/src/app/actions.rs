@@ -1189,6 +1189,30 @@ mod tests {
     }
 
     #[test]
+    fn sto_then_rcl_round_trip() {
+        let mut app = CalcApp {
+            entry: "42".to_string(),
+            ..Default::default()
+        };
+        app.apply_key(KeyAction::Enter);
+        assert_eq!(app.calc.stack_snapshot().len(), 1);
+        // STO takes the variable name from the entry line.
+        app.entry = "myvar".to_string();
+        app.apply_key(KeyAction::Store);
+        assert_eq!(app.status, "Stored");
+        assert_eq!(app.entry, "");
+        // HP-48 STO leaves the stack unchanged.
+        assert_eq!(app.calc.stack_snapshot().len(), 1);
+        app.apply_key(KeyAction::Drop);
+        assert!(app.calc.stack_snapshot().is_empty());
+        app.entry = "myvar".to_string();
+        app.apply_key(KeyAction::Recall);
+        assert_eq!(app.entry, "");
+        assert_eq!(app.calc.stack_snapshot().len(), 1);
+        assert_eq!(app.status, "42");
+    }
+
+    #[test]
     fn recall_undefined_variable_preserves_entry() {
         let mut app = CalcApp {
             entry: "undefined_var_xyz".to_string(),
