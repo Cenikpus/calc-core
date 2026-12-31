@@ -591,7 +591,7 @@ impl CalcApp {
                 });
             });
             ui.add_space(12.0);
-            ui.vertical(|ui| {
+            ui.horizontal(|ui| {
                 if ui.button("Zoom+").clicked() {
                     self.zoom(0.5);
                 }
