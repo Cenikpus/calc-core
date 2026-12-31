@@ -164,6 +164,16 @@ fn hash_expr(state: &mut u64, expr: &Expr) {
                 match constant {
                     Constant::Pi => 0,
                     Constant::E => 1,
+                    Constant::SpeedOfLight => 2,
+                    Constant::Planck => 3,
+                    Constant::ReducedPlanck => 4,
+                    Constant::Gravitational => 5,
+                    Constant::Boltzmann => 6,
+                    Constant::ElementaryCharge => 7,
+                    Constant::Avogadro => 8,
+                    Constant::VacuumPermittivity => 9,
+                    Constant::VacuumPermeability => 10,
+                    Constant::ElectronMass => 11,
                 },
             );
         }
@@ -268,8 +278,8 @@ fn measure_uncached(
             let (w, h) = text_size(painter, "π", size);
             (w, h, h * 0.8)
         }
-        Expr::Constant(Constant::E) => {
-            let (w, h) = text_size(painter, "e", size);
+        Expr::Constant(c) => {
+            let (w, h) = text_size(painter, &Expr::Constant(*c).to_string(), size);
             (w, h, h * 0.8)
         }
         Expr::Neg(inner) => {
@@ -573,8 +583,8 @@ fn draw_at(
             let (w, h) = draw_text(painter, pos, "π", size, color);
             (w, h, h * 0.8)
         }
-        Expr::Constant(Constant::E) => {
-            let (w, h) = draw_text(painter, pos, "e", size, color);
+        Expr::Constant(c) => {
+            let (w, h) = draw_text(painter, pos, &Expr::Constant(*c).to_string(), size, color);
             (w, h, h * 0.8)
         }
         Expr::Neg(inner) => {

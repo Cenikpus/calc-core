@@ -391,6 +391,16 @@ impl Parser {
                     match name.as_str() {
                         "pi" => Ok(Expr::Constant(Constant::Pi)),
                         "e" => Ok(Expr::Constant(Constant::E)),
+                        "c" => Ok(Expr::Constant(Constant::SpeedOfLight)),
+                        "h" => Ok(Expr::Constant(Constant::Planck)),
+                        "hbar" => Ok(Expr::Constant(Constant::ReducedPlanck)),
+                        "G" => Ok(Expr::Constant(Constant::Gravitational)),
+                        "kB" => Ok(Expr::Constant(Constant::Boltzmann)),
+                        "qe" => Ok(Expr::Constant(Constant::ElementaryCharge)),
+                        "NA" => Ok(Expr::Constant(Constant::Avogadro)),
+                        "eps0" => Ok(Expr::Constant(Constant::VacuumPermittivity)),
+                        "mu0" => Ok(Expr::Constant(Constant::VacuumPermeability)),
+                        "me" => Ok(Expr::Constant(Constant::ElectronMass)),
                         _ => Ok(Expr::Variable(name)),
                     }
                 }
@@ -555,6 +565,32 @@ mod tests {
     #[test]
     fn multiplication_binds_tighter() {
         assert_eq!(parse("2 + 3 * 4").unwrap().to_string(), "2 + 3 * 4");
+    }
+
+    #[test]
+    fn physical_constants_parse() {
+        assert_eq!(parse("c").unwrap(), Expr::Constant(Constant::SpeedOfLight));
+        assert_eq!(parse("h").unwrap(), Expr::Constant(Constant::Planck));
+        assert_eq!(
+            parse("hbar").unwrap(),
+            Expr::Constant(Constant::ReducedPlanck)
+        );
+        assert_eq!(parse("G").unwrap(), Expr::Constant(Constant::Gravitational));
+        assert_eq!(parse("kB").unwrap(), Expr::Constant(Constant::Boltzmann));
+        assert_eq!(
+            parse("qe").unwrap(),
+            Expr::Constant(Constant::ElementaryCharge)
+        );
+        assert_eq!(parse("NA").unwrap(), Expr::Constant(Constant::Avogadro));
+        assert_eq!(
+            parse("eps0").unwrap(),
+            Expr::Constant(Constant::VacuumPermittivity)
+        );
+        assert_eq!(
+            parse("mu0").unwrap(),
+            Expr::Constant(Constant::VacuumPermeability)
+        );
+        assert_eq!(parse("me").unwrap(), Expr::Constant(Constant::ElectronMass));
     }
 
     #[test]

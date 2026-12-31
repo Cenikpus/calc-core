@@ -281,6 +281,7 @@ impl CalcApp {
                 (SoftMenu::Cas, "CAS"),
                 (SoftMenu::Graph, "GRAPH"),
                 (SoftMenu::Programs, "PROG"),
+                (SoftMenu::Const, "CONST"),
             ] {
                 if ui.selectable_label(self.soft_menu == menu, label).clicked() {
                     self.select_soft_menu(menu);

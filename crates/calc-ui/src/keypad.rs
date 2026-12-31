@@ -102,7 +102,7 @@ pub enum ShiftMode {
     G,
 }
 
-/// Soft-menu pages (the five keys above the keypad).
+/// Soft-menu pages (the six keys above the keypad).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SoftMenu {
     #[default]
@@ -111,17 +111,19 @@ pub enum SoftMenu {
     Cas,
     Graph,
     Programs,
+    Const,
 }
 
 impl SoftMenu {
-    /// The next soft-menu page, wrapping from Programs back to Calc.
+    /// The next soft-menu page, wrapping from Const back to Calc.
     pub fn next(self) -> SoftMenu {
         match self {
             SoftMenu::Calc => SoftMenu::Trig,
             SoftMenu::Trig => SoftMenu::Cas,
             SoftMenu::Cas => SoftMenu::Graph,
             SoftMenu::Graph => SoftMenu::Programs,
-            SoftMenu::Programs => SoftMenu::Calc,
+            SoftMenu::Programs => SoftMenu::Const,
+            SoftMenu::Const => SoftMenu::Calc,
         }
     }
 
@@ -135,6 +137,9 @@ impl SoftMenu {
             SoftMenu::Cas => &["d/dx", "int", "simplify", "expand", "factor"],
             SoftMenu::Graph => &["Plot", "Roots", "Zoom+", "Zoom-", "Reset"],
             SoftMenu::Programs => &["Define", "Run", "Save", "Load", "Autosave"],
+            SoftMenu::Const => &[
+                "pi", "e", "c", "h", "hbar", "G", "kB", "qe", "NA", "eps0", "mu0", "me",
+            ],
         }
     }
 }
@@ -234,7 +239,7 @@ fn build_keypad() -> Vec<Vec<Key>> {
             k("CAS", SoftMenuAction::Cas.into(), Normal, None, None),
             k("HISTORY", HistoryKey, Normal, None, None),
             k("MODES", Modes, Normal, None, None),
-            k("v", Cursor(CursorDir::Down), Normal, None, None),
+            k("CONST", SoftMenuAction::Const.into(), Normal, None, None),
             k(">", Cursor(CursorDir::Right), Normal, None, None),
         ],
         vec![
@@ -358,6 +363,7 @@ pub enum SoftMenuAction {
     Cas,
     Graph,
     Programs,
+    Const,
 }
 
 impl From<SoftMenuAction> for KeyAction {
@@ -368,6 +374,7 @@ impl From<SoftMenuAction> for KeyAction {
             SoftMenuAction::Cas => KeyAction::SoftMenu(SoftMenu::Cas),
             SoftMenuAction::Graph => KeyAction::SoftMenu(SoftMenu::Graph),
             SoftMenuAction::Programs => KeyAction::SoftMenu(SoftMenu::Programs),
+            SoftMenuAction::Const => KeyAction::SoftMenu(SoftMenu::Const),
         }
     }
 }

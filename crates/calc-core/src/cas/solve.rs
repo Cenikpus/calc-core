@@ -1313,12 +1313,14 @@ mod tests {
         b.insert("b".to_string(), 6.0);
         assert!((eval_f64(&roots[0], &b, AngleMode::Radians).unwrap() + 2.0).abs() < 1e-12);
         // Quadratic with symbolic coefficients: the quadratic formula.
-        let roots = solve_symbolic(&p("a * x ^ 2 + b * x + c"), "x").unwrap();
+        // (`c` is the speed-of-light constant, so use `d` for the
+        // constant term here.)
+        let roots = solve_symbolic(&p("a * x ^ 2 + b * x + d"), "x").unwrap();
         assert_eq!(roots.len(), 2);
         let mut b = HashMap::new();
         b.insert("a".to_string(), 1.0);
         b.insert("b".to_string(), 0.0);
-        b.insert("c".to_string(), -4.0);
+        b.insert("d".to_string(), -4.0);
         let mut vals: Vec<f64> = roots
             .iter()
             .map(|r| eval_f64(r, &b, AngleMode::Radians).unwrap())

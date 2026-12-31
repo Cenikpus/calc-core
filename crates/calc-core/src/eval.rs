@@ -167,6 +167,19 @@ const MAX_RATIONAL_POW_EXP: i64 = 10_000;
 const PI_DECIMAL: &str = "3.1415926535897932384626433832795028841971693993751058209749445923078164062862089986280348253421170679821480865132823066470938446095505822317253594081284811174502841027019385211055596446229489549303819644288109756659334461";
 const E_DECIMAL: &str = "2.7182818284590452353602874713526624977572470936999595749669676277240766303535475945713821785251664274274663919320030599218174135966290435729003342952605956307381323286279434907632338298807531952510190115738341879307021540";
 
+// Physical constants (CODATA 2018). Exact by SI definition: c, h, kB,
+// qe, NA. Others are measured values.
+const SPEED_OF_LIGHT_DECIMAL: &str = "299792458";
+const PLANCK_DECIMAL: &str = "6.62607015e-34";
+const REDUCED_PLANCK_DECIMAL: &str = "1.054571817e-34";
+const GRAVITATIONAL_DECIMAL: &str = "6.67430e-11";
+const BOLTZMANN_DECIMAL: &str = "1.380649e-23";
+const ELEMENTARY_CHARGE_DECIMAL: &str = "1.602176634e-19";
+const AVOGADRO_DECIMAL: &str = "6.02214076e23";
+const VACUUM_PERMITTIVITY_DECIMAL: &str = "8.8541878128e-12";
+const VACUUM_PERMEABILITY_DECIMAL: &str = "1.25663706212e-6";
+const ELECTRON_MASS_DECIMAL: &str = "9.1093837015e-31";
+
 /// Cache of `pi`/`e` converted to `Real` at each requested precision.
 /// Parsing a 220-digit decimal and converting it is comparatively
 /// expensive, and trig calls hit this on every evaluation, so the
@@ -185,6 +198,16 @@ fn constant_real(constant: Constant, ctx: &Context) -> Result<Real, CalcError> {
     let decimal = match constant {
         Constant::Pi => PI_DECIMAL,
         Constant::E => E_DECIMAL,
+        Constant::SpeedOfLight => SPEED_OF_LIGHT_DECIMAL,
+        Constant::Planck => PLANCK_DECIMAL,
+        Constant::ReducedPlanck => REDUCED_PLANCK_DECIMAL,
+        Constant::Gravitational => GRAVITATIONAL_DECIMAL,
+        Constant::Boltzmann => BOLTZMANN_DECIMAL,
+        Constant::ElementaryCharge => ELEMENTARY_CHARGE_DECIMAL,
+        Constant::Avogadro => AVOGADRO_DECIMAL,
+        Constant::VacuumPermittivity => VACUUM_PERMITTIVITY_DECIMAL,
+        Constant::VacuumPermeability => VACUUM_PERMEABILITY_DECIMAL,
+        Constant::ElectronMass => ELECTRON_MASS_DECIMAL,
     };
     let real = Rational::from_decimal_str(decimal)?.to_real(ctx.precision);
     cache.insert((constant, ctx.precision), real.clone());
@@ -337,6 +360,16 @@ pub fn eval_f64(
             Expr::Number(r) => Ok(r.to_real(Precision::Double).to_f64_lossy()),
             Expr::Constant(Constant::Pi) => Ok(std::f64::consts::PI),
             Expr::Constant(Constant::E) => Ok(std::f64::consts::E),
+            Expr::Constant(Constant::SpeedOfLight) => Ok(299_792_458.0),
+            Expr::Constant(Constant::Planck) => Ok(6.626_070_15e-34),
+            Expr::Constant(Constant::ReducedPlanck) => Ok(1.054_571_817e-34),
+            Expr::Constant(Constant::Gravitational) => Ok(6.674_30e-11),
+            Expr::Constant(Constant::Boltzmann) => Ok(1.380_649e-23),
+            Expr::Constant(Constant::ElementaryCharge) => Ok(1.602_176_634e-19),
+            Expr::Constant(Constant::Avogadro) => Ok(6.022_140_76e23),
+            Expr::Constant(Constant::VacuumPermittivity) => Ok(8.854_187_812_8e-12),
+            Expr::Constant(Constant::VacuumPermeability) => Ok(1.256_637_062_12e-6),
+            Expr::Constant(Constant::ElectronMass) => Ok(9.109_383_701_5e-31),
             Expr::Variable(name) => bindings
                 .get(name)
                 .copied()
@@ -2085,7 +2118,7 @@ mod tests {
     use super::*;
     use crate::error::CalcError;
     use crate::number::{Precision, Rational, Real};
-    use crate::parser::parse_function_definition;
+    use crate::parser::{parse, parse_function_definition};
 
     fn ctx() -> Context {
         Context::default()
@@ -2414,6 +2447,35 @@ mod tests {
             }
             other => panic!("expected Real, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn physical_constants_evaluate() {
+        let approx = |src: &str, expected: f64| match eval_f64(
+            &parse(src).unwrap(),
+            &HashMap::new(),
+            AngleMode::Radians,
+        )
+        .unwrap()
+        {
+            v if (v - expected).abs() <= expected.abs() * 1e-12 => {}
+            other => panic!("{src}: got {other}, expected {expected}"),
+        };
+        approx("c", 299_792_458.0);
+        approx("h", 6.626_070_15e-34);
+        approx("hbar", 1.054_571_817e-34);
+        approx("G", 6.674_30e-11);
+        approx("kB", 1.380_649e-23);
+        approx("qe", 1.602_176_634e-19);
+        approx("NA", 6.022_140_76e23);
+        approx("eps0", 8.854_187_812_8e-12);
+        approx("mu0", 1.256_637_062_12e-6);
+        approx("me", 9.109_383_701_5e-31);
+        // Real path: c is exact.
+        assert!(eval_str("c", &Env::new(), &ctx())
+            .unwrap()
+            .to_string()
+            .starts_with("299792458"));
     }
 
     #[test]

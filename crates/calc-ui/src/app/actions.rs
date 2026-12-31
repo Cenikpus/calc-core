@@ -754,6 +754,13 @@ impl CalcApp {
                 4 => self.autosave(true),
                 _ => {}
             },
+            SoftMenu::Const => {
+                // Insert the constant's name; ENTER evaluates it.
+                if let Some(name) = SoftMenu::Const.labels().get(idx) {
+                    self.entry.push_str(name);
+                    self.mark_dirty();
+                }
+            }
         }
     }
 
@@ -1118,7 +1125,21 @@ mod tests {
         app.apply_key(KeyAction::NextMenu);
         assert_eq!(app.soft_menu, SoftMenu::Programs);
         app.apply_key(KeyAction::NextMenu);
+        assert_eq!(app.soft_menu, SoftMenu::Const);
+        app.apply_key(KeyAction::NextMenu);
         assert_eq!(app.soft_menu, SoftMenu::Calc);
+    }
+
+    #[test]
+    fn const_soft_menu_inserts_constant_names() {
+        let mut app = CalcApp {
+            soft_menu: SoftMenu::Const,
+            ..Default::default()
+        };
+        app.apply_soft(2); // c
+        assert_eq!(app.entry, "c");
+        app.apply_soft(6); // kB
+        assert_eq!(app.entry, "ckB");
     }
 
     #[test]

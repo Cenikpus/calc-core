@@ -31,11 +31,33 @@ impl BinOp {
     }
 }
 
-/// Named mathematical constants, printed as the parser accepts them.
+/// Named mathematical and physical constants, printed as the parser
+/// accepts them. Physical values are CODATA 2018; `c`, `h`, `kB`,
+/// `qe`, and `NA` are exact by SI definition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Constant {
     Pi,
     E,
+    /// Speed of light in vacuum, `c` (exact).
+    SpeedOfLight,
+    /// Planck constant, `h` (exact).
+    Planck,
+    /// Reduced Planck constant, `hbar`.
+    ReducedPlanck,
+    /// Gravitational constant, `G`.
+    Gravitational,
+    /// Boltzmann constant, `kB` (exact).
+    Boltzmann,
+    /// Elementary charge, `qe` (exact).
+    ElementaryCharge,
+    /// Avogadro constant, `NA` (exact).
+    Avogadro,
+    /// Vacuum permittivity, `eps0`.
+    VacuumPermittivity,
+    /// Vacuum permeability, `mu0`.
+    VacuumPermeability,
+    /// Electron mass, `me`.
+    ElectronMass,
 }
 
 /// An algebraic expression tree.
@@ -120,6 +142,16 @@ impl fmt::Display for Expr {
             Expr::Variable(name) => fmt::Display::fmt(name, f),
             Expr::Constant(Constant::Pi) => f.write_str("pi"),
             Expr::Constant(Constant::E) => f.write_str("e"),
+            Expr::Constant(Constant::SpeedOfLight) => f.write_str("c"),
+            Expr::Constant(Constant::Planck) => f.write_str("h"),
+            Expr::Constant(Constant::ReducedPlanck) => f.write_str("hbar"),
+            Expr::Constant(Constant::Gravitational) => f.write_str("G"),
+            Expr::Constant(Constant::Boltzmann) => f.write_str("kB"),
+            Expr::Constant(Constant::ElementaryCharge) => f.write_str("qe"),
+            Expr::Constant(Constant::Avogadro) => f.write_str("NA"),
+            Expr::Constant(Constant::VacuumPermittivity) => f.write_str("eps0"),
+            Expr::Constant(Constant::VacuumPermeability) => f.write_str("mu0"),
+            Expr::Constant(Constant::ElectronMass) => f.write_str("me"),
             Expr::Neg(operand) => match operand.as_ref() {
                 Expr::BinOp { .. } => write!(f, "-({operand})"),
                 _ => write!(f, "-{operand}"),
@@ -174,6 +206,16 @@ impl Expr {
             Expr::Variable(name) => name.clone(),
             Expr::Constant(Constant::Pi) => r"\pi".to_string(),
             Expr::Constant(Constant::E) => "e".to_string(),
+            Expr::Constant(Constant::SpeedOfLight) => "c".to_string(),
+            Expr::Constant(Constant::Planck) => "h".to_string(),
+            Expr::Constant(Constant::ReducedPlanck) => r"\hbar".to_string(),
+            Expr::Constant(Constant::Gravitational) => "G".to_string(),
+            Expr::Constant(Constant::Boltzmann) => r"k_B".to_string(),
+            Expr::Constant(Constant::ElementaryCharge) => r"q_e".to_string(),
+            Expr::Constant(Constant::Avogadro) => r"N_A".to_string(),
+            Expr::Constant(Constant::VacuumPermittivity) => r"\varepsilon_0".to_string(),
+            Expr::Constant(Constant::VacuumPermeability) => r"\mu_0".to_string(),
+            Expr::Constant(Constant::ElectronMass) => r"m_e".to_string(),
             Expr::Neg(operand) => match operand.as_ref() {
                 Expr::BinOp { .. } => format!("-({})", operand.to_latex()),
                 _ => format!("-{}", operand.to_latex()),
