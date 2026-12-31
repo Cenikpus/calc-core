@@ -288,7 +288,7 @@ fn build_keypad() -> Vec<Vec<Key>> {
         ],
         vec![
             k("EEX", Eex, Normal, None, None),
-            k("e", E, Normal, Some(("e^x", Exp)), None),
+            k("e^x", Exp, Normal, None, None),
             k("π", Pi, Normal, None, None),
             k("DUP", Dup, Normal, None, None),
             k("x", VarX, Normal, None, None),
