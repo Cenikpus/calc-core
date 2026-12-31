@@ -560,30 +560,49 @@ impl CalcApp {
             ui.add(egui::DragValue::new(&mut self.viewport.ymax));
             if ui.button("Reset").clicked() {
                 self.viewport = Viewport::default();
+                self.root_markers.clear();
             }
         });
         // Arrow keys: same action as the face arrow keys
         // (`KeyAction::Cursor`), which pan the viewport by 10%, drawn
         // as beveled white keys with filled black triangle arrows like the
         // face keys. Laid out like the face keys: left/down/right on
-        // top, up centered below the down key.
+        // top, up centered below the down key. Zoom+/Zoom-/Reset sit
+        // to the right of the arrows, matching the Graph soft menu.
         ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
         ui.horizontal(|ui| {
-            if draw_graph_arrow_key(ui, CursorDir::Left) {
-                self.apply_key(KeyAction::Cursor(CursorDir::Left));
-            }
-            if draw_graph_arrow_key(ui, CursorDir::Down) {
-                self.apply_key(KeyAction::Cursor(CursorDir::Down));
-            }
-            if draw_graph_arrow_key(ui, CursorDir::Right) {
-                self.apply_key(KeyAction::Cursor(CursorDir::Right));
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.add_space(GRAPH_ARROW_KEY_W + 4.0);
-            if draw_graph_arrow_key(ui, CursorDir::Up) {
-                self.apply_key(KeyAction::Cursor(CursorDir::Up));
-            }
+            ui.vertical(|ui| {
+                ui.horizontal(|ui| {
+                    if draw_graph_arrow_key(ui, CursorDir::Left) {
+                        self.apply_key(KeyAction::Cursor(CursorDir::Left));
+                    }
+                    if draw_graph_arrow_key(ui, CursorDir::Down) {
+                        self.apply_key(KeyAction::Cursor(CursorDir::Down));
+                    }
+                    if draw_graph_arrow_key(ui, CursorDir::Right) {
+                        self.apply_key(KeyAction::Cursor(CursorDir::Right));
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.add_space(GRAPH_ARROW_KEY_W + 4.0);
+                    if draw_graph_arrow_key(ui, CursorDir::Up) {
+                        self.apply_key(KeyAction::Cursor(CursorDir::Up));
+                    }
+                });
+            });
+            ui.add_space(12.0);
+            ui.vertical(|ui| {
+                if ui.button("Zoom+").clicked() {
+                    self.zoom(0.5);
+                }
+                if ui.button("Zoom-").clicked() {
+                    self.zoom(2.0);
+                }
+                if ui.button("Reset").clicked() {
+                    self.viewport = Viewport::default();
+                    self.root_markers.clear();
+                }
+            });
         });
         let available = ui.available_rect_before_wrap();
         let (rect, response) = ui.allocate_exact_size(available.size(), egui::Sense::hover());
@@ -655,12 +674,22 @@ impl CalcApp {
                 }
             }
         }
+        // Root markers from the Graph menu's Roots action: filled
+        // circles in the plot's color on the x-axis.
+        for (idx, x) in &self.root_markers {
+            if (vp.xmin..=vp.xmax).contains(x) {
+                let p = to_screen(*x, 0.0);
+                painter.circle_filled(p, 5.0, plot_color(*idx));
+                painter.circle_stroke(p, 5.0, egui::Stroke::new(1.0_f32, egui::Color32::WHITE));
+            }
+        }
         if !trace_text.is_empty() {
             ui.label(trace_text);
         }
         ui.horizontal(|ui| {
             if ui.button("Clear plots").clicked() {
                 self.plots.clear();
+                self.root_markers.clear();
             }
         });
     }

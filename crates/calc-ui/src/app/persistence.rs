@@ -55,6 +55,7 @@ impl CalcApp {
                 self.calc = calc;
                 self.program_sources = sources;
                 self.entry.clear();
+                self.root_markers.clear();
                 self.shift = ShiftMode::None;
                 self.alpha = AlphaMode::Off;
                 self.dirty = false;

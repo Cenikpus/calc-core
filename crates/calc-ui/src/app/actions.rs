@@ -100,6 +100,7 @@ impl CalcApp {
                                 label: balanced.clone(),
                                 expr: balanced.clone(),
                             });
+                            self.root_markers.clear();
                             self.tab = Tab::Graph;
                             self.status = format!("Plotted {balanced}");
                             self.entry = text;
@@ -185,6 +186,7 @@ impl CalcApp {
                 self.viewport.xmax += dx * w;
                 self.viewport.ymin += dy * h;
                 self.viewport.ymax += dy * h;
+                self.root_markers.clear();
                 self.mark_dirty();
             }
             KeyAction::Asin => {
@@ -642,6 +644,7 @@ impl CalcApp {
                                     label: balanced.clone(),
                                     expr: balanced,
                                 });
+                                self.root_markers.clear();
                                 // Keep the function in the entry line.
                                 self.status = "Plot added".to_string();
                                 self.tab = Tab::Graph;
@@ -654,7 +657,49 @@ impl CalcApp {
                     }
                 }
                 1 => {
-                    if !self.entry.trim().is_empty() {
+                    if !self.plots.is_empty() {
+                        // Roots of every plotted function, over the
+                        // current viewport; markers are drawn on the
+                        // x-axis in the graph panel.
+                        let mut markers: Vec<(usize, f64)> = Vec::new();
+                        let mut parts: Vec<String> = Vec::new();
+                        let mut failed = false;
+                        for (idx, plot) in self.plots.iter().enumerate() {
+                            match parser::parse(&plot.expr).and_then(|e| {
+                                calc_core::graph::find_roots(
+                                    &e,
+                                    &self.viewport,
+                                    &self.calc.env,
+                                    &self.calc.ctx,
+                                )
+                            }) {
+                                Ok(roots) => {
+                                    for r in &roots {
+                                        markers.push((idx, *r));
+                                    }
+                                    let vals: Vec<String> =
+                                        roots.iter().map(|r| format!("{r:.6}")).collect();
+                                    parts.push(format!("y = {}: {}", plot.expr, vals.join(", ")));
+                                }
+                                Err(e) => {
+                                    failed = true;
+                                    parts.push(format!("y = {}: Error: {e}", plot.expr));
+                                }
+                            }
+                        }
+                        self.root_markers = markers;
+                        self.tab = Tab::Graph;
+                        self.status = if parts.is_empty() {
+                            "No roots found in view".to_string()
+                        } else if failed {
+                            parts.join("; ")
+                        } else if self.root_markers.is_empty() {
+                            "No roots found in view".to_string()
+                        } else {
+                            format!("Roots: {}", parts.join("; "))
+                        };
+                    } else if !self.entry.trim().is_empty() {
+                        self.root_markers.clear();
                         match parser::parse(&balance_parens(&self.entry)).and_then(|e| {
                             calc_core::graph::find_roots(
                                 &e,
@@ -670,11 +715,17 @@ impl CalcApp {
                             }
                             Err(e) => self.status = format!("Error: {e}"),
                         }
+                    } else {
+                        self.status =
+                            "No plots yet — type a function of x and press ENTER.".to_string();
                     }
                 }
                 2 => self.zoom(0.5),
                 3 => self.zoom(2.0),
-                4 => self.viewport = Viewport::default(),
+                4 => {
+                    self.viewport = Viewport::default();
+                    self.root_markers.clear();
+                }
                 _ => {}
             },
             SoftMenu::Programs => match idx {
@@ -688,7 +739,8 @@ impl CalcApp {
         }
     }
 
-    fn zoom(&mut self, factor: f64) {
+    pub(crate) fn zoom(&mut self, factor: f64) {
+        self.root_markers.clear();
         let cx = 0.5 * (self.viewport.xmin + self.viewport.xmax);
         let cy = 0.5 * (self.viewport.ymin + self.viewport.ymax);
         let hx = 0.5 * (self.viewport.xmax - self.viewport.xmin) * factor;
@@ -1387,6 +1439,24 @@ mod tests {
         };
         app.apply_soft(1);
         assert!(app.status.contains("Roots:"), "status was {:?}", app.status);
+    }
+
+    #[test]
+    fn graph_roots_computes_markers_for_plots_with_empty_entry() {
+        let mut app = CalcApp {
+            plots: vec![PlotEntry {
+                label: "x^2 - 1".to_string(),
+                expr: "x^2 - 1".to_string(),
+            }],
+            soft_menu: SoftMenu::Graph,
+            ..Default::default()
+        };
+        app.apply_soft(1);
+        assert_eq!(app.root_markers.len(), 2);
+        assert!((app.root_markers[0].1 - (-1.0)).abs() < 1e-6);
+        assert!((app.root_markers[1].1 - 1.0).abs() < 1e-6);
+        assert!(app.status.contains("Roots:"), "status was {:?}", app.status);
+        assert_eq!(app.tab, Tab::Graph);
     }
 
     #[test]

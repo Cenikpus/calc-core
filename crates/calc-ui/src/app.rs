@@ -63,6 +63,9 @@ pub struct CalcApp {
     pub tab: Tab,
     pub viewport: Viewport,
     pub plots: Vec<PlotEntry>,
+    /// Root markers from the Graph menu's Roots action:
+    /// (plot index, x-coordinate), drawn on the x-axis.
+    pub root_markers: Vec<(usize, f64)>,
     pub cas_input: String,
     pub cas_result: String,
     pub cas_result_expr: Option<Expr>,
@@ -94,6 +97,7 @@ impl Default for CalcApp {
             tab: Tab::default(),
             viewport: Viewport::default(),
             plots: Vec::new(),
+            root_markers: Vec::new(),
             cas_input: String::new(),
             cas_result: String::new(),
             cas_result_expr: None,
