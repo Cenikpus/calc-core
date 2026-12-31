@@ -502,7 +502,11 @@ impl CalcApp {
             });
         }
         ui.separator();
-        ui.label(&self.status);
+        ui.label(
+            egui::RichText::new(&self.status)
+                .color(egui::Color32::WHITE)
+                .strong(),
+        );
     }
 
     pub(crate) fn right_panel(&mut self, ui: &mut egui::Ui) {
