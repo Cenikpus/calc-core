@@ -838,6 +838,10 @@ impl CalcApp {
             egui::Key::Space,
             egui::Key::OpenBracket,
             egui::Key::CloseBracket,
+            egui::Key::LBracket,
+            egui::Key::RBracket,
+            egui::Key::LBrace,
+            egui::Key::RBrace,
             egui::Key::Equals,
             egui::Key::Colon,
             egui::Key::Quote,
@@ -916,6 +920,22 @@ impl CalcApp {
             }
             if matches!(key, egui::Key::CloseBracket) {
                 self.apply_key(KeyAction::RParen);
+                continue;
+            }
+            if matches!(key, egui::Key::LBracket) {
+                self.apply_key(KeyAction::LBracket);
+                continue;
+            }
+            if matches!(key, egui::Key::RBracket) {
+                self.apply_key(KeyAction::RBracket);
+                continue;
+            }
+            if matches!(key, egui::Key::LBrace) {
+                self.apply_key(KeyAction::LBrace);
+                continue;
+            }
+            if matches!(key, egui::Key::RBrace) {
+                self.apply_key(KeyAction::RBrace);
                 continue;
             }
             match (key, shift) {
