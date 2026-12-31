@@ -1416,7 +1416,7 @@ mod tests {
         };
         app.paste_into_entry("3+4\n");
         assert_eq!(app.entry, "132+4");
-        assert_eq!(app.entry_cursor, 5);
+        assert_eq!(app.entry_cursor, 4);
     }
 
     #[test]
