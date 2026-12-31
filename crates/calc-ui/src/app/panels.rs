@@ -133,6 +133,49 @@ fn split_equation(text: &str) -> Option<(String, String)> {
     None
 }
 
+/// Width/height of a Graph-tab arrow key, matching the face keys'
+/// proportions (77 × 57.6) at a slightly smaller scale.
+const GRAPH_ARROW_KEY_W: f32 = 58.0;
+const GRAPH_ARROW_KEY_H: f32 = 44.0;
+
+/// Draw one Graph-tab arrow key as a beveled dark key with a filled
+/// triangle arrow, like the face arrow keys. Returns true on click.
+fn draw_graph_arrow_key(ui: &mut egui::Ui, dir: CursorDir) -> bool {
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(GRAPH_ARROW_KEY_W, GRAPH_ARROW_KEY_H),
+        egui::Sense::click(),
+    );
+    let painter = ui.painter().clone();
+    let fill = egui::Color32::from_rgb(52, 52, 52);
+    let hi = egui::Color32::from_rgb(120, 120, 120);
+    let lo = egui::Color32::from_rgb(12, 12, 12);
+    painter.rect(
+        rect,
+        6.0,
+        fill,
+        egui::Stroke::new(1.0_f32, lo),
+        egui::StrokeKind::Inside,
+    );
+    painter.line_segment(
+        [rect.left_top(), rect.right_top()],
+        egui::Stroke::new(1.5_f32, hi),
+    );
+    painter.line_segment(
+        [rect.left_top(), rect.left_bottom()],
+        egui::Stroke::new(1.5_f32, hi),
+    );
+    painter.line_segment(
+        [rect.right_bottom(), rect.left_bottom()],
+        egui::Stroke::new(1.5_f32, lo),
+    );
+    painter.line_segment(
+        [rect.right_top(), rect.right_bottom()],
+        egui::Stroke::new(1.5_f32, lo),
+    );
+    draw_arrow(&painter, rect.center(), dir, 13.0, egui::Color32::WHITE);
+    response.clicked()
+}
+
 impl CalcApp {
     fn env_fingerprint(&self) -> String {
         let mut vars: Vec<String> = self
@@ -519,27 +562,29 @@ impl CalcApp {
                 self.viewport = Viewport::default();
             }
         });
-        // Arrow buttons: same action as the face arrow keys
-        // (`KeyAction::Cursor`), which pan the viewport by 10%.
-        // Laid out like the face keys: < v > on top, ^ centered below.
-        egui::Grid::new("graph_arrows")
-            .num_columns(3)
-            .show(ui, |ui| {
-                if ui.button("<").clicked() {
-                    self.apply_key(KeyAction::Cursor(CursorDir::Left));
-                }
-                if ui.button("v").clicked() {
-                    self.apply_key(KeyAction::Cursor(CursorDir::Down));
-                }
-                if ui.button(">").clicked() {
-                    self.apply_key(KeyAction::Cursor(CursorDir::Right));
-                }
-                ui.label("");
-                if ui.button("^").clicked() {
-                    self.apply_key(KeyAction::Cursor(CursorDir::Up));
-                }
-                ui.label("");
-            });
+        // Arrow keys: same action as the face arrow keys
+        // (`KeyAction::Cursor`), which pan the viewport by 10%, drawn
+        // as beveled dark keys with filled triangle arrows like the
+        // face keys. Laid out like the face keys: left/down/right on
+        // top, up centered below the down key.
+        ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+        ui.horizontal(|ui| {
+            if draw_graph_arrow_key(ui, CursorDir::Left) {
+                self.apply_key(KeyAction::Cursor(CursorDir::Left));
+            }
+            if draw_graph_arrow_key(ui, CursorDir::Down) {
+                self.apply_key(KeyAction::Cursor(CursorDir::Down));
+            }
+            if draw_graph_arrow_key(ui, CursorDir::Right) {
+                self.apply_key(KeyAction::Cursor(CursorDir::Right));
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.add_space(GRAPH_ARROW_KEY_W + 4.0);
+            if draw_graph_arrow_key(ui, CursorDir::Up) {
+                self.apply_key(KeyAction::Cursor(CursorDir::Up));
+            }
+        });
         let available = ui.available_rect_before_wrap();
         let (rect, response) = ui.allocate_exact_size(available.size(), egui::Sense::hover());
         let painter = ui.painter().clone();
