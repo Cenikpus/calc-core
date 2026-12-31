@@ -288,12 +288,13 @@ impl CalcApp {
                 for (j, label) in group.iter().enumerate() {
                     let i = row * 6 + j;
                     let response = ui.button(*label);
+                    let clicked = response.clicked();
                     if self.soft_menu == SoftMenu::Const {
                         if let Some(tip) = const_hover_text(label) {
                             response.on_hover_text(tip);
                         }
                     }
-                    if response.clicked() {
+                    if clicked {
                         self.shift = ShiftMode::None;
                         self.apply_soft(i);
                     }
