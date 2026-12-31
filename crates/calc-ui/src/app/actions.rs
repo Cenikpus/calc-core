@@ -1433,7 +1433,7 @@ mod tests {
             ..Default::default()
         };
         app.apply_key(KeyAction::Op(BinOp::Mul));
-        assert_eq!(app.entry, "[[1, 2], [3, 4]] *");
+        assert_eq!(app.entry, "[[1, 2], [3, 4]]*");
         assert!(app.calc.stack_snapshot().is_empty());
     }
 
