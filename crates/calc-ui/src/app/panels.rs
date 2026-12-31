@@ -153,6 +153,24 @@ fn split_equation(text: &str) -> Option<(String, String)> {
     None
 }
 
+/// Entry line as displayed: a `|` caret at the cursor's char
+/// boundary when the entry is non-empty, a single space when empty.
+/// Purely presentational — `self.entry` is never modified.
+pub(crate) fn entry_display_text(entry: &str, cursor: usize) -> String {
+    if entry.is_empty() {
+        return " ".to_string();
+    }
+    let mut pos = cursor.min(entry.len());
+    while pos > 0 && !entry.is_char_boundary(pos) {
+        pos -= 1;
+    }
+    let mut out = String::with_capacity(entry.len() + 1);
+    out.push_str(&entry[..pos]);
+    out.push('|');
+    out.push_str(&entry[pos..]);
+    out
+}
+
 /// Width/height of a Graph-tab arrow key: half the face keys' size
 /// (77 × 57.6) in both dimensions.
 const GRAPH_ARROW_KEY_W: f32 = 29.0;
@@ -274,11 +292,7 @@ impl CalcApp {
                     }
                 }
                 ui.separator();
-                ui.label(if self.entry.is_empty() {
-                    " ".to_string()
-                } else {
-                    self.entry.clone()
-                });
+                ui.label(entry_display_text(&self.entry, self.entry_cursor));
             });
         // Soft menu: labels follow the selected page. Render in
         // rows of six so wider pages (e.g. TRIG with 12 labels) do
@@ -334,7 +348,7 @@ impl CalcApp {
                     if response.clicked() {
                         if self.alpha != AlphaMode::Off {
                             if let Some(letter) = key.alpha {
-                                self.entry.push(letter);
+                                self.insert_entry_char(letter);
                                 if self.alpha == AlphaMode::OneShot {
                                     self.alpha = AlphaMode::Off;
                                 }
@@ -1019,5 +1033,31 @@ mod tests {
         let before = app.viewport;
         app.apply_key(KeyAction::Cursor(CursorDir::Left));
         assert_eq!(app.viewport, before);
+    }
+
+    #[test]
+    fn cursor_arrows_with_empty_entry_pan_and_keep_entry_cursor_at_zero() {
+        // Keyboard arrows fall through to the Cursor pan behaviour
+        // only when the entry is empty; the entry cursor stays put.
+        let mut app = CalcApp {
+            tab: Tab::Graph,
+            ..Default::default()
+        };
+        assert!(app.entry.is_empty());
+        let before = app.viewport;
+        app.apply_key(KeyAction::Cursor(CursorDir::Right));
+        assert_ne!(app.viewport, before);
+        assert_eq!(app.entry_cursor, 0);
+        assert_eq!(app.entry, "");
+    }
+
+    #[test]
+    fn entry_display_text_inserts_caret_at_cursor() {
+        assert_eq!(entry_display_text("132", 2), "13|2");
+        assert_eq!(entry_display_text("12", 0), "|12");
+        assert_eq!(entry_display_text("12", 2), "12|");
+        assert_eq!(entry_display_text("aé1", 1), "a|é1");
+        assert_eq!(entry_display_text("aé1", 3), "aé|1");
+        assert_eq!(entry_display_text("", 0), " ");
     }
 }

@@ -56,6 +56,10 @@ pub enum AlphaMode {
 pub struct CalcApp {
     pub calc: Calculator,
     pub entry: String,
+    /// Byte index into `entry`, always on a char boundary. Insertions
+    /// go at this position and advance it; arrow keys move it while
+    /// the entry is non-empty.
+    pub entry_cursor: usize,
     pub shift: ShiftMode,
     pub alpha: AlphaMode,
     pub soft_menu: SoftMenu,
@@ -90,6 +94,7 @@ impl Default for CalcApp {
         CalcApp {
             calc: Calculator::new(),
             entry: String::new(),
+            entry_cursor: 0,
             shift: ShiftMode::None,
             alpha: AlphaMode::Off,
             soft_menu: SoftMenu::default(),

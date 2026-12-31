@@ -26,17 +26,17 @@ pub(crate) fn define_dispatch(entry: &str) -> Option<DefineKind> {
     }
 }
 
-/// Append a decimal point to the current numeric segment only, so
-/// `1.5+2` can become `1.5+2.` but `1.5+2.5` gains no second point.
-/// Shared by the keypad Dot key and the keyboard Period key.
-pub(crate) fn append_dot(entry: &mut String) {
-    let segment = entry
+/// Does the numeric segment ending at `cursor` already contain a
+/// decimal point? The segment starts after the last operator or
+/// opening paren before the cursor, so `1.5+2` (cursor at end) can
+/// gain a point but `1.5+2.5` cannot gain a second one.
+fn segment_before_cursor_has_dot(entry: &str, cursor: usize) -> bool {
+    let cursor = cursor.min(entry.len());
+    let segment = entry[..cursor]
         .rsplit(['+', '-', '*', '/', '^', '('])
         .next()
         .unwrap_or("");
-    if !segment.contains('.') {
-        entry.push('.');
-    }
+    segment.contains('.')
 }
 
 /// A small-integer rational as a stack value. Denominator 1 is
@@ -75,11 +75,86 @@ pub(crate) fn contains_var(expr: &calc_core::expr::Expr, name: &str) -> bool {
 }
 
 impl CalcApp {
+    /// Clamp `entry_cursor` to a char boundary within `entry`.
+    fn clamp_entry_cursor(&mut self) {
+        let mut pos = self.entry_cursor.min(self.entry.len());
+        while pos > 0 && !self.entry.is_char_boundary(pos) {
+            pos -= 1;
+        }
+        self.entry_cursor = pos;
+    }
+
+    pub(crate) fn insert_entry_char(&mut self, ch: char) {
+        self.clamp_entry_cursor();
+        let pos = self.entry_cursor;
+        self.entry.insert(pos, ch);
+        self.entry_cursor = pos + ch.len_utf8();
+    }
+
+    pub(crate) fn insert_entry_str(&mut self, s: &str) {
+        self.clamp_entry_cursor();
+        let pos = self.entry_cursor;
+        self.entry.insert_str(pos, s);
+        self.entry_cursor = pos + s.len();
+    }
+
+    pub(crate) fn entry_cursor_to_start(&mut self) {
+        self.entry_cursor = 0;
+    }
+
+    pub(crate) fn entry_cursor_to_end(&mut self) {
+        self.entry_cursor = self.entry.len();
+    }
+
+    pub(crate) fn entry_cursor_left(&mut self) {
+        self.clamp_entry_cursor();
+        if self.entry_cursor > 0 {
+            let prev = self.entry[..self.entry_cursor]
+                .char_indices()
+                .next_back()
+                .map(|(i, _)| i)
+                .unwrap_or(0);
+            self.entry_cursor = prev;
+        }
+    }
+
+    pub(crate) fn entry_cursor_right(&mut self) {
+        self.clamp_entry_cursor();
+        if let Some(ch) = self.entry[self.entry_cursor..].chars().next() {
+            self.entry_cursor += ch.len_utf8();
+        }
+    }
+
+    /// Backspace: remove the char before the cursor and move the
+    /// cursor back one char. No-op at cursor 0.
+    pub(crate) fn delete_char_before_cursor(&mut self) {
+        self.clamp_entry_cursor();
+        if self.entry_cursor > 0 {
+            let prev = self.entry[..self.entry_cursor]
+                .char_indices()
+                .next_back()
+                .map(|(i, _)| i)
+                .unwrap_or(0);
+            self.entry.remove(prev);
+            self.entry_cursor = prev;
+        }
+    }
+
+    /// Forward delete: remove the char at the cursor, if any, and
+    /// leave the cursor where it is. No-op at the end of the entry.
+    pub(crate) fn delete_char_at_cursor(&mut self) {
+        self.clamp_entry_cursor();
+        if self.entry_cursor < self.entry.len() {
+            self.entry.remove(self.entry_cursor);
+        }
+    }
+
     fn flush_entry(&mut self) -> FlushOutcome {
         if self.entry.trim().is_empty() {
             return FlushOutcome::Empty;
         }
         let text = balance_parens(&std::mem::take(&mut self.entry));
+        self.entry_cursor = 0;
         match self.calc.enter_expr(&text) {
             Ok(v) => {
                 self.history.push(format!("{text} = {v}"));
@@ -104,12 +179,14 @@ impl CalcApp {
                             self.tab = Tab::Graph;
                             self.status = format!("Plotted {balanced}");
                             self.entry = text;
+                            self.entry_cursor = 0;
                             return FlushOutcome::Plotted;
                         }
                     }
                 }
                 // Never destroy the entry on an error.
                 self.entry = text;
+                self.entry_cursor = 0;
                 self.status = format!("Error: {e}");
                 FlushOutcome::Failed
             }
@@ -119,35 +196,37 @@ impl CalcApp {
     pub fn apply_key(&mut self, action: KeyAction) {
         match action {
             KeyAction::Digit(d) => {
-                self.entry.push(d);
+                self.insert_entry_char(d);
                 self.mark_dirty();
             }
             KeyAction::Dot => {
-                append_dot(&mut self.entry);
+                if !segment_before_cursor_has_dot(&self.entry, self.entry_cursor) {
+                    self.insert_entry_char('.');
+                }
                 self.mark_dirty();
             }
             KeyAction::LParen => {
-                self.entry.push('(');
+                self.insert_entry_char('(');
                 self.mark_dirty();
             }
             KeyAction::RParen => {
-                self.entry.push(')');
+                self.insert_entry_char(')');
                 self.mark_dirty();
             }
             KeyAction::LBracket => {
-                self.entry.push('[');
+                self.insert_entry_char('[');
                 self.mark_dirty();
             }
             KeyAction::RBracket => {
-                self.entry.push(']');
+                self.insert_entry_char(']');
                 self.mark_dirty();
             }
             KeyAction::LBrace => {
-                self.entry.push('{');
+                self.insert_entry_char('{');
                 self.mark_dirty();
             }
             KeyAction::RBrace => {
-                self.entry.push('}');
+                self.insert_entry_char('}');
                 self.mark_dirty();
             }
             // f/g toggle: pressing the armed shift again returns to
@@ -179,7 +258,7 @@ impl CalcApp {
                 };
             }
             KeyAction::Quote => {
-                self.entry.push('\'');
+                self.insert_entry_char('\'');
                 self.mark_dirty();
             }
             KeyAction::Eval => {
@@ -206,19 +285,19 @@ impl CalcApp {
                 self.mark_dirty();
             }
             KeyAction::Asin => {
-                self.entry.push_str("asin(");
+                self.insert_entry_str("asin(");
                 self.mark_dirty();
             }
             KeyAction::Acos => {
-                self.entry.push_str("acos(");
+                self.insert_entry_str("acos(");
                 self.mark_dirty();
             }
             KeyAction::Atan => {
-                self.entry.push_str("atan(");
+                self.insert_entry_str("atan(");
                 self.mark_dirty();
             }
             KeyAction::Pow10 => {
-                self.entry.push_str("10^(");
+                self.insert_entry_str("10^(");
                 self.mark_dirty();
             }
             KeyAction::X3 => {
@@ -280,7 +359,10 @@ impl CalcApp {
                         Err(e) => self.status = format!("Error: {e}"),
                     }
                 } else {
-                    self.entry.pop();
+                    // Backspace: delete the char before the cursor.
+                    // At cursor 0 with a non-empty entry this is a
+                    // no-op (do not drop the stack).
+                    self.delete_char_before_cursor();
                 }
                 self.mark_dirty();
             }
@@ -302,6 +384,7 @@ impl CalcApp {
                 // HP CLEAR: entry and stack only; plot definitions
                 // survive.
                 self.entry.clear();
+                self.entry_cursor = 0;
                 self.calc.clear();
                 self.shift = ShiftMode::None;
                 self.alpha = AlphaMode::Off;
@@ -314,15 +397,16 @@ impl CalcApp {
             // Blanked-out placeholder slot: intentionally inert.
             KeyAction::AppNoop(_) => {}
             KeyAction::Equals => {
-                self.entry.push('=');
+                self.insert_entry_char('=');
                 self.mark_dirty();
             }
             KeyAction::Colon => {
-                self.entry.push(':');
+                self.insert_entry_char(':');
                 self.mark_dirty();
             }
             KeyAction::ClearEntry => {
                 self.entry.clear();
+                self.entry_cursor = 0;
                 self.shift = ShiftMode::None;
                 self.alpha = AlphaMode::Off;
                 self.status = "Entry cleared".to_string();
@@ -331,9 +415,13 @@ impl CalcApp {
             KeyAction::Neg => {
                 if self.entry.starts_with('-') {
                     self.entry.remove(0);
+                    if self.entry_cursor > 0 {
+                        self.entry_cursor -= 1;
+                    }
                 } else if !self.entry.is_empty() {
                     // Wrap so `2+3` becomes `-(2+3)`, not `-2+3`.
                     self.entry = format!("-({})", self.entry);
+                    self.entry_cursor = self.entry.len();
                 } else if let Some(top) = self.calc.stack.last().cloned() {
                     // Evaluate the negation before popping, so a
                     // failed negation leaves the stack untouched.
@@ -354,47 +442,47 @@ impl CalcApp {
                 self.mark_dirty();
             }
             KeyAction::Pi => {
-                self.entry.push_str("pi");
+                self.insert_entry_str("pi");
                 self.mark_dirty();
             }
             KeyAction::E => {
-                self.entry.push('e');
+                self.insert_entry_char('e');
                 self.mark_dirty();
             }
             KeyAction::Sin => {
-                self.entry.push_str("sin(");
+                self.insert_entry_str("sin(");
                 self.mark_dirty();
             }
             KeyAction::Cos => {
-                self.entry.push_str("cos(");
+                self.insert_entry_str("cos(");
                 self.mark_dirty();
             }
             KeyAction::Tan => {
-                self.entry.push_str("tan(");
+                self.insert_entry_str("tan(");
                 self.mark_dirty();
             }
             KeyAction::Sinh => {
-                self.entry.push_str("sinh(");
+                self.insert_entry_str("sinh(");
                 self.mark_dirty();
             }
             KeyAction::Cosh => {
-                self.entry.push_str("cosh(");
+                self.insert_entry_str("cosh(");
                 self.mark_dirty();
             }
             KeyAction::Tanh => {
-                self.entry.push_str("tanh(");
+                self.insert_entry_str("tanh(");
                 self.mark_dirty();
             }
             KeyAction::Asinh => {
-                self.entry.push_str("asinh(");
+                self.insert_entry_str("asinh(");
                 self.mark_dirty();
             }
             KeyAction::Acosh => {
-                self.entry.push_str("acosh(");
+                self.insert_entry_str("acosh(");
                 self.mark_dirty();
             }
             KeyAction::Atanh => {
-                self.entry.push_str("atanh(");
+                self.insert_entry_str("atanh(");
                 self.mark_dirty();
             }
             KeyAction::CubeRoot => {
@@ -417,15 +505,15 @@ impl CalcApp {
                 self.mark_dirty();
             }
             KeyAction::Eex => {
-                self.entry.push('E');
+                self.insert_entry_char('E');
                 self.mark_dirty();
             }
             KeyAction::Space => {
-                self.entry.push(' ');
+                self.insert_entry_char(' ');
                 self.mark_dirty();
             }
             KeyAction::Log => {
-                self.entry.push_str("log10(");
+                self.insert_entry_str("log10(");
                 self.mark_dirty();
             }
             KeyAction::SoftMenu(menu) => {
@@ -439,7 +527,7 @@ impl CalcApp {
                 self.mark_dirty();
             }
             KeyAction::VarX => {
-                self.entry.push('x');
+                self.insert_entry_char('x');
                 self.mark_dirty();
             }
             KeyAction::HistoryKey => self.tab = Tab::History,
@@ -457,15 +545,15 @@ impl CalcApp {
             KeyAction::SaveKey => self.save(),
             KeyAction::LoadKey => self.load(),
             KeyAction::Ln => {
-                self.entry.push_str("ln(");
+                self.insert_entry_str("ln(");
                 self.mark_dirty();
             }
             KeyAction::Exp => {
-                self.entry.push_str("exp(");
+                self.insert_entry_str("exp(");
                 self.mark_dirty();
             }
             KeyAction::Abs => {
-                self.entry.push_str("abs(");
+                self.insert_entry_str("abs(");
                 self.mark_dirty();
             }
             KeyAction::Sqrt => {
@@ -515,7 +603,7 @@ impl CalcApp {
                 // e.g. `x^3` or `sin(x)`), an operator continues the
                 // expression instead of flushing and applying it.
                 if self.entry.chars().any(|c| c.is_ascii_alphabetic()) {
-                    self.entry.push(match op {
+                    self.insert_entry_char(match op {
                         BinOp::Add => '+',
                         BinOp::Sub => '-',
                         BinOp::Mul => '*',
@@ -542,6 +630,7 @@ impl CalcApp {
                     self.status = format!("Error: {e}");
                 } else {
                     self.entry.clear();
+                    self.entry_cursor = 0;
                     self.status = format!("Defined {src}");
                 }
                 self.mark_dirty();
@@ -554,6 +643,7 @@ impl CalcApp {
                     self.status = format!("Error: {e}");
                 } else {
                     self.entry.clear();
+                    self.entry_cursor = 0;
                     if let Some(name) = src.split(':').next() {
                         self.program_sources
                             .insert(name.trim().to_string(), src.clone());
@@ -567,6 +657,7 @@ impl CalcApp {
                 match self.calc.run_program(&name) {
                     Ok(()) => {
                         self.entry.clear();
+                        self.entry_cursor = 0;
                         self.status = "Program finished".to_string();
                     }
                     Err(e) => self.status = format!("Error: {e}"),
@@ -581,6 +672,7 @@ impl CalcApp {
                     match self.calc.store(&name) {
                         Ok(()) => {
                             self.entry.clear();
+                            self.entry_cursor = 0;
                             self.status = "Stored".to_string();
                         }
                         Err(e) => self.status = format!("Error: {e}"),
@@ -594,6 +686,7 @@ impl CalcApp {
                     Ok(v) => {
                         self.calc.enter(v.clone());
                         self.entry.clear();
+                        self.entry_cursor = 0;
                         self.status = format!("{v}");
                     }
                     Err(e) => self.status = format!("Error: {e}"),
@@ -611,25 +704,25 @@ impl CalcApp {
                 2 => self.apply_key(KeyAction::Recall),
                 3 => self.apply_key(KeyAction::DefineFn),
                 4 => {
-                    self.entry.push_str("pfact(");
+                    self.insert_entry_str("pfact(");
                     self.mark_dirty();
                 }
                 _ => {}
             },
             SoftMenu::Trig => {
                 match idx {
-                    0 => self.entry.push_str("sinh("),
-                    1 => self.entry.push_str("cosh("),
-                    2 => self.entry.push_str("tanh("),
-                    3 => self.entry.push_str("asinh("),
-                    4 => self.entry.push_str("acosh("),
-                    5 => self.entry.push_str("atanh("),
-                    6 => self.entry.push_str("sec("),
-                    7 => self.entry.push_str("csc("),
-                    8 => self.entry.push_str("cot("),
-                    9 => self.entry.push_str("arcsec("),
-                    10 => self.entry.push_str("arccsc("),
-                    11 => self.entry.push_str("arccot("),
+                    0 => self.insert_entry_str("sinh("),
+                    1 => self.insert_entry_str("cosh("),
+                    2 => self.insert_entry_str("tanh("),
+                    3 => self.insert_entry_str("asinh("),
+                    4 => self.insert_entry_str("acosh("),
+                    5 => self.insert_entry_str("atanh("),
+                    6 => self.insert_entry_str("sec("),
+                    7 => self.insert_entry_str("csc("),
+                    8 => self.insert_entry_str("cot("),
+                    9 => self.insert_entry_str("arcsec("),
+                    10 => self.insert_entry_str("arccsc("),
+                    11 => self.insert_entry_str("arccot("),
                     _ => {}
                 }
                 self.mark_dirty();
@@ -757,7 +850,7 @@ impl CalcApp {
             SoftMenu::Const => {
                 // Insert the constant's name; ENTER evaluates it.
                 if let Some(name) = SoftMenu::Const.labels().get(idx) {
-                    self.entry.push_str(name);
+                    self.insert_entry_str(name);
                     self.mark_dirty();
                 }
             }
@@ -898,7 +991,7 @@ impl CalcApp {
                 .collect()
         });
         for ch in text_pressed {
-            self.entry.push(ch);
+            self.insert_entry_char(ch);
             self.mark_dirty();
         }
         for (key, shift) in pressed {
@@ -906,7 +999,7 @@ impl CalcApp {
             // mode or when Shift is held, lowercase otherwise (so
             // `x` works for functions).
             if let Some(ch) = key_letter(key) {
-                self.entry.push(if self.alpha != AlphaMode::Off || shift {
+                self.insert_entry_char(if self.alpha != AlphaMode::Off || shift {
                     ch
                 } else {
                     ch.to_ascii_lowercase()
@@ -937,23 +1030,23 @@ impl CalcApp {
                 // also handle it here or it is typed twice.
                 (egui::Key::Num6, true) => {}
                 (egui::Key::Num1, true) => {
-                    self.entry.push('!');
+                    self.insert_entry_char('!');
                     self.mark_dirty();
                 }
                 (egui::Key::Num2, true) => {
-                    self.entry.push('@');
+                    self.insert_entry_char('@');
                     self.mark_dirty();
                 }
                 (egui::Key::Num3, true) => {
-                    self.entry.push('#');
+                    self.insert_entry_char('#');
                     self.mark_dirty();
                 }
                 (egui::Key::Num4, true) => {
-                    self.entry.push('$');
+                    self.insert_entry_char('$');
                     self.mark_dirty();
                 }
                 (egui::Key::Num5, true) => {
-                    self.entry.push('%');
+                    self.insert_entry_char('%');
                     self.mark_dirty();
                 }
                 (egui::Key::Num0, _) => self.apply_key(KeyAction::Digit('0')),
@@ -979,11 +1072,13 @@ impl CalcApp {
                     if self.entry.is_empty() {
                         self.apply_key(KeyAction::Drop);
                     } else {
-                        self.apply_key(KeyAction::Del);
+                        self.delete_char_at_cursor();
+                        self.mark_dirty();
                     }
                 }
                 (egui::Key::Escape, _) => {
                     self.entry.clear();
+                    self.entry_cursor = 0;
                     self.mark_dirty();
                 }
                 (egui::Key::Plus, _) => self.apply_key(KeyAction::Op(BinOp::Add)),
@@ -994,20 +1089,36 @@ impl CalcApp {
                 (egui::Key::Colon, _) => self.apply_key(KeyAction::Colon),
                 (egui::Key::Quote, _) => self.apply_key(KeyAction::Quote),
                 (egui::Key::Comma, _) => {
-                    self.entry.push(',');
+                    self.insert_entry_char(',');
                     self.mark_dirty();
                 }
                 (egui::Key::ArrowLeft, _) => {
-                    self.apply_key(KeyAction::Cursor(crate::keypad::CursorDir::Left))
+                    if self.entry.is_empty() {
+                        self.apply_key(KeyAction::Cursor(crate::keypad::CursorDir::Left))
+                    } else {
+                        self.entry_cursor_left();
+                    }
                 }
                 (egui::Key::ArrowRight, _) => {
-                    self.apply_key(KeyAction::Cursor(crate::keypad::CursorDir::Right))
+                    if self.entry.is_empty() {
+                        self.apply_key(KeyAction::Cursor(crate::keypad::CursorDir::Right))
+                    } else {
+                        self.entry_cursor_right();
+                    }
                 }
                 (egui::Key::ArrowUp, _) => {
-                    self.apply_key(KeyAction::Cursor(crate::keypad::CursorDir::Up))
+                    if self.entry.is_empty() {
+                        self.apply_key(KeyAction::Cursor(crate::keypad::CursorDir::Up))
+                    } else {
+                        self.entry_cursor_to_start();
+                    }
                 }
                 (egui::Key::ArrowDown, _) => {
-                    self.apply_key(KeyAction::Cursor(crate::keypad::CursorDir::Down))
+                    if self.entry.is_empty() {
+                        self.apply_key(KeyAction::Cursor(crate::keypad::CursorDir::Down))
+                    } else {
+                        self.entry_cursor_to_end();
+                    }
                 }
                 _ => {}
             }
@@ -1430,15 +1541,26 @@ mod tests {
 
     #[test]
     fn append_dot_uses_current_segment_only() {
-        let mut s = "1.5+2".to_string();
-        append_dot(&mut s);
-        assert_eq!(s, "1.5+2.");
-        let mut s = "1.5+2.5".to_string();
-        append_dot(&mut s);
-        assert_eq!(s, "1.5+2.5");
-        let mut s = "1.5".to_string();
-        append_dot(&mut s);
-        assert_eq!(s, "1.5");
+        // Cursor at the end: the segment before the cursor decides.
+        assert!(!segment_before_cursor_has_dot("1.5+2", 5));
+        assert!(segment_before_cursor_has_dot("1.5+2.5", 7));
+        assert!(segment_before_cursor_has_dot("1.5", 3));
+        let mut app = CalcApp {
+            entry: "1.5+2".to_string(),
+            entry_cursor: 5,
+            ..Default::default()
+        };
+        app.apply_key(KeyAction::Dot);
+        assert_eq!(app.entry, "1.5+2.");
+        assert_eq!(app.entry_cursor, 6);
+        let mut app = CalcApp {
+            entry: "1.5+2.5".to_string(),
+            entry_cursor: 7,
+            ..Default::default()
+        };
+        app.apply_key(KeyAction::Dot);
+        assert_eq!(app.entry, "1.5+2.5");
+        assert_eq!(app.entry_cursor, 7);
     }
 
     #[test]
@@ -1447,6 +1569,7 @@ mod tests {
         // contains a letter instead of flushing it.
         let mut app = CalcApp {
             entry: "x^2".to_string(),
+            entry_cursor: 3,
             ..Default::default()
         };
         app.apply_key(KeyAction::Op(BinOp::Add));
@@ -1455,6 +1578,7 @@ mod tests {
 
         let mut app = CalcApp {
             entry: "sin(x)".to_string(),
+            entry_cursor: 6,
             ..Default::default()
         };
         app.apply_key(KeyAction::Op(BinOp::Sub));
@@ -1550,5 +1674,180 @@ mod tests {
         assert_eq!(balance_parens("((x+1"), "((x+1))");
         assert_eq!(balance_parens("x+1"), "x+1");
         assert_eq!(balance_parens("sin(x))"), "sin(x))");
+    }
+
+    // --- Entry-cursor editing ---
+
+    #[test]
+    fn typing_after_left_inserts_at_cursor() {
+        let mut app = CalcApp::default();
+        app.apply_key(KeyAction::Digit('1'));
+        app.apply_key(KeyAction::Digit('2'));
+        assert_eq!(app.entry, "12");
+        assert_eq!(app.entry_cursor, 2);
+        app.entry_cursor_left();
+        assert_eq!(app.entry_cursor, 1);
+        app.apply_key(KeyAction::Digit('3'));
+        assert_eq!(app.entry, "132");
+        assert_eq!(app.entry_cursor, 2, "cursor must sit after the inserted 3");
+    }
+
+    #[test]
+    fn entry_cursor_left_at_start_and_right_at_end_are_noops() {
+        let mut app = CalcApp::default();
+        app.apply_key(KeyAction::Digit('1'));
+        app.apply_key(KeyAction::Digit('2'));
+        app.entry_cursor_left();
+        app.entry_cursor_left();
+        app.entry_cursor_left();
+        assert_eq!(app.entry_cursor, 0);
+        assert_eq!(app.entry, "12");
+        app.entry_cursor_right();
+        app.entry_cursor_right();
+        app.entry_cursor_right();
+        app.entry_cursor_right();
+        assert_eq!(app.entry_cursor, 2);
+        assert_eq!(app.entry, "12");
+    }
+
+    #[test]
+    fn backspace_with_cursor_in_middle_deletes_char_before_cursor() {
+        let mut app = CalcApp::default();
+        for d in ['1', '2', '3'] {
+            app.apply_key(KeyAction::Digit(d));
+        }
+        app.entry_cursor_left();
+        assert_eq!(app.entry_cursor, 2);
+        app.apply_key(KeyAction::Del);
+        assert_eq!(app.entry, "13");
+        assert_eq!(app.entry_cursor, 1);
+    }
+
+    #[test]
+    fn backspace_at_cursor_start_does_nothing_and_keeps_stack() {
+        let mut app = CalcApp::default();
+        app.apply_key(KeyAction::Digit('5'));
+        app.apply_key(KeyAction::Enter);
+        assert_eq!(app.calc.stack.len(), 1);
+        app.apply_key(KeyAction::Digit('1'));
+        app.apply_key(KeyAction::Digit('2'));
+        app.entry_cursor_to_start();
+        app.apply_key(KeyAction::Del);
+        assert_eq!(app.entry, "12");
+        assert_eq!(app.entry_cursor, 0);
+        assert_eq!(
+            app.calc.stack.len(),
+            1,
+            "Del at cursor 0 with a non-empty entry must not drop level 1"
+        );
+    }
+
+    #[test]
+    fn del_with_empty_entry_still_drops_stack() {
+        let mut app = CalcApp::default();
+        app.apply_key(KeyAction::Digit('5'));
+        app.apply_key(KeyAction::Enter);
+        app.apply_key(KeyAction::Del);
+        assert!(app.calc.stack.is_empty());
+    }
+
+    #[test]
+    fn delete_with_cursor_in_middle_deletes_char_at_cursor() {
+        let mut app = CalcApp::default();
+        for d in ['1', '2', '3'] {
+            app.apply_key(KeyAction::Digit(d));
+        }
+        app.entry_cursor_left();
+        assert_eq!(app.entry_cursor, 2);
+        app.delete_char_at_cursor();
+        assert_eq!(app.entry, "12");
+        assert_eq!(app.entry_cursor, 2, "forward delete leaves cursor in place");
+        // Forward delete at the end is a no-op.
+        app.delete_char_at_cursor();
+        assert_eq!(app.entry, "12");
+        assert_eq!(app.entry_cursor, 2);
+    }
+
+    #[test]
+    fn up_and_down_move_entry_cursor_to_start_and_end() {
+        let mut app = CalcApp::default();
+        for d in ['1', '2', '3'] {
+            app.apply_key(KeyAction::Digit(d));
+        }
+        app.entry_cursor_to_start();
+        assert_eq!(app.entry_cursor, 0);
+        app.entry_cursor_to_end();
+        assert_eq!(app.entry_cursor, 3);
+        app.entry_cursor_left();
+        assert_eq!(app.entry_cursor, 2);
+        app.entry_cursor_to_start();
+        app.entry_cursor_right();
+        assert_eq!(app.entry_cursor, 1);
+    }
+
+    #[test]
+    fn insert_entry_str_inserts_at_cursor() {
+        let mut app = CalcApp::default();
+        app.apply_key(KeyAction::Digit('1'));
+        app.apply_key(KeyAction::Digit('2'));
+        app.entry_cursor_left();
+        app.apply_key(KeyAction::Sin);
+        assert_eq!(app.entry, "1sin(2");
+        assert_eq!(app.entry_cursor, 1 + "sin(".len());
+    }
+
+    #[test]
+    fn dot_inserts_at_cursor_and_respects_segment() {
+        let mut app = CalcApp::default();
+        app.apply_key(KeyAction::Digit('1'));
+        app.apply_key(KeyAction::Digit('2'));
+        app.entry_cursor_left();
+        app.apply_key(KeyAction::Dot);
+        assert_eq!(app.entry, "1.2");
+        assert_eq!(app.entry_cursor, 2);
+        // A second dot in the same segment is ignored.
+        app.apply_key(KeyAction::Dot);
+        assert_eq!(app.entry, "1.2");
+        assert_eq!(app.entry_cursor, 2);
+    }
+
+    #[test]
+    fn clear_entry_and_clear_reset_entry_cursor() {
+        let mut app = CalcApp::default();
+        app.apply_key(KeyAction::Digit('1'));
+        app.apply_key(KeyAction::Digit('2'));
+        app.apply_key(KeyAction::ClearEntry);
+        assert_eq!(app.entry, "");
+        assert_eq!(app.entry_cursor, 0);
+
+        let mut app = CalcApp::default();
+        app.apply_key(KeyAction::Digit('1'));
+        app.apply_key(KeyAction::Digit('2'));
+        app.apply_key(KeyAction::Clear);
+        assert_eq!(app.entry, "");
+        assert_eq!(app.entry_cursor, 0);
+    }
+
+    #[test]
+    fn entry_cursor_helpers_clamp_to_char_boundaries() {
+        // Directly-assigned entries have cursor 0 by default; helpers
+        // must never panic or land mid-character.
+        let mut app = CalcApp {
+            entry: "aé1".to_string(),
+            ..Default::default()
+        };
+        app.entry_cursor_to_end();
+        assert_eq!(app.entry_cursor, "aé1".len());
+        app.entry_cursor_left();
+        assert_eq!(app.entry_cursor, "aé".len());
+        app.entry_cursor_left();
+        assert_eq!(app.entry_cursor, 1);
+        app.entry_cursor_left();
+        assert_eq!(app.entry_cursor, 0);
+        app.entry_cursor_left();
+        assert_eq!(app.entry_cursor, 0);
+        app.insert_entry_char('X');
+        assert_eq!(app.entry, "Xaé1");
+        assert_eq!(app.entry_cursor, 1);
     }
 }
