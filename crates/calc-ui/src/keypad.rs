@@ -85,6 +85,8 @@ pub enum KeyAction {
     Modes,
     NextMenu,
     Define,
+    /// Placeholder for a blanked-out key slot (temporarily unused).
+    AppNoop(&'static str),
 }
 
 /// Which shift, if any, is armed.
@@ -224,17 +226,17 @@ fn build_keypad() -> Vec<Vec<Key>> {
     }
     let rows = vec![
         vec![
-            ka("STO", Store, Normal, 'N'),
-            k("RCL", Recall, Normal, None, None),
-            ka("EVAL", Eval, Normal, 'B'),
-            k("<", Cursor(CursorDir::Left), Normal, None, None),
+            k("GRAPH", SoftMenuAction::Graph.into(), Normal, None, None),
+            k("CAS", SoftMenuAction::Cas.into(), Normal, None, None),
+            k("HISTORY", HistoryKey, Normal, None, None),
+            k("MODES", Modes, Normal, None, None),
             k("v", Cursor(CursorDir::Down), Normal, None, None),
             k(">", Cursor(CursorDir::Right), Normal, None, None),
         ],
         vec![
             k("MTH", SoftMenuAction::Trig.into(), Normal, None, None),
             k("PRG", SoftMenuAction::Programs.into(), Normal, None, None),
-            k("CAS", SoftMenuAction::Cas.into(), Normal, None, None),
+            k("RCL", Recall, Normal, None, None),
             k("VAR", SoftMenuAction::Calc.into(), Normal, None, None),
             k("^", Cursor(CursorDir::Up), Normal, None, None),
             k("=", Equals, Normal, None, None),
@@ -243,8 +245,8 @@ fn build_keypad() -> Vec<Vec<Key>> {
             k("(", LParen, Normal, None, None),
             k(")", RParen, Normal, None, None),
             k("DEF", Define, Normal, None, None),
-            k("MODE", Modes, Normal, None, None),
-            k("GRAPH", SoftMenuAction::Graph.into(), Normal, None, None),
+            k("", AppNoop(""), Normal, None, None),
+            ka("STO", Store, Normal, 'N'),
             k("SWAP", SwapKey, Normal, None, None),
         ],
         vec![
@@ -287,7 +289,7 @@ fn build_keypad() -> Vec<Vec<Key>> {
             k("π", Pi, Normal, None, None),
             k("DUP", Dup, Normal, None, None),
             k("x", VarX, Normal, None, None),
-            k("HIST", HistoryKey, Normal, None, None),
+            ka("EVAL", Eval, Normal, 'B'),
         ],
         vec![
             wide("ENTER", Enter, Dark),

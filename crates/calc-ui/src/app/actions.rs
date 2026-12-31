@@ -295,6 +295,8 @@ impl CalcApp {
             KeyAction::Power => {
                 self.status = "ON".to_string();
             }
+            // Blanked-out placeholder slot: intentionally inert.
+            KeyAction::AppNoop(_) => {}
             KeyAction::Equals => {
                 self.entry.push('=');
                 self.mark_dirty();
