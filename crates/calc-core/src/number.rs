@@ -83,6 +83,10 @@ impl Real {
         f64::rounding_from(&self.0, RoundingMode::Nearest).0
     }
 
+    pub fn is_zero(&self) -> bool {
+        self.0.is_zero()
+    }
+
     pub fn add(&self, other: &Self, prec: Precision) -> Result<Self, CalcError> {
         let (value, _) = self.0.add_prec_ref_ref(&other.0, prec_bits(prec));
         ensure_finite(value)

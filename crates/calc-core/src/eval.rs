@@ -155,6 +155,10 @@ impl Env {
 }
 
 const MAX_RECURSION_DEPTH: usize = 64;
+/// Cap on `eval_inner` recursion depth (AST depth). Flat chains build
+/// left-deep trees, so depth must be incremented on every recursive
+/// descent, not only on user-function calls.
+const MAX_EVAL_DEPTH: usize = 64;
 const MAX_RATIONAL_POW_EXP: i64 = 10_000;
 
 // 220 decimal digits each, so conversion is accurate at every
@@ -474,11 +478,14 @@ pub fn eval_f64(
 }
 
 fn eval_inner(expr: &Expr, env: &Env, ctx: &Context, depth: usize) -> Result<Value, CalcError> {
+    if depth > MAX_EVAL_DEPTH {
+        return Err(CalcError::RecursionLimit);
+    }
     match expr {
         Expr::Number(r) => Ok(Value::Rational(r.clone())),
         Expr::Constant(constant) => Ok(Value::Real(constant_real(*constant, ctx)?)),
         Expr::Variable(name) => env.lookup_variable(name),
-        Expr::Neg(operand) => match eval_inner(operand, env, ctx, depth)? {
+        Expr::Neg(operand) => match eval_inner(operand, env, ctx, depth + 1)? {
             Value::Rational(r) => Ok(Value::Rational(r.neg())),
             Value::Real(r) => Ok(Value::Real(r.neg(ctx.precision)?)),
             Value::Complex(re, im) => Ok(Value::Complex(
@@ -490,13 +497,13 @@ fn eval_inner(expr: &Expr, env: &Env, ctx: &Context, depth: usize) -> Result<Val
             )),
         },
         Expr::BinOp { op, lhs, rhs } => {
-            let lhs = eval_inner(lhs, env, ctx, depth)?;
-            let rhs = eval_inner(rhs, env, ctx, depth)?;
+            let lhs = eval_inner(lhs, env, ctx, depth + 1)?;
+            let rhs = eval_inner(rhs, env, ctx, depth + 1)?;
             eval_binop(*op, lhs, rhs, ctx)
         }
-        Expr::Call { name, args } => eval_call(name, args, env, ctx, depth),
+        Expr::Call { name, args } => eval_call(name, args, env, ctx, depth + 1),
         Expr::Unit(amount, unit) => {
-            let amount = eval_inner(amount, env, ctx, depth)?;
+            let amount = eval_inner(amount, env, ctx, depth + 1)?;
             if !matches!(amount, Value::Rational(_) | Value::Real(_)) {
                 return Err(CalcError::DomainError(
                     "unit amount must be numeric".to_string(),
@@ -530,7 +537,7 @@ fn eval_inner(expr: &Expr, env: &Env, ctx: &Context, depth: usize) -> Result<Val
             for row in rows {
                 let mut evaluated = Vec::with_capacity(row.len());
                 for cell in row {
-                    evaluated.push(eval_inner(cell, env, ctx, depth)?);
+                    evaluated.push(eval_inner(cell, env, ctx, depth + 1)?);
                 }
                 out.push(evaluated);
             }
@@ -620,6 +627,9 @@ fn integer_exponent(v: &Value) -> Option<i32> {
 }
 
 fn complex_pow(re: &Real, im: &Real, mut exp: i32, ctx: &Context) -> Result<Value, CalcError> {
+    if exp == i32::MIN {
+        return Err(CalcError::PowTooLarge);
+    }
     if exp < 0 {
         if re.to_f64_lossy() == 0.0 && im.to_f64_lossy() == 0.0 {
             return Err(CalcError::DivisionByZero);
@@ -852,21 +862,9 @@ fn eval_binop_matrix_complex(
 fn unit_to_si(v: &Value, ctx: &Context) -> Result<(Value, String), CalcError> {
     match v {
         Value::Unit { amount, unit } => {
-            let (exponents, factor) = crate::units::parse_compound(unit)
-                .ok_or_else(|| CalcError::DomainError(format!("unknown unit {unit}")))?;
-            let base = crate::units::format_compound(&exponents).unwrap_or_else(|| "1".to_string());
-            let scaled = match amount.as_ref() {
-                Value::Rational(r) => Value::Rational(r.mul(&factor)?),
-                Value::Real(r) => {
-                    Value::Real(r.mul(&Real::from_rational(&factor, ctx.precision), ctx.precision)?)
-                }
-                _ => {
-                    return Err(CalcError::DomainError(
-                        "unit amount must be numeric".to_string(),
-                    ))
-                }
-            };
-            // Temperature is affine, not a scale factor.
+            // Temperature is affine, not a scale factor, and
+            // `parse_compound` rejects temperature units, so handle
+            // it before the compound-unit path.
             if let Some((_, _, _, true)) = crate::units::base_info(unit) {
                 let kelvin = match amount.as_ref() {
                     Value::Rational(r) => {
@@ -886,6 +884,20 @@ fn unit_to_si(v: &Value, ctx: &Context) -> Result<(Value, String), CalcError> {
                 };
                 return Ok((kelvin, "K".to_string()));
             }
+            let (exponents, factor) = crate::units::parse_compound(unit)
+                .ok_or_else(|| CalcError::DomainError(format!("unknown unit {unit}")))?;
+            let base = crate::units::format_compound(&exponents).unwrap_or_else(|| "1".to_string());
+            let scaled = match amount.as_ref() {
+                Value::Rational(r) => Value::Rational(r.mul(&factor)?),
+                Value::Real(r) => {
+                    Value::Real(r.mul(&Real::from_rational(&factor, ctx.precision), ctx.precision)?)
+                }
+                _ => {
+                    return Err(CalcError::DomainError(
+                        "unit amount must be numeric".to_string(),
+                    ))
+                }
+            };
             Ok((scaled, base))
         }
         _ => Err(CalcError::DomainError("expected a unit value".to_string())),
@@ -958,30 +970,44 @@ fn eval_binop_unit(op: BinOp, lhs: Value, rhs: Value, ctx: &Context) -> Result<V
                             (Value::Rational(x), Value::Rational(y)) => {
                                 Value::Rational(if sign > 0 { x.mul(y)? } else { x.div(y)? })
                             }
-                            _ => Value::Real(
-                                value_to_real(&a, ctx)?
-                                    .mul(&value_to_real(&b, ctx)?, ctx.precision)
-                                    .unwrap_or_else(|_| Real::from_integer(0, ctx.precision)),
-                            ),
+                            _ => {
+                                let a = value_to_real(&a, ctx)?;
+                                let b = value_to_real(&b, ctx)?;
+                                Value::Real(if sign > 0 {
+                                    a.mul(&b, ctx.precision)?
+                                } else {
+                                    a.div(&b, ctx.precision)?
+                                })
+                            }
                         }
                     }
                     (Value::Unit { amount: a, .. }, other) => match (&*a, &other) {
                         (Value::Rational(x), Value::Rational(y)) => {
                             Value::Rational(if sign > 0 { x.mul(y)? } else { x.div(y)? })
                         }
-                        _ => Value::Real(
-                            value_to_real(&a, ctx)?
-                                .mul(&value_to_real(&other, ctx)?, ctx.precision)?,
-                        ),
+                        _ => {
+                            let a = value_to_real(&a, ctx)?;
+                            let other = value_to_real(&other, ctx)?;
+                            Value::Real(if sign > 0 {
+                                a.mul(&other, ctx.precision)?
+                            } else {
+                                a.div(&other, ctx.precision)?
+                            })
+                        }
                     },
                     (other, Value::Unit { amount: b, .. }) => match (&other, &*b) {
                         (Value::Rational(x), Value::Rational(y)) => {
                             Value::Rational(if sign > 0 { x.mul(y)? } else { x.div(y)? })
                         }
-                        _ => Value::Real(
-                            value_to_real(&other, ctx)?
-                                .mul(&value_to_real(&b, ctx)?, ctx.precision)?,
-                        ),
+                        _ => {
+                            let other = value_to_real(&other, ctx)?;
+                            let b = value_to_real(&b, ctx)?;
+                            Value::Real(if sign > 0 {
+                                other.mul(&b, ctx.precision)?
+                            } else {
+                                other.div(&b, ctx.precision)?
+                            })
+                        }
                     },
                     _ => {
                         return Err(CalcError::DomainError(
@@ -1128,7 +1154,7 @@ fn matrix_det(reals: &[Vec<Real>], ctx: &Context) -> Result<Real, CalcError> {
                     .unwrap_or(std::cmp::Ordering::Equal)
             })
             .unwrap();
-        if a[pivot][col].to_string() == "0" {
+        if a[pivot][col].is_zero() {
             return Ok(Real::from_integer(0, ctx.precision));
         }
         if pivot != col {
@@ -1137,7 +1163,7 @@ fn matrix_det(reals: &[Vec<Real>], ctx: &Context) -> Result<Real, CalcError> {
         }
         det = det.mul(&a[col][col], ctx.precision)?;
         for row in (col + 1)..n {
-            if a[row][col].to_string() == "0" {
+            if a[row][col].is_zero() {
                 continue;
             }
             let factor = a[row][col].div(&a[col][col], ctx.precision)?;
@@ -1178,7 +1204,7 @@ fn matrix_inv(reals: &[Vec<Real>], ctx: &Context) -> Result<Vec<Vec<Real>>, Calc
                     .unwrap_or(std::cmp::Ordering::Equal)
             })
             .unwrap();
-        if a[pivot][col].to_string() == "0" {
+        if a[pivot][col].is_zero() {
             return Err(CalcError::DomainError("matrix is singular".to_string()));
         }
         if pivot != col {
@@ -1193,7 +1219,7 @@ fn matrix_inv(reals: &[Vec<Real>], ctx: &Context) -> Result<Vec<Vec<Real>>, Calc
                 continue;
             }
             let factor = a[row][col].clone();
-            if factor.to_string() == "0" {
+            if factor.is_zero() {
                 continue;
             }
             for j in 0..2 * n {
@@ -1233,7 +1259,7 @@ fn eval_call(
                     | "digamma"
                     | "lambertw"
             ) {
-                let arg = value_to_real(&eval_inner(&args[0], env, ctx, depth)?, ctx)?;
+                let arg = value_to_real(&eval_inner(&args[0], env, ctx, depth + 1)?, ctx)?;
                 let result = match name {
                     "erf" => crate::special::erf_real(&arg, ctx.precision)?,
                     "erfi" => crate::special::erfi_real(&arg, ctx.precision)?,
@@ -1250,7 +1276,7 @@ fn eval_call(
                 return Ok(Value::Real(result));
             }
             if matches!(name, "asin" | "acos" | "atan" | "asinh" | "acosh" | "atanh") {
-                let arg = value_to_real(&eval_inner(&args[0], env, ctx, depth)?, ctx)?;
+                let arg = value_to_real(&eval_inner(&args[0], env, ctx, depth + 1)?, ctx)?;
                 let result = match name {
                     "asin" => arg.asin(ctx.precision)?,
                     "acos" => arg.acos(ctx.precision)?,
@@ -1271,7 +1297,7 @@ fn eval_call(
                 };
             }
             if matches!(name, "sinh" | "cosh" | "tanh") {
-                let arg = value_to_real(&eval_inner(&args[0], env, ctx, depth)?, ctx)?;
+                let arg = value_to_real(&eval_inner(&args[0], env, ctx, depth + 1)?, ctx)?;
                 let result = match name {
                     "sinh" => arg.sinh(ctx.precision)?,
                     "cosh" => arg.cosh(ctx.precision)?,
@@ -1282,7 +1308,7 @@ fn eval_call(
             }
             if matches!(name, "sec" | "csc" | "cot") {
                 let arg = to_radians(
-                    value_to_real(&eval_inner(&args[0], env, ctx, depth)?, ctx)?,
+                    value_to_real(&eval_inner(&args[0], env, ctx, depth + 1)?, ctx)?,
                     ctx,
                 )?;
                 let result = match name {
@@ -1298,7 +1324,7 @@ fn eval_call(
                 return Ok(Value::Real(result));
             }
             if name == "abs" {
-                if let Value::Complex(re, im) = eval_inner(&args[0], env, ctx, depth)? {
+                if let Value::Complex(re, im) = eval_inner(&args[0], env, ctx, depth + 1)? {
                     let modulus = re
                         .mul(&re, ctx.precision)?
                         .add(&im.mul(&im, ctx.precision)?, ctx.precision)?
@@ -1307,11 +1333,11 @@ fn eval_call(
                 }
             }
             if name == "abs" {
-                if let Value::Rational(r) = eval_inner(&args[0], env, ctx, depth)? {
+                if let Value::Rational(r) = eval_inner(&args[0], env, ctx, depth + 1)? {
                     return Ok(Value::Rational(r.abs()));
                 }
             }
-            let arg = value_to_real(&eval_inner(&args[0], env, ctx, depth)?, ctx)?;
+            let arg = value_to_real(&eval_inner(&args[0], env, ctx, depth + 1)?, ctx)?;
             let result = match name {
                 "sin" => to_radians(arg, ctx)?.sin(ctx.precision)?,
                 "cos" => to_radians(arg, ctx)?.cos(ctx.precision)?,
@@ -1343,7 +1369,7 @@ fn eval_call(
             }
             let mut child = env.clone();
             for (param, arg) in func.params.iter().zip(args) {
-                child.define_variable(param, eval_inner(arg, env, ctx, depth)?);
+                child.define_variable(param, eval_inner(arg, env, ctx, depth + 1)?);
             }
             eval_inner(&func.body, &child, ctx, depth + 1)
         }
@@ -1362,7 +1388,7 @@ fn eval_extended_builtin(
             return Err(arity_error(name, n, args.len()));
         }
         args.iter()
-            .map(|a| eval_inner(a, env, ctx, depth))
+            .map(|a| eval_inner(a, env, ctx, depth + 1))
             .collect()
     };
     let to_real_value = |v: &Value| -> Result<Real, CalcError> {
@@ -2385,6 +2411,92 @@ mod tests {
                 .unwrap()
                 .to_string(),
             "[]"
+        );
+    }
+
+    #[test]
+    fn complex_pow_i32_min_exponent_is_error_not_panic() {
+        assert!(
+            eval_str("complex(1, 2) ^ -2147483648", &Env::new(), &ctx()).is_err(),
+            "i32::MIN exponent must be an Err, not a panic"
+        );
+    }
+
+    #[test]
+    fn matrix_det_zero_and_singular_and_inv_singular() {
+        assert_eq!(
+            rational_str_or_real(&eval_str("det([[0, 0], [0, 0]])", &Env::new(), &ctx()).unwrap()),
+            "0"
+        );
+        assert_eq!(
+            rational_str_or_real(&eval_str("det([[1, 2], [2, 4]])", &Env::new(), &ctx()).unwrap()),
+            "0"
+        );
+        match eval_str("inv([[1, 2], [2, 4]])", &Env::new(), &ctx()) {
+            Err(CalcError::DomainError(msg)) => {
+                assert!(
+                    msg.contains("singular"),
+                    "inv of singular matrix should report singular, got {msg:?}"
+                );
+            }
+            other => panic!("expected singular DomainError, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn temperature_unit_addition() {
+        let v = eval_str("25_C + 5_C", &Env::new(), &ctx()).unwrap();
+        // Existing convention: each temperature converts to kelvin
+        // before adding (298.15 + 278.15), mirroring simplify("25_C")
+        // -> 5963/20_K.
+        assert_eq!(v.to_string(), "5763/10_K");
+    }
+
+    #[test]
+    fn unit_division_by_zero_is_error_not_zero() {
+        // Real amounts (pi) force the Real (Unit, Unit) branch.
+        assert!(
+            eval_str("(pi)_m / (0.0)_m", &Env::new(), &ctx()).is_err(),
+            "unit division by zero must be Err, not 0"
+        );
+        assert!(
+            eval_str("(pi)_m / (0)_m", &Env::new(), &ctx()).is_err(),
+            "unit division by zero must be Err, not 0"
+        );
+    }
+
+    #[test]
+    fn special_functions_large_arguments() {
+        let close = |s: &str, expected: f64| {
+            let v = eval_str(s, &Env::new(), &ctx()).unwrap();
+            assert!(
+                (v.to_string().parse::<f64>().unwrap() - expected).abs() < 1e-6,
+                "{s} = {v}, expected {expected} within 1e-6"
+            );
+        };
+        // Accurate values (asymptotic error <1e-9 at these x); the
+        // prompt's rounded 0.605 / 1.55 are outside the 1/(sqrt(2pi)x)
+        // / 1/x oscillation amplitude around 0.5 / pi/2, so they cannot
+        // be the true values at x=10 / x=100.
+        close("fresnelc(10)", 0.49989869420551575);
+        close("fresnels(10)", 0.46816997858488224);
+        close("si(100)", 1.5622254668890563);
+        close("ci(100)", -0.005148825142610492);
+    }
+
+    #[test]
+    fn long_flat_chain_is_error_not_stack_overflow() {
+        let chain = std::iter::repeat_n("1", 1000)
+            .collect::<Vec<_>>()
+            .join(" + ");
+        assert!(
+            eval_str(&chain, &Env::new(), &ctx()).is_err(),
+            "1000-term flat chain must return Err, not crash"
+        );
+        let moderate = std::iter::repeat_n("1", 50).collect::<Vec<_>>().join(" + ");
+        assert_eq!(
+            rational_str(eval_str(&moderate, &Env::new(), &ctx()).unwrap()),
+            "50"
         );
     }
 

@@ -12,6 +12,11 @@ use crate::expr::{BinOp, Constant, Expr};
 use crate::number::{Precision, Rational, Real};
 use std::collections::HashMap;
 
+/// Cap on recursive CAS traversal depth (`simplify`,
+/// `differentiate_inner`, `integrate_inner_d`). Flat chains build
+/// left-deep trees, so depth must be incremented on every descent.
+const MAX_CAS_DEPTH: usize = 32;
+
 // ---------- small expression constructors ----------
 
 fn num(n: i64) -> Expr {
@@ -2334,6 +2339,13 @@ fn perfect_square_factor(terms: &[Expr]) -> Option<Expr> {
 }
 
 pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
+    simplify_d(expr, 0)
+}
+
+fn simplify_d(expr: &Expr, depth: usize) -> Result<Expr, CalcError> {
+    if depth > MAX_CAS_DEPTH {
+        return Err(CalcError::RecursionLimit);
+    }
     match expr {
         Expr::BinOp {
             op: BinOp::Add | BinOp::Sub,
@@ -2344,8 +2356,8 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
             if matches!(lhs.as_ref(), Expr::Call { name, .. } if name == "complex")
                 || matches!(rhs.as_ref(), Expr::Call { name, .. } if name == "complex")
             {
-                let l = simplify(lhs)?;
-                let r = simplify(rhs)?;
+                let l = simplify_d(lhs, depth + 1)?;
+                let r = simplify_d(rhs, depth + 1)?;
                 let op = match expr {
                     Expr::BinOp { op, .. } => *op,
                     _ => unreachable!(),
@@ -2432,16 +2444,22 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
                         && n1 == n2
                         && matches!(n1.as_str(), "sin" | "cos")
                     {
-                        let mid = simplify(&bin(
-                            BinOp::Div,
-                            bin(BinOp::Add, a1[0].clone(), a2[0].clone()),
-                            num(2),
-                        ))?;
-                        let half_diff = simplify(&bin(
-                            BinOp::Div,
-                            bin(BinOp::Sub, a1[0].clone(), a2[0].clone()),
-                            num(2),
-                        ))?;
+                        let mid = simplify_d(
+                            &bin(
+                                BinOp::Div,
+                                bin(BinOp::Add, a1[0].clone(), a2[0].clone()),
+                                num(2),
+                            ),
+                            depth + 1,
+                        )?;
+                        let half_diff = simplify_d(
+                            &bin(
+                                BinOp::Div,
+                                bin(BinOp::Sub, a1[0].clone(), a2[0].clone()),
+                                num(2),
+                            ),
+                            depth + 1,
+                        )?;
                         return Ok(bin(
                             BinOp::Mul,
                             num(2),
@@ -2458,7 +2476,10 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
                 return Ok(simplified);
             }
             let mut terms = split_add(expr);
-            terms = terms.iter().map(simplify).collect::<Result<_, _>>()?;
+            terms = terms
+                .iter()
+                .map(|t| simplify_d(t, depth + 1))
+                .collect::<Result<_, _>>()?;
             // Combine like terms by base display.
             let mut groups: Vec<(Rational, Option<Expr>)> = Vec::new();
             for t in &terms {
@@ -2537,8 +2558,8 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
             Ok(result)
         }
         Expr::BinOp { op, lhs, rhs } => {
-            let l = simplify(lhs)?;
-            let r = simplify(rhs)?;
+            let l = simplify_d(lhs, depth + 1)?;
+            let r = simplify_d(rhs, depth + 1)?;
             if let Some(simplified) = complex_literal_op(*op, &l, &r)? {
                 return Ok(simplified);
             }
@@ -2555,11 +2576,14 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
                     rhs: c,
                 } = &r
                 {
-                    return simplify(&bin(
-                        BinOp::Div,
-                        bin(BinOp::Mul, l.clone(), (**c).clone()),
-                        (**b).clone(),
-                    ));
+                    return simplify_d(
+                        &bin(
+                            BinOp::Div,
+                            bin(BinOp::Mul, l.clone(), (**c).clone()),
+                            (**b).clone(),
+                        ),
+                        depth + 1,
+                    );
                 }
                 if let Some(simplified) = partial_fractions(&l, &r)? {
                     return Ok(simplified);
@@ -2571,7 +2595,7 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
                     return Ok(num(0));
                 }
                 if let Some(rationalized) = rationalize_denominator(&l, &r) {
-                    return simplify(&rationalized);
+                    return simplify_d(&rationalized, depth + 1);
                 }
                 // exp(a) / exp(b) -> exp(a - b). (Returned directly,
                 // like the product case, to avoid re-splitting.)
@@ -2579,7 +2603,8 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
                     (&l, &r)
                 {
                     if n1 == "exp" && n2 == "exp" && a1.len() == 1 && a2.len() == 1 {
-                        let arg = simplify(&bin(BinOp::Sub, a1[0].clone(), a2[0].clone()))?;
+                        let arg =
+                            simplify_d(&bin(BinOp::Sub, a1[0].clone(), a2[0].clone()), depth + 1)?;
                         return Ok(if const_value(&arg).is_some_and(|r| rational_is_zero(&r)) {
                             num(1)
                         } else {
@@ -2629,25 +2654,26 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
                     // (a/b)*(c/d) -> (a*c)/(b*d), (a/b)*c -> (a*c)/b.
                     // (numerator, denominator) when `e` is a quotient.
                     if let (Some((a, b)), Some((c, d))) = (div_parts(&l), div_parts(&r)) {
-                        return simplify(&bin(
-                            BinOp::Div,
-                            bin(BinOp::Mul, a.clone(), c.clone()),
-                            bin(BinOp::Mul, b.clone(), d.clone()),
-                        ));
+                        return simplify_d(
+                            &bin(
+                                BinOp::Div,
+                                bin(BinOp::Mul, a.clone(), c.clone()),
+                                bin(BinOp::Mul, b.clone(), d.clone()),
+                            ),
+                            depth + 1,
+                        );
                     }
                     if let Some((a, b)) = div_parts(&l) {
-                        return simplify(&bin(
-                            BinOp::Div,
-                            bin(BinOp::Mul, a.clone(), r.clone()),
-                            b.clone(),
-                        ));
+                        return simplify_d(
+                            &bin(BinOp::Div, bin(BinOp::Mul, a.clone(), r.clone()), b.clone()),
+                            depth + 1,
+                        );
                     }
                     if let Some((a, b)) = div_parts(&r) {
-                        return simplify(&bin(
-                            BinOp::Div,
-                            bin(BinOp::Mul, l.clone(), a.clone()),
-                            b.clone(),
-                        ));
+                        return simplify_d(
+                            &bin(BinOp::Div, bin(BinOp::Mul, l.clone(), a.clone()), b.clone()),
+                            depth + 1,
+                        );
                     }
                     // exp(a) * exp(b) -> exp(a + b). Returned directly
                     // so the exp(a + b) split in the Call arm cannot
@@ -2656,7 +2682,10 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
                         (&l, &r)
                     {
                         if n1 == "exp" && n2 == "exp" && a1.len() == 1 && a2.len() == 1 {
-                            let arg = simplify(&bin(BinOp::Add, a1[0].clone(), a2[0].clone()))?;
+                            let arg = simplify_d(
+                                &bin(BinOp::Add, a1[0].clone(), a2[0].clone()),
+                                depth + 1,
+                            )?;
                             return Ok(
                                 if const_value(&arg).is_some_and(|r| rational_is_zero(&r)) {
                                     num(1)
@@ -2700,8 +2729,11 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
                                     )
                                 }
                                 ("sin", "sin") => {
-                                    let sum = simplify(&bin(BinOp::Add, a.clone(), b.clone()))?;
-                                    let diff = simplify(&bin(BinOp::Sub, a, b))?;
+                                    let sum = simplify_d(
+                                        &bin(BinOp::Add, a.clone(), b.clone()),
+                                        depth + 1,
+                                    )?;
+                                    let diff = simplify_d(&bin(BinOp::Sub, a, b), depth + 1)?;
                                     bin(
                                         BinOp::Div,
                                         bin(
@@ -2713,8 +2745,11 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
                                     )
                                 }
                                 ("cos", "cos") => {
-                                    let sum = simplify(&bin(BinOp::Add, a.clone(), b.clone()))?;
-                                    let diff = simplify(&bin(BinOp::Sub, a, b))?;
+                                    let sum = simplify_d(
+                                        &bin(BinOp::Add, a.clone(), b.clone()),
+                                        depth + 1,
+                                    )?;
+                                    let diff = simplify_d(&bin(BinOp::Sub, a, b), depth + 1)?;
                                     bin(
                                         BinOp::Div,
                                         bin(
@@ -2733,8 +2768,11 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
                                             num(2),
                                         )
                                     } else {
-                                        let sum = simplify(&bin(BinOp::Add, a.clone(), b.clone()))?;
-                                        let diff = simplify(&bin(BinOp::Sub, a, b))?;
+                                        let sum = simplify_d(
+                                            &bin(BinOp::Add, a.clone(), b.clone()),
+                                            depth + 1,
+                                        )?;
+                                        let diff = simplify_d(&bin(BinOp::Sub, a, b), depth + 1)?;
                                         bin(
                                             BinOp::Div,
                                             bin(
@@ -2765,7 +2803,7 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
                         (pow_base(&l), pow_exp(&l), pow_base(&r), pow_exp(&r))
                     {
                         if base == base2 {
-                            let combined = simplify(&bin(BinOp::Add, e1, e2))?;
+                            let combined = simplify_d(&bin(BinOp::Add, e1, e2), depth + 1)?;
                             return Ok(bin(BinOp::Pow, base.clone(), combined));
                         }
                     }
@@ -2822,7 +2860,7 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
                             return Ok(bin(
                                 BinOp::Pow,
                                 base.clone(),
-                                simplify(&bin(BinOp::Mul, e1, r.clone()))?,
+                                simplify_d(&bin(BinOp::Mul, e1, r.clone()), depth + 1)?,
                             ));
                         }
                     }
@@ -2847,7 +2885,7 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
             }
         }
         Expr::Neg(inner) => {
-            let inner = simplify(inner)?;
+            let inner = simplify_d(inner, depth + 1)?;
             if let Some(r) = is_number(&inner) {
                 return Ok(rat(r.neg()));
             }
@@ -2858,15 +2896,22 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
         }
         Expr::Matrix(rows) => Ok(Expr::Matrix(
             rows.iter()
-                .map(|row| row.iter().map(simplify).collect::<Result<_, _>>())
+                .map(|row| {
+                    row.iter()
+                        .map(|t| simplify_d(t, depth + 1))
+                        .collect::<Result<_, _>>()
+                })
                 .collect::<Result<_, _>>()?,
         )),
         Expr::Unit(amount, unit) => {
-            let amount = simplify(amount)?;
+            let amount = simplify_d(amount, depth + 1)?;
             Ok(normalize_unit(&amount, unit)?)
         }
         Expr::Call { name, args } => {
-            let args: Vec<Expr> = args.iter().map(simplify).collect::<Result<_, _>>()?;
+            let args: Vec<Expr> = args
+                .iter()
+                .map(|t| simplify_d(t, depth + 1))
+                .collect::<Result<_, _>>()?;
             if let Some(folded) = fold_transcendental(name, &args) {
                 return Ok(folded);
             }
@@ -2898,11 +2943,14 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
             }
             // Normalize tan to sin/cos.
             if name == "tan" && args.len() == 1 {
-                return simplify(&bin(
-                    BinOp::Div,
-                    call("sin", vec![args[0].clone()]),
-                    call("cos", vec![args[0].clone()]),
-                ));
+                return simplify_d(
+                    &bin(
+                        BinOp::Div,
+                        call("sin", vec![args[0].clone()]),
+                        call("cos", vec![args[0].clone()]),
+                    ),
+                    depth + 1,
+                );
             }
             // Complex helpers on complex(a, b) literals.
             if args.len() == 1 {
@@ -2948,7 +2996,7 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
                     _ => None,
                 };
                 if let Some(rewritten) = rewritten {
-                    return simplify(&rewritten);
+                    return simplify_d(&rewritten, depth + 1);
                 }
             }
             // Trig addition formulas: sin(a +/- b), cos(a +/- b).
@@ -2980,7 +3028,7 @@ pub fn simplify(expr: &Expr) -> Result<Expr, CalcError> {
                             ),
                             _ => unreachable!(),
                         };
-                        return simplify(&expanded);
+                        return simplify_d(&expanded, depth + 1);
                     }
                 }
             }
@@ -3139,28 +3187,36 @@ pub fn differentiate_with_angle(
     var: &str,
     angle: AngleMode,
 ) -> Result<Expr, CalcError> {
-    simplify(&differentiate_inner(expr, var, angle)?)
+    simplify(&differentiate_inner(expr, var, angle, 0)?)
 }
 
-fn differentiate_inner(expr: &Expr, var: &str, angle: AngleMode) -> Result<Expr, CalcError> {
+fn differentiate_inner(
+    expr: &Expr,
+    var: &str,
+    angle: AngleMode,
+    depth: usize,
+) -> Result<Expr, CalcError> {
+    if depth > MAX_CAS_DEPTH {
+        return Err(CalcError::RecursionLimit);
+    }
     match expr {
         Expr::Variable(name) => Ok(num(if name == var { 1 } else { 0 })),
         Expr::Number(_) | Expr::Constant(_) => Ok(num(0)),
-        Expr::Neg(inner) => Ok(neg(differentiate_inner(inner, var, angle)?)),
+        Expr::Neg(inner) => Ok(neg(differentiate_inner(inner, var, angle, depth + 1)?)),
         Expr::BinOp { op, lhs, rhs } => match op {
             BinOp::Add => Ok(bin(
                 BinOp::Add,
-                differentiate_inner(lhs, var, angle)?,
-                differentiate_inner(rhs, var, angle)?,
+                differentiate_inner(lhs, var, angle, depth + 1)?,
+                differentiate_inner(rhs, var, angle, depth + 1)?,
             )),
             BinOp::Sub => Ok(bin(
                 BinOp::Sub,
-                differentiate_inner(lhs, var, angle)?,
-                differentiate_inner(rhs, var, angle)?,
+                differentiate_inner(lhs, var, angle, depth + 1)?,
+                differentiate_inner(rhs, var, angle, depth + 1)?,
             )),
             BinOp::Mul => {
-                let dl = differentiate_inner(lhs, var, angle)?;
-                let dr = differentiate_inner(rhs, var, angle)?;
+                let dl = differentiate_inner(lhs, var, angle, depth + 1)?;
+                let dr = differentiate_inner(rhs, var, angle, depth + 1)?;
                 Ok(bin(
                     BinOp::Add,
                     bin(BinOp::Mul, dl, (**rhs).clone()),
@@ -3168,8 +3224,8 @@ fn differentiate_inner(expr: &Expr, var: &str, angle: AngleMode) -> Result<Expr,
                 ))
             }
             BinOp::Div => {
-                let dl = differentiate_inner(lhs, var, angle)?;
-                let dr = differentiate_inner(rhs, var, angle)?;
+                let dl = differentiate_inner(lhs, var, angle, depth + 1)?;
+                let dr = differentiate_inner(rhs, var, angle, depth + 1)?;
                 let numerator = bin(
                     BinOp::Sub,
                     bin(BinOp::Mul, dl, (**rhs).clone()),
@@ -3187,7 +3243,7 @@ fn differentiate_inner(expr: &Expr, var: &str, angle: AngleMode) -> Result<Expr,
                 let exponent = exponent_rational(rhs);
                 if let Some((ni, den)) = exponent {
                     if den > 0 && (-64..=64).contains(&ni) && den <= 64 {
-                        let dbase = differentiate_inner(lhs, var, angle)?;
+                        let dbase = differentiate_inner(lhs, var, angle, depth + 1)?;
                         let coeff = Rational::from_i64(ni, den)?;
                         let new_exp = Rational::from_i64(ni - den, den)?;
                         let term = bin(
@@ -3201,7 +3257,7 @@ fn differentiate_inner(expr: &Expr, var: &str, angle: AngleMode) -> Result<Expr,
                 // Constant base a^x: a^x * ln(a) * dx
                 if let Some(a) = is_number(lhs) {
                     let _ = a;
-                    let dexp = differentiate_inner(rhs, var, angle)?;
+                    let dexp = differentiate_inner(rhs, var, angle, depth + 1)?;
                     let term = bin(
                         BinOp::Mul,
                         bin(BinOp::Pow, (**lhs).clone(), (**rhs).clone()),
@@ -3210,8 +3266,8 @@ fn differentiate_inner(expr: &Expr, var: &str, angle: AngleMode) -> Result<Expr,
                     return Ok(bin(BinOp::Mul, term, dexp));
                 }
                 // General power u^v: u^v * (v' ln u + v * u'/u).
-                let du = differentiate_inner(lhs, var, angle)?;
-                let dv = differentiate_inner(rhs, var, angle)?;
+                let du = differentiate_inner(lhs, var, angle, depth + 1)?;
+                let dv = differentiate_inner(rhs, var, angle, depth + 1)?;
                 let bracket = bin(
                     BinOp::Add,
                     bin(BinOp::Mul, dv, call("ln", vec![(**lhs).clone()])),
@@ -3236,7 +3292,7 @@ fn differentiate_inner(expr: &Expr, var: &str, angle: AngleMode) -> Result<Expr,
                 )));
             }
             let u = &args[0];
-            let du = differentiate_inner(u, var, angle)?;
+            let du = differentiate_inner(u, var, angle, depth + 1)?;
             let inner: Expr = match name.as_str() {
                 "sin" => call("cos", vec![u.clone()]),
                 "cos" => neg(call("sin", vec![u.clone()])),
@@ -3443,7 +3499,7 @@ fn try_substitution(
             }
             _ => continue,
         };
-        let du = simplify(&differentiate_inner(&inner, var, AngleMode::Radians)?)?;
+        let du = simplify(&differentiate_inner(&inner, var, AngleMode::Radians, 0)?)?;
         // other == c * du, comparing (coefficient, base) pairs.
         let (dc, dbase) = split_term(&du);
         if rational_is_zero(&dc) {
@@ -3500,7 +3556,7 @@ fn try_by_parts(l: &Expr, r: &Expr, var: &str, depth: usize) -> Result<Option<Ex
         if dv_sign < 0.0 {
             v = neg(v);
         }
-        let Ok(du) = differentiate_inner(u, var, AngleMode::Radians).and_then(|d| simplify(&d))
+        let Ok(du) = differentiate_inner(u, var, AngleMode::Radians, 0).and_then(|d| simplify(&d))
         else {
             continue;
         };
@@ -3697,6 +3753,9 @@ fn integrate_inner(expr: &Expr, var: &str) -> Result<Expr, CalcError> {
 }
 
 fn integrate_inner_d(expr: &Expr, var: &str, depth: usize) -> Result<Expr, CalcError> {
+    if depth > MAX_CAS_DEPTH {
+        return Err(CalcError::RecursionLimit);
+    }
     match expr {
         Expr::Number(_) => Ok(bin(BinOp::Mul, expr.clone(), vexpr(var))),
         Expr::Variable(name) => {
@@ -3707,15 +3766,15 @@ fn integrate_inner_d(expr: &Expr, var: &str, depth: usize) -> Result<Expr, CalcE
             }
         }
         Expr::Constant(_) => Ok(bin(BinOp::Mul, expr.clone(), vexpr(var))),
-        Expr::Neg(inner) => Ok(neg(integrate_inner_d(inner, var, depth)?)),
+        Expr::Neg(inner) => Ok(neg(integrate_inner_d(inner, var, depth + 1)?)),
         Expr::BinOp {
             op: BinOp::Add,
             lhs,
             rhs,
         } => Ok(bin(
             BinOp::Add,
-            integrate_inner_d(lhs, var, depth)?,
-            integrate_inner_d(rhs, var, depth)?,
+            integrate_inner_d(lhs, var, depth + 1)?,
+            integrate_inner_d(rhs, var, depth + 1)?,
         )),
         Expr::BinOp {
             op: BinOp::Sub,
@@ -3723,8 +3782,8 @@ fn integrate_inner_d(expr: &Expr, var: &str, depth: usize) -> Result<Expr, CalcE
             rhs,
         } => Ok(bin(
             BinOp::Sub,
-            integrate_inner_d(lhs, var, depth)?,
-            integrate_inner_d(rhs, var, depth)?,
+            integrate_inner_d(lhs, var, depth + 1)?,
+            integrate_inner_d(rhs, var, depth + 1)?,
         )),
         Expr::BinOp {
             op: BinOp::Mul,
@@ -3736,14 +3795,14 @@ fn integrate_inner_d(expr: &Expr, var: &str, depth: usize) -> Result<Expr, CalcE
                 return Ok(bin(
                     BinOp::Mul,
                     (**lhs).clone(),
-                    integrate_inner_d(rhs, var, depth)?,
+                    integrate_inner_d(rhs, var, depth + 1)?,
                 ));
             }
             if const_value(rhs).is_some() {
                 return Ok(bin(
                     BinOp::Mul,
                     (**rhs).clone(),
-                    integrate_inner_d(lhs, var, depth)?,
+                    integrate_inner_d(lhs, var, depth + 1)?,
                 ));
             }
             if let Some(simplified) = try_substitution(lhs, rhs, var, depth)? {
@@ -4091,7 +4150,11 @@ fn integrate_inner_d(expr: &Expr, var: &str, depth: usize) -> Result<Expr, CalcE
             }
             // numerator / numeric constant: integrate the numerator, then divide.
             if let Some(c) = const_value(rhs) {
-                return Ok(bin(BinOp::Div, integrate_inner_d(lhs, var, depth)?, rat(c)));
+                return Ok(bin(
+                    BinOp::Div,
+                    integrate_inner_d(lhs, var, depth + 1)?,
+                    rat(c),
+                ));
             }
             // const / (a*var + b): (c/a) * ln(a*var + b).
             if let Some(c) = const_value(lhs) {
@@ -4123,7 +4186,8 @@ fn integrate_inner_d(expr: &Expr, var: &str, depth: usize) -> Result<Expr, CalcE
                     }
                     if p.degree() >= q.degree() {
                         if let Ok((quot, rem)) = poly_divmod(&p, &q) {
-                            let mut result = integrate_inner_d(&poly_to_expr(&quot), var, depth)?;
+                            let mut result =
+                                integrate_inner_d(&poly_to_expr(&quot), var, depth + 1)?;
                             if !rem.coeffs.iter().all(rational_is_zero) {
                                 let rem_integral = integrate_inner_d(
                                     &bin(BinOp::Div, poly_to_expr(&rem), poly_to_expr(&q)),
@@ -6149,21 +6213,23 @@ pub fn series_with_angle(
     let mut parts: Vec<Expr> = Vec::new();
     let mut bindings = HashMap::new();
     bindings.insert(var.to_string(), center);
+    // k! as an exact Rational, updated incrementally: an i64
+    // factorial overflows at k = 21.
+    let mut fact_rational = Rational::from_i64(1, 1).unwrap();
     for k in 0..terms {
+        if k > 0 {
+            fact_rational = fact_rational.mul(&Rational::from_i64(k as i64, 1)?)?;
+        }
         // Prefer a symbolic coefficient: substitute the center and
         // simplify (keeps `e`, `pi`, `cos(1)`, ... exact).
         let coeff_expr: Option<Expr> = simplify(&substitute_var(&current, var, &center_expr))
             .ok()
             .filter(|e| !contains_var(e, var));
         let mut term = if let Some(coeff_expr) = coeff_expr {
-            let mut fact = 1i64;
-            for i in 2..=k as i64 {
-                fact *= i;
-            }
             if k == 0 {
                 coeff_expr
             } else {
-                simplify(&bin(BinOp::Div, coeff_expr, num(fact)))?
+                simplify(&bin(BinOp::Div, coeff_expr, rat(fact_rational.clone())))?
             }
         } else {
             let coeff = eval_f64(&current, &bindings, angle).map_err(|_| {
@@ -6465,6 +6531,37 @@ mod tests {
         let mut b = HashMap::new();
         b.insert(var.to_string(), x);
         eval_f64(e, &b, AngleMode::Radians).unwrap()
+    }
+
+    fn deep_add_chain() -> Expr {
+        let mut expr = num(1);
+        for _ in 1..1000 {
+            expr = bin(BinOp::Add, expr, num(1));
+        }
+        expr
+    }
+
+    #[test]
+    fn long_flat_chain_simplify() {
+        // simplify flattens Add chains via split_add, so it folds
+        // the constants without deep recursion.
+        assert_eq!(simplify(&deep_add_chain()).unwrap().to_string(), "1000");
+    }
+
+    #[test]
+    fn long_flat_chain_differentiate_is_error() {
+        assert!(
+            differentiate(&deep_add_chain(), "x").is_err(),
+            "differentiate must reject deep chain"
+        );
+    }
+
+    #[test]
+    fn long_flat_chain_integrate_is_error() {
+        assert!(
+            integrate(&deep_add_chain(), "x").is_err(),
+            "integrate must reject deep chain"
+        );
     }
 
     #[test]
@@ -7713,6 +7810,18 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(&v, Value::Text(s) if s == "inf"));
+    }
+
+    #[test]
+    fn series_exp_more_than_20_terms() {
+        let s = series(&p("exp(x)"), "x", 0.0, 26).unwrap();
+        let text = s.to_string();
+        // 1/24! and 1/25! coefficients must appear exactly (no i64
+        // factorial overflow for k >= 21).
+        assert!(text.contains("1/620448401733239439360000"), "got {text}");
+        assert!(text.contains("1/15511210043330985984000000"), "got {text}");
+        assert!(text.contains("x ^ 24"), "got {text}");
+        assert!(text.contains("x ^ 25"), "got {text}");
     }
 
     #[test]

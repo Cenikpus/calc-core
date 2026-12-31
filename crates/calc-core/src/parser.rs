@@ -416,11 +416,50 @@ impl Parser {
     }
 }
 
+/// Cap on total AST depth. The `MAX_PARSE_DEPTH` guard only limits
+/// nesting through `parse_unary`; a flat chain `1 + 1 + ...` builds a
+/// left-deep tree whose depth grows with the number of terms, so a
+/// post-parse iterative depth check is needed to stop evaluation /
+/// CAS traversals overflowing the stack on such trees.
+const MAX_AST_DEPTH: usize = 64;
+
+fn check_ast_depth(expr: &Expr) -> Result<(), CalcError> {
+    let mut stack: Vec<(&Expr, usize)> = vec![(expr, 0)];
+    while let Some((node, depth)) = stack.pop() {
+        if depth > MAX_AST_DEPTH {
+            return Err(parse_error(0, "expression too deep"));
+        }
+        match node {
+            Expr::Neg(inner) => stack.push((inner, depth + 1)),
+            Expr::BinOp { lhs, rhs, .. } => {
+                stack.push((lhs, depth + 1));
+                stack.push((rhs, depth + 1));
+            }
+            Expr::Call { args, .. } => {
+                for arg in args {
+                    stack.push((arg, depth + 1));
+                }
+            }
+            Expr::Matrix(rows) => {
+                for row in rows {
+                    for cell in row {
+                        stack.push((cell, depth + 1));
+                    }
+                }
+            }
+            Expr::Unit(amount, _) => stack.push((amount, depth + 1)),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Parse an algebraic expression into an `Expr`.
 pub fn parse(input: &str) -> Result<Expr, CalcError> {
     let mut parser = Parser::new(tokenize(input)?, input.len());
     let expr = parser.parse_expr()?;
     parser.expect_eof()?;
+    check_ast_depth(&expr)?;
     Ok(expr)
 }
 
@@ -460,6 +499,7 @@ pub fn parse_function_definition(input: &str) -> Result<UserFunction, CalcError>
     parser.expect(&Token::Eq, "'='")?;
     let body = parser.parse_expr()?;
     parser.expect_eof()?;
+    check_ast_depth(&body)?;
     Ok(UserFunction { name, params, body })
 }
 

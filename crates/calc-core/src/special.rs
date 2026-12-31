@@ -201,7 +201,49 @@ pub fn erfi_real(x: &Real, prec: Precision) -> Result<Real, CalcError> {
 // ---------- Fresnel integrals ----------
 // C(x) = int_0^x cos(pi t^2 / 2) dt, S(x) = int_0^x sin(pi t^2 / 2) dt.
 
+/// Asymptotic expansion for `x > 0`: with `z = pi x^2 / 2`,
+/// `C(x) = 1/2 - Re(I)/sqrt(2 pi)` and `S(x) = 1/2 - Im(I)/sqrt(2 pi)`
+/// where `I = int_z^inf e^{iu} u^{-1/2} du` expands as
+/// `e^{iz} sum_n c_n z^{-n-1/2}`, `c_0 = i`, `c_{n+1} = -i (2n+1)/2 c_n`.
+/// Terms eventually grow (divergent series), so stop at optimal
+/// truncation (first increase in term magnitude).
+fn fresnel_asymptotic_f64(ax: f64) -> (f64, f64) {
+    let z = std::f64::consts::PI * ax * ax / 2.0;
+    let (sin_z, cos_z) = z.sin_cos();
+    let mut cre = 0.0f64;
+    let mut cim = 1.0f64;
+    let mut pow_z = 1.0 / z.sqrt();
+    let mut re = 0.0f64;
+    let mut im = 0.0f64;
+    let mut prev_mag: Option<f64> = None;
+    for n in 0..100 {
+        let mag = cre.abs().max(cim.abs()) * pow_z;
+        if let Some(prev) = prev_mag {
+            if mag > prev {
+                break;
+            }
+        }
+        re += (cre * cos_z - cim * sin_z) * pow_z;
+        im += (cre * sin_z + cim * cos_z) * pow_z;
+        if mag < 1e-17 {
+            break;
+        }
+        prev_mag = Some(mag);
+        let factor = (2 * n + 1) as f64 / 2.0;
+        let next_cre = cim * factor;
+        let next_cim = -cre * factor;
+        cre = next_cre;
+        cim = next_cim;
+        pow_z /= z;
+    }
+    let scale = 1.0 / (2.0 * std::f64::consts::PI).sqrt();
+    (0.5 - scale * re, 0.5 - scale * im)
+}
+
 pub fn fresnelc_f64(x: f64) -> f64 {
+    if x.abs() >= 3.0 {
+        return x.signum() * fresnel_asymptotic_f64(x.abs()).0;
+    }
     let mut sum = x;
     let mut term = x;
     let factor = -(std::f64::consts::PI / 2.0).powi(2) * x.powi(4);
@@ -217,6 +259,9 @@ pub fn fresnelc_f64(x: f64) -> f64 {
 }
 
 pub fn fresnels_f64(x: f64) -> f64 {
+    if x.abs() >= 3.0 {
+        return x.signum() * fresnel_asymptotic_f64(x.abs()).1;
+    }
     let mut term = std::f64::consts::PI / 2.0 * x.powi(3) / 3.0;
     let mut sum = term;
     let factor = -(std::f64::consts::PI / 2.0).powi(2) * x.powi(4);
@@ -231,7 +276,60 @@ pub fn fresnels_f64(x: f64) -> f64 {
     sum
 }
 
+fn fresnel_asymptotic_real(ax: &Real, prec: Precision) -> Result<(Real, Real), CalcError> {
+    let z = pi_real(prec)?
+        .mul(&ax.mul(ax, prec)?, prec)?
+        .div(&int_real(2, prec), prec)?;
+    let cos_z = z.cos(prec)?;
+    let sin_z = z.sin(prec)?;
+    let mut cre = int_real(0, prec);
+    let mut cim = int_real(1, prec);
+    let mut pow_z = int_real(1, prec).div(&z.sqrt(prec)?, prec)?;
+    let mut re = int_real(0, prec);
+    let mut im = int_real(0, prec);
+    let mut prev_mag: Option<f64> = None;
+    for n in 0..100 {
+        let mag = cre.to_f64_lossy().abs().max(cim.to_f64_lossy().abs()) * pow_z.to_f64_lossy();
+        if let Some(prev) = prev_mag {
+            if mag > prev {
+                break;
+            }
+        }
+        let term_re = cre.mul(&cos_z, prec)?.sub(&cim.mul(&sin_z, prec)?, prec)?;
+        let term_im = cre.mul(&sin_z, prec)?.add(&cim.mul(&cos_z, prec)?, prec)?;
+        re = re.add(&term_re.mul(&pow_z, prec)?, prec)?;
+        im = im.add(&term_im.mul(&pow_z, prec)?, prec)?;
+        if mag < 1e-28 {
+            break;
+        }
+        prev_mag = Some(mag);
+        let factor = int_real(2 * n + 1, prec).div(&int_real(2, prec), prec)?;
+        let next_cre = cim.mul(&factor, prec)?;
+        let next_cim = cre.neg(prec)?.mul(&factor, prec)?;
+        cre = next_cre;
+        cim = next_cim;
+        pow_z = pow_z.div(&z, prec)?;
+    }
+    let scale = int_real(1, prec).div(
+        &pi_real(prec)?.mul(&int_real(2, prec), prec)?.sqrt(prec)?,
+        prec,
+    )?;
+    let half = int_real(1, prec).div(&int_real(2, prec), prec)?;
+    Ok((
+        half.sub(&scale.mul(&re, prec)?, prec)?,
+        half.sub(&scale.mul(&im, prec)?, prec)?,
+    ))
+}
+
 pub fn fresnelc_real(x: &Real, prec: Precision) -> Result<Real, CalcError> {
+    if x.to_f64_lossy().abs() >= 3.0 {
+        let (c, _) = fresnel_asymptotic_real(&x.abs(), prec)?;
+        return if x.to_f64_lossy() < 0.0 {
+            c.neg(prec)
+        } else {
+            Ok(c)
+        };
+    }
     let half_pi = pi_real(prec)?.div(&int_real(2, prec), prec)?;
     let factor = half_pi
         .mul(&half_pi, prec)?
@@ -258,6 +356,14 @@ pub fn fresnelc_real(x: &Real, prec: Precision) -> Result<Real, CalcError> {
 }
 
 pub fn fresnels_real(x: &Real, prec: Precision) -> Result<Real, CalcError> {
+    if x.to_f64_lossy().abs() >= 3.0 {
+        let (_, s) = fresnel_asymptotic_real(&x.abs(), prec)?;
+        return if x.to_f64_lossy() < 0.0 {
+            s.neg(prec)
+        } else {
+            Ok(s)
+        };
+    }
     let half_pi = pi_real(prec)?.div(&int_real(2, prec), prec)?;
     let mut term = half_pi
         .mul(&x.pow(&int_real(3, prec), prec)?, prec)?
@@ -375,9 +481,47 @@ pub fn ei_real(x: &Real, prec: Precision) -> Result<Real, CalcError> {
 
 // ---------- Si / Ci ----------
 
+/// Asymptotic expansion for `x > 0`: `Si(x) = pi/2 - Im(I)`,
+/// `Ci(x) = -Re(I)` where `I = int_x^inf e^{it} t^{-1} dt` expands as
+/// `e^{ix} sum_n c_n x^{-1-n}`, `c_0 = i`, `c_{n+1} = -i (n+1) c_n`.
+/// Optimal truncation as in the Fresnel case.
+fn si_ci_asymptotic_f64(ax: f64) -> (f64, f64) {
+    let (sin_x, cos_x) = ax.sin_cos();
+    let mut cre = 0.0f64;
+    let mut cim = 1.0f64;
+    let mut pow_x = 1.0 / ax;
+    let mut re = 0.0f64;
+    let mut im = 0.0f64;
+    let mut prev_mag: Option<f64> = None;
+    for n in 0..100 {
+        let mag = cre.abs().max(cim.abs()) * pow_x;
+        if let Some(prev) = prev_mag {
+            if mag > prev {
+                break;
+            }
+        }
+        re += (cre * cos_x - cim * sin_x) * pow_x;
+        im += (cre * sin_x + cim * cos_x) * pow_x;
+        if mag < 1e-17 {
+            break;
+        }
+        prev_mag = Some(mag);
+        let factor = (n + 1) as f64;
+        let next_cre = cim * factor;
+        let next_cim = -cre * factor;
+        cre = next_cre;
+        cim = next_cim;
+        pow_x /= ax;
+    }
+    (std::f64::consts::PI / 2.0 - im, -re)
+}
+
 pub fn si_f64(x: f64) -> f64 {
     if x == 0.0 {
         return 0.0;
+    }
+    if x.abs() >= 10.0 {
+        return x.signum() * si_ci_asymptotic_f64(x.abs()).0;
     }
     let mut sum = x;
     let mut term = x;
@@ -398,6 +542,9 @@ pub fn ci_f64(x: f64) -> Result<f64, CalcError> {
             "Ci of non-positive value".to_string(),
         ));
     }
+    if x >= 10.0 {
+        return Ok(si_ci_asymptotic_f64(x).1);
+    }
     let mut sum = std::f64::consts::EULER_GAMMA + x.ln();
     let mut term = -x * x / 4.0;
     sum += term;
@@ -412,7 +559,54 @@ pub fn ci_f64(x: f64) -> Result<f64, CalcError> {
     Ok(sum)
 }
 
+fn si_ci_asymptotic_real(ax: &Real, prec: Precision) -> Result<(Real, Real), CalcError> {
+    let cos_x = ax.cos(prec)?;
+    let sin_x = ax.sin(prec)?;
+    let mut cre = int_real(0, prec);
+    let mut cim = int_real(1, prec);
+    let mut pow_x = int_real(1, prec).div(ax, prec)?;
+    let mut re = int_real(0, prec);
+    let mut im = int_real(0, prec);
+    let mut prev_mag: Option<f64> = None;
+    for n in 0..100 {
+        let mag = cre.to_f64_lossy().abs().max(cim.to_f64_lossy().abs()) * pow_x.to_f64_lossy();
+        if let Some(prev) = prev_mag {
+            if mag > prev {
+                break;
+            }
+        }
+        let term_re = cre.mul(&cos_x, prec)?.sub(&cim.mul(&sin_x, prec)?, prec)?;
+        let term_im = cre.mul(&sin_x, prec)?.add(&cim.mul(&cos_x, prec)?, prec)?;
+        re = re.add(&term_re.mul(&pow_x, prec)?, prec)?;
+        im = im.add(&term_im.mul(&pow_x, prec)?, prec)?;
+        if mag < 1e-28 {
+            break;
+        }
+        prev_mag = Some(mag);
+        let factor = int_real(n + 1, prec);
+        let next_cre = cim.mul(&factor, prec)?;
+        let next_cim = cre.neg(prec)?.mul(&factor, prec)?;
+        cre = next_cre;
+        cim = next_cim;
+        pow_x = pow_x.div(ax, prec)?;
+    }
+    Ok((
+        pi_real(prec)?
+            .div(&int_real(2, prec), prec)?
+            .sub(&im, prec)?,
+        re.neg(prec)?,
+    ))
+}
+
 pub fn si_real(x: &Real, prec: Precision) -> Result<Real, CalcError> {
+    if x.to_f64_lossy().abs() >= 10.0 {
+        let (si, _) = si_ci_asymptotic_real(&x.abs(), prec)?;
+        return if x.to_f64_lossy() < 0.0 {
+            si.neg(prec)
+        } else {
+            Ok(si)
+        };
+    }
     let mut sum = x.clone();
     let mut term = x.clone();
     let x2 = x.mul(x, prec)?;
@@ -440,6 +634,9 @@ pub fn ci_real(x: &Real, prec: Precision) -> Result<Real, CalcError> {
         return Err(CalcError::DomainError(
             "Ci of non-positive value".to_string(),
         ));
+    }
+    if x.to_f64_lossy() >= 10.0 {
+        return Ok(si_ci_asymptotic_real(x, prec)?.1);
     }
     let mut sum = euler_gamma_real(prec)?.add(&x.ln(prec)?, prec)?;
     let mut term = x.mul(x, prec)?.neg(prec)?.div(&int_real(4, prec), prec)?;
@@ -695,4 +892,40 @@ pub fn digamma_real(x: &Real, prec: Precision) -> Result<Real, CalcError> {
             prec,
         )?;
     acc.add(&term, prec)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fresnel_large_argument_f64() {
+        assert!((fresnelc_f64(10.0) - 0.49989869420551575).abs() < 1e-9);
+        assert!((fresnels_f64(10.0) - 0.46816997858488224).abs() < 1e-9);
+        assert!((fresnelc_f64(-10.0) + 0.49989869420551575).abs() < 1e-9);
+        assert!((fresnels_f64(-10.0) + 0.46816997858488224).abs() < 1e-9);
+    }
+
+    #[test]
+    fn si_ci_large_argument_f64() {
+        assert!((si_f64(100.0) - 1.5622254668890563).abs() < 1e-9);
+        assert!((ci_f64(100.0).unwrap() + 0.005148825142610492).abs() < 1e-9);
+        assert!((si_f64(-100.0) + 1.5622254668890563).abs() < 1e-9);
+    }
+
+    #[test]
+    fn fresnel_si_ci_large_argument_real() {
+        let prec = Precision::DEFAULT;
+        let ten = Real::from_integer(10, prec);
+        let hundred = Real::from_integer(100, prec);
+        assert!(fresnelc_real(&ten, prec)
+            .unwrap()
+            .approx_eq(&Real::from_f64(0.49989869420551575, prec).unwrap(), 9));
+        assert!(si_real(&hundred, prec)
+            .unwrap()
+            .approx_eq(&Real::from_f64(1.5622254668890563, prec).unwrap(), 9));
+        assert!(ci_real(&hundred, prec)
+            .unwrap()
+            .approx_eq(&Real::from_f64(-0.005148825142610492, prec).unwrap(), 9));
+    }
 }

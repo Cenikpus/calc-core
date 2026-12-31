@@ -30,6 +30,19 @@ pub struct PlotEntry {
     pub expr: String,
 }
 
+/// Outcome of flushing the entry line into the stack.
+///
+/// `Plotted` (an `x`-expression was plotted and the entry restored)
+/// and `Failed` must not be treated as a successful push: callers
+/// that then operate on the stack top would act on a stale value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FlushOutcome {
+    Empty,
+    Evaluated,
+    Plotted,
+    Failed,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AlphaMode {
     #[default]
@@ -119,16 +132,16 @@ impl CalcApp {
         };
     }
 
-    fn flush_entry(&mut self) -> bool {
+    fn flush_entry(&mut self) -> FlushOutcome {
         if self.entry.trim().is_empty() {
-            return true;
+            return FlushOutcome::Empty;
         }
         let text = balance_parens(&std::mem::take(&mut self.entry));
         match self.calc.enter_expr(&text) {
             Ok(v) => {
                 self.history.push(format!("{text} = {v}"));
                 self.status = format!("{v}");
-                true
+                FlushOutcome::Evaluated
             }
             Err(e) => {
                 // An expression in x cannot be evaluated without a
@@ -150,14 +163,14 @@ impl CalcApp {
                             self.tab = Tab::Graph;
                             self.status = format!("Plotted {balanced}");
                             self.entry = text;
-                            return true;
+                            return FlushOutcome::Plotted;
                         }
                     }
                 }
                 // Never destroy the entry on an error.
                 self.entry = text;
                 self.status = format!("Error: {e}");
-                false
+                FlushOutcome::Failed
             }
         }
     }
@@ -232,7 +245,9 @@ impl CalcApp {
             KeyAction::Atan => self.entry.push_str("atan("),
             KeyAction::Pow10 => self.entry.push_str("10^("),
             KeyAction::X3 => {
-                if !self.entry.trim().is_empty() && !self.flush_entry() {
+                if !self.entry.trim().is_empty()
+                    && !matches!(self.flush_entry(), FlushOutcome::Evaluated)
+                {
                     return;
                 }
                 if self.calc.stack.is_empty() {
@@ -248,7 +263,9 @@ impl CalcApp {
                 }
             }
             KeyAction::Recip => {
-                if !self.entry.trim().is_empty() && !self.flush_entry() {
+                if !self.entry.trim().is_empty()
+                    && !matches!(self.flush_entry(), FlushOutcome::Evaluated)
+                {
                     return;
                 }
                 if self.calc.stack.is_empty() {
@@ -335,7 +352,9 @@ impl CalcApp {
             KeyAction::Acosh => self.entry.push_str("acosh("),
             KeyAction::Atanh => self.entry.push_str("atanh("),
             KeyAction::CubeRoot => {
-                if !self.entry.trim().is_empty() && !self.flush_entry() {
+                if !self.entry.trim().is_empty()
+                    && !matches!(self.flush_entry(), FlushOutcome::Evaluated)
+                {
                     return;
                 }
                 if self.calc.stack.is_empty() {
@@ -387,8 +406,10 @@ impl CalcApp {
             KeyAction::Exp => self.entry.push_str("exp("),
             KeyAction::Abs => self.entry.push_str("abs("),
             KeyAction::Sqrt => {
-                if !self.entry.trim().is_empty() {
-                    self.flush_entry();
+                if !self.entry.trim().is_empty()
+                    && !matches!(self.flush_entry(), FlushOutcome::Evaluated)
+                {
+                    return;
                 }
                 match self.calc.unary("sqrt") {
                     Ok(v) => self.status = format!("{v}"),
@@ -396,7 +417,9 @@ impl CalcApp {
                 }
             }
             KeyAction::X2 => {
-                if !self.entry.trim().is_empty() && !self.flush_entry() {
+                if !self.entry.trim().is_empty()
+                    && !matches!(self.flush_entry(), FlushOutcome::Evaluated)
+                {
                     return;
                 }
                 if self.calc.stack.is_empty() {
@@ -413,7 +436,10 @@ impl CalcApp {
             }
             KeyAction::Yx => {
                 // Entry is the exponent; stack top is the base.
-                if self.flush_entry() {
+                if matches!(
+                    self.flush_entry(),
+                    FlushOutcome::Empty | FlushOutcome::Evaluated
+                ) {
                     match self.calc.binary(BinOp::Pow) {
                         Ok(v) => self.status = format!("{v}"),
                         Err(e) => self.status = format!("Error: {e}"),
@@ -432,7 +458,10 @@ impl CalcApp {
                         BinOp::Div => '/',
                         BinOp::Pow => '^',
                     });
-                } else if self.flush_entry() {
+                } else if matches!(
+                    self.flush_entry(),
+                    FlushOutcome::Empty | FlushOutcome::Evaluated
+                ) {
                     match self.calc.binary(op) {
                         Ok(v) => self.status = format!("{v}"),
                         Err(e) => self.status = format!("Error: {e}"),
@@ -469,9 +498,12 @@ impl CalcApp {
                 self.mark_dirty();
             }
             KeyAction::RunProg => {
-                let name = std::mem::take(&mut self.entry);
-                match self.calc.run_program(name.trim()) {
-                    Ok(()) => self.status = "Program finished".to_string(),
+                let name = self.entry.trim().to_string();
+                match self.calc.run_program(&name) {
+                    Ok(()) => {
+                        self.entry.clear();
+                        self.status = "Program finished".to_string();
+                    }
                     Err(e) => self.status = format!("Error: {e}"),
                 }
                 self.mark_dirty();
@@ -492,10 +524,11 @@ impl CalcApp {
                 self.mark_dirty();
             }
             KeyAction::Recall => {
-                let name = std::mem::take(&mut self.entry);
-                match self.calc.env.lookup_variable(name.trim()) {
+                let name = self.entry.trim().to_string();
+                match self.calc.env.lookup_variable(&name) {
                     Ok(v) => {
                         self.calc.enter(v.clone());
+                        self.entry.clear();
                         self.status = format!("{v}");
                     }
                     Err(e) => self.status = format!("Error: {e}"),
@@ -1829,6 +1862,7 @@ impl CalcApp {
         let parsed = match parser::parse(&input) {
             Ok(e) => e,
             Err(e) => {
+                self.cas_result_expr = None;
                 self.cas_result = format!("Error: {e}");
                 self.status = format!("Error: {e}");
                 return;
@@ -2027,5 +2061,82 @@ mod tests {
         app.apply_key(KeyAction::Digit('4'));
         app.apply_key(KeyAction::Op(BinOp::Add));
         assert_eq!(app.status, "7");
+    }
+
+    #[test]
+    fn x2_after_plotting_does_not_modify_stack() {
+        let mut app = CalcApp::default();
+        app.apply_key(KeyAction::Digit('5'));
+        app.apply_key(KeyAction::Enter);
+        assert_eq!(app.calc.stack.len(), 1);
+        app.entry = "x^2".to_string();
+        app.apply_key(KeyAction::X2);
+        assert_eq!(app.plots.len(), 1);
+        assert_eq!(app.entry, "x^2");
+        assert_eq!(app.calc.stack.len(), 1);
+        assert_eq!(app.calc.stack[0].to_string(), "5");
+    }
+
+    #[test]
+    fn sqrt_after_plotting_does_not_modify_stack() {
+        let mut app = CalcApp::default();
+        app.apply_key(KeyAction::Digit('5'));
+        app.apply_key(KeyAction::Enter);
+        assert_eq!(app.calc.stack.len(), 1);
+        app.entry = "x^2".to_string();
+        app.apply_key(KeyAction::Sqrt);
+        assert_eq!(app.plots.len(), 1);
+        assert_eq!(app.entry, "x^2");
+        assert_eq!(app.calc.stack.len(), 1);
+        assert_eq!(app.calc.stack[0].to_string(), "5");
+    }
+
+    #[test]
+    fn runprog_unknown_program_preserves_entry() {
+        let mut app = CalcApp {
+            entry: "nosuchprog".to_string(),
+            ..Default::default()
+        };
+        app.apply_key(KeyAction::RunProg);
+        assert_eq!(app.entry, "nosuchprog");
+        assert!(app.status.starts_with("Error"));
+    }
+
+    #[test]
+    fn recall_undefined_variable_preserves_entry() {
+        let mut app = CalcApp {
+            entry: "undefined_var_xyz".to_string(),
+            ..Default::default()
+        };
+        app.apply_key(KeyAction::Recall);
+        assert_eq!(app.entry, "undefined_var_xyz");
+        assert!(app.status.starts_with("Error"));
+    }
+
+    #[test]
+    fn cas_parse_error_clears_stale_result_expr() {
+        let mut app = CalcApp {
+            entry: "5x^3".to_string(),
+            soft_menu: SoftMenu::Cas,
+            ..Default::default()
+        };
+        app.apply_soft(0);
+        assert!(app.cas_result_expr.is_some());
+        assert_eq!(app.cas_result, "15 * x ^ 2");
+        app.cas_input = "@".to_string();
+        app.cas_op(0);
+        assert!(app.cas_result_expr.is_none());
+        assert!(app.cas_result.starts_with("Error"));
+    }
+
+    #[test]
+    fn x2_squares_normal_numeric_entry() {
+        let mut app = CalcApp {
+            entry: "5".to_string(),
+            ..Default::default()
+        };
+        app.apply_key(KeyAction::X2);
+        assert_eq!(app.calc.stack.len(), 1);
+        assert_eq!(app.calc.stack[0].to_string(), "25");
     }
 }
