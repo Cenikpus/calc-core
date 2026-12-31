@@ -45,6 +45,26 @@ fn graph_cache_key(
     )
 }
 
+/// Full common name for a CONST soft-menu button, shown as a
+/// hover tooltip. `None` for non-constant labels.
+fn const_hover_text(label: &str) -> Option<&'static str> {
+    Some(match label {
+        "pi" => "π — pi",
+        "e" => "e — Euler's number",
+        "c" => "c — speed of light in vacuum",
+        "h" => "h — Planck constant",
+        "hbar" => "ħ — reduced Planck constant",
+        "G" => "G — gravitational constant",
+        "kB" => "kB — Boltzmann constant",
+        "qe" => "qe — elementary charge",
+        "NA" => "NA — Avogadro constant",
+        "eps0" => "ε₀ — vacuum permittivity",
+        "mu0" => "μ₀ — vacuum permeability",
+        "me" => "me — electron mass",
+        _ => return None,
+    })
+}
+
 /// Colour for the plot at `idx`, cycling the palette. Labels and
 /// curves must both use this so they always match.
 fn plot_color(idx: usize) -> egui::Color32 {
@@ -267,7 +287,13 @@ impl CalcApp {
             ui.horizontal(|ui| {
                 for (j, label) in group.iter().enumerate() {
                     let i = row * 6 + j;
-                    if ui.button(*label).clicked() {
+                    let response = ui.button(*label);
+                    if self.soft_menu == SoftMenu::Const {
+                        if let Some(tip) = const_hover_text(label) {
+                            response.on_hover_text(tip);
+                        }
+                    }
+                    if response.clicked() {
                         self.shift = ShiftMode::None;
                         self.apply_soft(i);
                     }
@@ -859,6 +885,18 @@ impl CalcApp {
 mod tests {
     use super::*;
     use calc_core::eval::Value;
+
+    #[test]
+    fn const_hover_text_covers_all_const_labels() {
+        for label in SoftMenu::Const.labels() {
+            assert!(
+                const_hover_text(label).is_some(),
+                "missing tooltip for {label}"
+            );
+        }
+        assert_eq!(const_hover_text("c"), Some("c — speed of light in vacuum"));
+        assert_eq!(const_hover_text("sin"), None);
+    }
 
     #[test]
     fn plot_color_cycles_palette() {
