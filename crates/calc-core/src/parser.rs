@@ -186,6 +186,9 @@ struct Parser {
     index: usize,
     end_pos: usize,
     depth: usize,
+    /// Inside a matrix row, juxtaposition separates elements instead
+    /// of meaning implicit multiplication, so commas are optional.
+    no_implicit_mul: bool,
 }
 
 impl Parser {
@@ -195,6 +198,7 @@ impl Parser {
             index: 0,
             end_pos,
             depth: 0,
+            no_implicit_mul: false,
         }
     }
 
@@ -273,7 +277,11 @@ impl Parser {
                 | Some(Token::Ident(_))
                 | Some(Token::LParen)
                 | Some(Token::LBracket)
-                | Some(Token::LBrace) => BinOp::Mul,
+                | Some(Token::LBrace)
+                    if !self.no_implicit_mul =>
+                {
+                    BinOp::Mul
+                }
                 _ => break,
             };
             let rhs = self.parse_unary()?;
@@ -323,6 +331,9 @@ impl Parser {
     // postfix := primary (juxtaposition is handled in parse_term)
     /// Matrix literal with rows delimited by `open`/`close`:
     /// `[[expr, ...], [expr, ...]]` or `{{expr, ...}, {expr, ...}}`.
+    /// Commas between elements and rows are optional: juxtaposition
+    /// separates elements (implicit multiplication is disabled while
+    /// parsing a row), and a row opening separates rows.
     fn parse_matrix(&mut self, open: Token, close: Token) -> Result<Expr, CalcError> {
         let (open_label, close_label) = match open {
             Token::LBracket => ("'[', ", "']'"),
@@ -331,24 +342,20 @@ impl Parser {
         let mut rows: Vec<Vec<Expr>> = Vec::new();
         loop {
             self.expect(&open, &format!("{open_label}starting matrix row"))?;
-            let mut row = Vec::new();
-            loop {
-                row.push(self.parse_expr()?);
-                match self.next() {
-                    Some((Token::Comma, _)) => {}
-                    Some(t) if t.0 == close => break,
-                    _ => {
-                        return Err(parse_error(
-                            self.peek_pos(),
-                            format!("expected ',' or {close_label} in matrix row"),
-                        ));
-                    }
+            let saved = self.no_implicit_mul;
+            self.no_implicit_mul = true;
+            let row_result = self.parse_matrix_row(close.clone(), close_label);
+            self.no_implicit_mul = saved;
+            rows.push(row_result?);
+            match self.peek_token() {
+                Some(Token::Comma) => {
+                    self.next();
                 }
-            }
-            rows.push(row);
-            match self.next() {
-                Some((Token::Comma, _)) => {}
-                Some(t) if t.0 == close => break,
+                Some(t) if *t == close => {
+                    self.next();
+                    break;
+                }
+                Some(Token::LBracket) | Some(Token::LBrace) => {}
                 _ => {
                     return Err(parse_error(
                         self.peek_pos(),
@@ -358,6 +365,41 @@ impl Parser {
             }
         }
         Ok(Expr::Matrix(rows))
+    }
+
+    /// One matrix row: comma-separated or juxtaposed elements up to
+    /// `close`. Caller has set `no_implicit_mul`.
+    fn parse_matrix_row(
+        &mut self,
+        close: Token,
+        close_label: &str,
+    ) -> Result<Vec<Expr>, CalcError> {
+        let mut row = Vec::new();
+        loop {
+            row.push(self.parse_expr()?);
+            match self.peek_token() {
+                Some(Token::Comma) => {
+                    self.next();
+                }
+                Some(t) if *t == close => {
+                    self.next();
+                    break;
+                }
+                Some(Token::Number(_))
+                | Some(Token::Ident(_))
+                | Some(Token::LParen)
+                | Some(Token::LBracket)
+                | Some(Token::LBrace)
+                | Some(Token::Minus) => {}
+                _ => {
+                    return Err(parse_error(
+                        self.peek_pos(),
+                        format!("expected ',' or {close_label} in matrix row"),
+                    ));
+                }
+            }
+        }
+        Ok(row)
     }
 
     fn parse_primary(&mut self) -> Result<Expr, CalcError> {
@@ -416,21 +458,11 @@ impl Parser {
                 ) {
                     self.parse_matrix(Token::LBrace, Token::RBrace)
                 } else {
-                    let mut row = Vec::new();
-                    loop {
-                        row.push(self.parse_expr()?);
-                        match self.next() {
-                            Some((Token::Comma, _)) => {}
-                            Some((Token::RBrace, _)) => break,
-                            _ => {
-                                return Err(parse_error(
-                                    self.peek_pos(),
-                                    "expected ',' or '}' in brace row",
-                                ));
-                            }
-                        }
-                    }
-                    Ok(Expr::Matrix(vec![row]))
+                    let saved = self.no_implicit_mul;
+                    self.no_implicit_mul = true;
+                    let result = self.parse_matrix_row(Token::RBrace, "'}'");
+                    self.no_implicit_mul = saved;
+                    Ok(Expr::Matrix(vec![result?]))
                 }
             }
             Some((Token::LParen, _)) => {
@@ -591,6 +623,32 @@ mod tests {
             Expr::Constant(Constant::VacuumPermeability)
         );
         assert_eq!(parse("me").unwrap(), Expr::Constant(Constant::ElectronMass));
+    }
+
+    #[test]
+    fn matrix_commas_optional() {
+        assert_eq!(
+            parse("[[1 2][3 4]]").unwrap().to_string(),
+            "[[1, 2], [3, 4]]"
+        );
+        assert_eq!(
+            parse("[[1, 2] [3, 4]]").unwrap().to_string(),
+            "[[1, 2], [3, 4]]"
+        );
+        assert_eq!(parse("{1 2}").unwrap().to_string(), "[[1, 2]]");
+        assert_eq!(
+            parse("{{1 2} {3 4}}").unwrap().to_string(),
+            "[[1, 2], [3, 4]]"
+        );
+        // Expressions inside rows still work; juxtaposition separates
+        // elements instead of multiplying.
+        assert_eq!(
+            parse("[[1 + 2 3 * 4][-x 5]]").unwrap().to_string(),
+            "[[1 + 2, 3 * 4], [-x, 5]]"
+        );
+        // Implicit multiplication outside matrices is unchanged.
+        assert_eq!(parse("2x").unwrap().to_string(), "2 * x");
+        assert_eq!(parse("1 2").unwrap().to_string(), "1 * 2");
     }
 
     #[test]
