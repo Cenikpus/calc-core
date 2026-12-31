@@ -134,6 +134,22 @@ impl CalcApp {
                 self.entry.push(')');
                 self.mark_dirty();
             }
+            KeyAction::LBracket => {
+                self.entry.push('[');
+                self.mark_dirty();
+            }
+            KeyAction::RBracket => {
+                self.entry.push(']');
+                self.mark_dirty();
+            }
+            KeyAction::LBrace => {
+                self.entry.push('{');
+                self.mark_dirty();
+            }
+            KeyAction::RBrace => {
+                self.entry.push('}');
+                self.mark_dirty();
+            }
             // f/g toggle: pressing the armed shift again returns to
             // the default (unshifted) functions.
             KeyAction::ShiftF => {
@@ -1212,6 +1228,21 @@ mod tests {
         assert_eq!(app.entry, "");
         assert_eq!(app.calc.stack_snapshot().len(), 1);
         assert_eq!(app.status, "42");
+    }
+
+    #[test]
+    fn bracket_and_brace_keys_insert_characters() {
+        let mut app = CalcApp::default();
+        for (action, ch) in [
+            (KeyAction::LBracket, '['),
+            (KeyAction::RBracket, ']'),
+            (KeyAction::LBrace, '{'),
+            (KeyAction::RBrace, '}'),
+        ] {
+            app.apply_key(action);
+            assert!(app.entry.ends_with(ch), "entry was {:?}", app.entry);
+        }
+        assert_eq!(app.entry, "[]{}");
     }
 
     #[test]

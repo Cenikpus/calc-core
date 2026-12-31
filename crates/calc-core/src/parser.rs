@@ -23,6 +23,8 @@ enum Token {
     RParen,
     LBracket,
     RBracket,
+    LBrace,
+    RBrace,
     Comma,
     Eq,
 }
@@ -79,6 +81,14 @@ fn tokenize(input: &str) -> Result<Vec<(Token, usize)>, CalcError> {
             }
             ']' => {
                 tokens.push((Token::RBracket, pos));
+                i += 1;
+            }
+            '{' => {
+                tokens.push((Token::LBrace, pos));
+                i += 1;
+            }
+            '}' => {
+                tokens.push((Token::RBrace, pos));
                 i += 1;
             }
             '"' => {
@@ -262,7 +272,8 @@ impl Parser {
                 Some(Token::Number(_))
                 | Some(Token::Ident(_))
                 | Some(Token::LParen)
-                | Some(Token::LBracket) => BinOp::Mul,
+                | Some(Token::LBracket)
+                | Some(Token::LBrace) => BinOp::Mul,
                 _ => break,
             };
             let rhs = self.parse_unary()?;
@@ -310,6 +321,45 @@ impl Parser {
     }
 
     // postfix := primary (juxtaposition is handled in parse_term)
+    /// Matrix literal with rows delimited by `open`/`close`:
+    /// `[[expr, ...], [expr, ...]]` or `{{expr, ...}, {expr, ...}}`.
+    fn parse_matrix(&mut self, open: Token, close: Token) -> Result<Expr, CalcError> {
+        let (open_label, close_label) = match open {
+            Token::LBracket => ("'[', ", "']'"),
+            _ => ("'{', ", "'}'"),
+        };
+        let mut rows: Vec<Vec<Expr>> = Vec::new();
+        loop {
+            self.expect(&open, &format!("{open_label}starting matrix row"))?;
+            let mut row = Vec::new();
+            loop {
+                row.push(self.parse_expr()?);
+                match self.next() {
+                    Some((Token::Comma, _)) => {}
+                    Some(t) if t.0 == close => break,
+                    _ => {
+                        return Err(parse_error(
+                            self.peek_pos(),
+                            format!("expected ',' or {close_label} in matrix row"),
+                        ));
+                    }
+                }
+            }
+            rows.push(row);
+            match self.next() {
+                Some((Token::Comma, _)) => {}
+                Some(t) if t.0 == close => break,
+                _ => {
+                    return Err(parse_error(
+                        self.peek_pos(),
+                        format!("expected ',' or {close_label} after matrix row"),
+                    ));
+                }
+            }
+        }
+        Ok(Expr::Matrix(rows))
+    }
+
     fn parse_primary(&mut self) -> Result<Expr, CalcError> {
         let result = match self.next() {
             Some((Token::Number(text), pos)) => Rational::from_decimal_str(&text)
@@ -346,38 +396,32 @@ impl Parser {
                 }
             }
             Some((Token::Text(text), _)) => Ok(Expr::Text(text)),
-            Some((Token::LBracket, _)) => {
-                // Matrix literal: [[expr, ...], [expr, ...]]
-                let mut rows: Vec<Vec<Expr>> = Vec::new();
-                loop {
-                    self.expect(&Token::LBracket, "'[' starting matrix row")?;
+            Some((Token::LBracket, _)) => self.parse_matrix(Token::LBracket, Token::RBracket),
+            Some((Token::LBrace, _)) => {
+                // Brace matrix literal: {{expr, ...}, {expr, ...}} or a
+                // single row {expr, ...}.
+                if matches!(
+                    self.peek_token(),
+                    Some(Token::LBrace) | Some(Token::LBracket)
+                ) {
+                    self.parse_matrix(Token::LBrace, Token::RBrace)
+                } else {
                     let mut row = Vec::new();
                     loop {
                         row.push(self.parse_expr()?);
                         match self.next() {
                             Some((Token::Comma, _)) => {}
-                            Some((Token::RBracket, _)) => break,
+                            Some((Token::RBrace, _)) => break,
                             _ => {
                                 return Err(parse_error(
                                     self.peek_pos(),
-                                    "expected ',' or ']' in matrix row",
+                                    "expected ',' or '}' in brace row",
                                 ));
                             }
                         }
                     }
-                    rows.push(row);
-                    match self.next() {
-                        Some((Token::Comma, _)) => {}
-                        Some((Token::RBracket, _)) => break,
-                        _ => {
-                            return Err(parse_error(
-                                self.peek_pos(),
-                                "expected ',' or ']' after matrix row",
-                            ));
-                        }
-                    }
+                    Ok(Expr::Matrix(vec![row]))
                 }
-                Ok(Expr::Matrix(rows))
             }
             Some((Token::LParen, _)) => {
                 let inner = self.parse_expr()?;
@@ -511,6 +555,18 @@ mod tests {
     #[test]
     fn multiplication_binds_tighter() {
         assert_eq!(parse("2 + 3 * 4").unwrap().to_string(), "2 + 3 * 4");
+    }
+
+    #[test]
+    fn brace_matrix_literals() {
+        // {{...}, {...}} and single-row { ... } are matrix aliases.
+        assert_eq!(
+            parse("{{1, 2}, {3, 4}}").unwrap().to_string(),
+            "[[1, 2], [3, 4]]"
+        );
+        assert_eq!(parse("{1, 2}").unwrap().to_string(), "[[1, 2]]");
+        assert!(parse("{1, 2").is_err());
+        assert!(parse("{{1, 2}, {3, 4}").is_err());
     }
 
     #[test]
