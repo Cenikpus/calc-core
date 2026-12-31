@@ -1,13 +1,14 @@
 use crate::error::CalcError;
-use crate::eval::{eval, eval_str, Context, Env, Value};
+use crate::eval::{eval_str, eval_with_bindings, Context, Env, Value};
 use crate::expr::{BinOp, Expr};
 use crate::parser::parse_function_definition;
 
-// Operand names used only in the cloned `Env` handed to `eval` for
-// `binary`/`unary`. `Expr` has no `Real`/`Text`/`Bool` literal, so the
-// popped values are bound as variables (shadowing any user variable of
-// the same name in the clone) and the operation is evaluated as an
-// ordinary expression. The caller's `env` is never modified.
+// Operand names used only in the temporary bindings handed to
+// `eval_with_bindings` for `binary`/`unary`. `Expr` has no
+// `Real`/`Text`/`Bool` literal, so the popped values are bound as
+// variables (shadowing any user variable of the same name) and the
+// operation is evaluated as an ordinary expression. The caller's
+// `env` is never modified and is not cloned.
 const LHS_VAR: &str = "__calc_lhs";
 const RHS_VAR: &str = "__calc_rhs";
 const ARG_VAR: &str = "__calc_arg";
@@ -84,15 +85,17 @@ impl Calculator {
         let len = self.stack.len();
         let rhs = self.stack[len - 1].clone();
         let lhs = self.stack[len - 2].clone();
-        let mut eval_env = self.env.clone();
-        eval_env.define_variable(LHS_VAR, lhs);
-        eval_env.define_variable(RHS_VAR, rhs);
         let expr = Expr::BinOp {
             op,
             lhs: Box::new(Expr::Variable(LHS_VAR.to_string())),
             rhs: Box::new(Expr::Variable(RHS_VAR.to_string())),
         };
-        let result = eval(&expr, &eval_env, &self.ctx)?;
+        let result = eval_with_bindings(
+            &expr,
+            &self.env,
+            &self.ctx,
+            &[(LHS_VAR, lhs), (RHS_VAR, rhs)],
+        )?;
         self.stack.pop();
         self.stack.pop();
         self.stack.push(result.clone());
@@ -106,13 +109,11 @@ impl Calculator {
         let Some(arg) = self.stack.last().cloned() else {
             return Err(CalcError::StackUnderflow);
         };
-        let mut eval_env = self.env.clone();
-        eval_env.define_variable(ARG_VAR, arg);
         let expr = Expr::Call {
             name: name.to_string(),
             args: vec![Expr::Variable(ARG_VAR.to_string())],
         };
-        let result = eval(&expr, &eval_env, &self.ctx)?;
+        let result = eval_with_bindings(&expr, &self.env, &self.ctx, &[(ARG_VAR, arg)])?;
         self.stack.pop();
         self.stack.push(result.clone());
         Ok(result)

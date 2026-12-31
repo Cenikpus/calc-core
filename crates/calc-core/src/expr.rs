@@ -239,7 +239,10 @@ impl Expr {
                         "gamma" => r"\Gamma",
                         "digamma" => r"\psi",
                         "lambertw" => r"\operatorname{W}",
-                        _ => unreachable!(),
+                        // Defensive fallback: the outer match already
+                        // restricts `name` to the arms above, but a
+                        // future addition there must not panic here.
+                        _ => return format!(r"\operatorname{{{name}}}"),
                     };
                     format!(
                         "{cmd}({})",

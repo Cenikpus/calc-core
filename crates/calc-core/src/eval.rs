@@ -4,6 +4,7 @@ use crate::number::{Precision, Rational, Real};
 use crate::parser;
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::{Mutex, OnceLock};
 
 /// A value produced by evaluating an expression.
 #[derive(Debug, Clone)]
@@ -166,12 +167,28 @@ const MAX_RATIONAL_POW_EXP: i64 = 10_000;
 const PI_DECIMAL: &str = "3.1415926535897932384626433832795028841971693993751058209749445923078164062862089986280348253421170679821480865132823066470938446095505822317253594081284811174502841027019385211055596446229489549303819644288109756659334461";
 const E_DECIMAL: &str = "2.7182818284590452353602874713526624977572470936999595749669676277240766303535475945713821785251664274274663919320030599218174135966290435729003342952605956307381323286279434907632338298807531952510190115738341879307021540";
 
+/// Cache of `pi`/`e` converted to `Real` at each requested precision.
+/// Parsing a 220-digit decimal and converting it is comparatively
+/// expensive, and trig calls hit this on every evaluation, so the
+/// first conversion at a precision is cached and later calls clone
+/// the cached `Real`.
+static CONSTANT_CACHE: OnceLock<Mutex<HashMap<(Constant, Precision), Real>>> = OnceLock::new();
+
 fn constant_real(constant: Constant, ctx: &Context) -> Result<Real, CalcError> {
+    let cache = CONSTANT_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut cache = cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(cached) = cache.get(&(constant, ctx.precision)) {
+        return Ok(cached.clone());
+    }
     let decimal = match constant {
         Constant::Pi => PI_DECIMAL,
         Constant::E => E_DECIMAL,
     };
-    Ok(Rational::from_decimal_str(decimal)?.to_real(ctx.precision))
+    let real = Rational::from_decimal_str(decimal)?.to_real(ctx.precision);
+    cache.insert((constant, ctx.precision), real.clone());
+    Ok(real)
 }
 
 fn value_to_real(value: &Value, ctx: &Context) -> Result<Real, CalcError> {
@@ -260,7 +277,29 @@ fn arity_error(name: &str, expected: usize, got: usize) -> CalcError {
 
 /// Evaluate `expr` against `env` under `ctx`.
 pub fn eval(expr: &Expr, env: &Env, ctx: &Context) -> Result<Value, CalcError> {
-    eval_inner(expr, env, ctx, 0)
+    eval_inner(expr, env, ctx, 0, &[])
+}
+
+/// Evaluate `expr` against `env` under `ctx`, with `bindings` shadowing
+/// any same-named variables in `env` for the duration of the call.
+/// This lets callers bind a temporary variable (e.g. an RPN operand)
+/// without cloning the whole `Env`; bindings are searched in reverse
+/// order, so a later binding wins, matching `define_variable`.
+pub fn eval_with_bindings(
+    expr: &Expr,
+    env: &Env,
+    ctx: &Context,
+    bindings: &[(&str, Value)],
+) -> Result<Value, CalcError> {
+    eval_inner(expr, env, ctx, 0, bindings)
+}
+
+fn lookup_binding(bindings: &[(&str, Value)], name: &str) -> Option<Value> {
+    bindings
+        .iter()
+        .rev()
+        .find(|(bound, _)| *bound == name)
+        .map(|(_, value)| value.clone())
 }
 
 /// Parse `input` and evaluate it against `env` under `ctx`.
@@ -326,7 +365,11 @@ pub fn eval_f64(
                                 "negative base to a fractional power".to_string(),
                             ));
                         }
-                        Ok(a.powf(b))
+                        let result = a.powf(b);
+                        if !result.is_finite() {
+                            return Err(CalcError::NonFiniteNumber);
+                        }
+                        Ok(result)
                     }
                 }
             }
@@ -477,15 +520,24 @@ pub fn eval_f64(
     go(expr, bindings, angle, 0)
 }
 
-fn eval_inner(expr: &Expr, env: &Env, ctx: &Context, depth: usize) -> Result<Value, CalcError> {
+fn eval_inner(
+    expr: &Expr,
+    env: &Env,
+    ctx: &Context,
+    depth: usize,
+    bindings: &[(&str, Value)],
+) -> Result<Value, CalcError> {
     if depth > MAX_EVAL_DEPTH {
         return Err(CalcError::RecursionLimit);
     }
     match expr {
         Expr::Number(r) => Ok(Value::Rational(r.clone())),
         Expr::Constant(constant) => Ok(Value::Real(constant_real(*constant, ctx)?)),
-        Expr::Variable(name) => env.lookup_variable(name),
-        Expr::Neg(operand) => match eval_inner(operand, env, ctx, depth + 1)? {
+        Expr::Variable(name) => match lookup_binding(bindings, name) {
+            Some(value) => Ok(value),
+            None => env.lookup_variable(name),
+        },
+        Expr::Neg(operand) => match eval_inner(operand, env, ctx, depth + 1, bindings)? {
             Value::Rational(r) => Ok(Value::Rational(r.neg())),
             Value::Real(r) => Ok(Value::Real(r.neg(ctx.precision)?)),
             Value::Complex(re, im) => Ok(Value::Complex(
@@ -497,13 +549,13 @@ fn eval_inner(expr: &Expr, env: &Env, ctx: &Context, depth: usize) -> Result<Val
             )),
         },
         Expr::BinOp { op, lhs, rhs } => {
-            let lhs = eval_inner(lhs, env, ctx, depth + 1)?;
-            let rhs = eval_inner(rhs, env, ctx, depth + 1)?;
+            let lhs = eval_inner(lhs, env, ctx, depth + 1, bindings)?;
+            let rhs = eval_inner(rhs, env, ctx, depth + 1, bindings)?;
             eval_binop(*op, lhs, rhs, ctx)
         }
-        Expr::Call { name, args } => eval_call(name, args, env, ctx, depth + 1),
+        Expr::Call { name, args } => eval_call(name, args, env, ctx, depth + 1, bindings),
         Expr::Unit(amount, unit) => {
-            let amount = eval_inner(amount, env, ctx, depth + 1)?;
+            let amount = eval_inner(amount, env, ctx, depth + 1, bindings)?;
             if !matches!(amount, Value::Rational(_) | Value::Real(_)) {
                 return Err(CalcError::DomainError(
                     "unit amount must be numeric".to_string(),
@@ -537,7 +589,7 @@ fn eval_inner(expr: &Expr, env: &Env, ctx: &Context, depth: usize) -> Result<Val
             for row in rows {
                 let mut evaluated = Vec::with_capacity(row.len());
                 for cell in row {
-                    evaluated.push(eval_inner(cell, env, ctx, depth + 1)?);
+                    evaluated.push(eval_inner(cell, env, ctx, depth + 1, bindings)?);
                 }
                 out.push(evaluated);
             }
@@ -586,11 +638,12 @@ fn eval_binop(op: BinOp, lhs: Value, rhs: Value, ctx: &Context) -> Result<Value,
 fn eval_pow(lhs: Value, rhs: Value, ctx: &Context) -> Result<Value, CalcError> {
     if let (Value::Rational(base), Value::Rational(exp)) = (&lhs, &rhs) {
         if exp.is_integer() {
-            // An integer Rational displays as a plain integer, so this
-            // recovers the exact exponent without a new Rational API.
-            let exp_int: i64 = match exp.to_string().parse() {
-                Ok(value) => value,
-                Err(_) => return Err(CalcError::PowTooLarge),
+            // Convert directly from the Rational (no Display round-trip);
+            // `None` means the exponent does not fit in i64, which is
+            // certainly beyond the cap below.
+            let exp_int: i64 = match exp.as_i64() {
+                Some(value) => value,
+                None => return Err(CalcError::PowTooLarge),
             };
             // `unsigned_abs()` instead of `abs()`: `i64::MIN.abs()`
             // overflows.
@@ -607,13 +660,7 @@ fn eval_pow(lhs: Value, rhs: Value, ctx: &Context) -> Result<Value, CalcError> {
 
 fn integer_exponent(v: &Value) -> Option<i32> {
     match v {
-        Value::Rational(r) => {
-            if r.is_integer() {
-                r.to_string().parse().ok()
-            } else {
-                None
-            }
-        }
+        Value::Rational(r) => r.as_i64().and_then(|n| i32::try_from(n).ok()),
         Value::Real(r) => {
             let f = r.to_f64_lossy();
             if f.fract() == 0.0 && f.abs() <= i32::MAX as f64 {
@@ -626,36 +673,61 @@ fn integer_exponent(v: &Value) -> Option<i32> {
     }
 }
 
-fn complex_pow(re: &Real, im: &Real, mut exp: i32, ctx: &Context) -> Result<Value, CalcError> {
+fn complex_mul(
+    a: &Real,
+    b: &Real,
+    c: &Real,
+    d: &Real,
+    prec: Precision,
+) -> Result<(Real, Real), CalcError> {
+    // (a + bi) * (c + di) = (ac - bd) + (ad + bc)i
+    Ok((
+        a.mul(c, prec)?.sub(&b.mul(d, prec)?, prec)?,
+        a.mul(d, prec)?.add(&b.mul(c, prec)?, prec)?,
+    ))
+}
+
+fn complex_pow(re: &Real, im: &Real, exp: i32, ctx: &Context) -> Result<Value, CalcError> {
     if exp == i32::MIN {
         return Err(CalcError::PowTooLarge);
     }
-    if exp < 0 {
+    // Negative exponents: invert first, then raise the inverse to |exp|.
+    // `exp` is not i32::MIN here, so `-exp` cannot overflow.
+    let (base_re, base_im, mut exp) = if exp < 0 {
         if re.to_f64_lossy() == 0.0 && im.to_f64_lossy() == 0.0 {
             return Err(CalcError::DivisionByZero);
         }
-        // Invert first, then raise to |exp|.
         let denom = re
             .mul(re, ctx.precision)?
             .add(&im.mul(im, ctx.precision)?, ctx.precision)?;
-        let (re, im) = (
+        (
             re.div(&denom, ctx.precision)?,
             im.neg(ctx.precision)?.div(&denom, ctx.precision)?,
-        );
-        exp = -exp;
-        return complex_pow(&re, &im, exp, ctx);
-    }
+            -exp,
+        )
+    } else {
+        (re.clone(), im.clone(), exp)
+    };
+    // Exponentiation by squaring: O(log exp) complex multiplications
+    // instead of O(exp).
     let mut result_re = Real::from_integer(1, ctx.precision);
     let mut result_im = Real::from_integer(0, ctx.precision);
-    for _ in 0..exp {
-        let new_re = result_re
-            .mul(re, ctx.precision)?
-            .sub(&result_im.mul(im, ctx.precision)?, ctx.precision)?;
-        let new_im = result_re
-            .mul(im, ctx.precision)?
-            .add(&result_im.mul(re, ctx.precision)?, ctx.precision)?;
-        result_re = new_re;
-        result_im = new_im;
+    let mut base_re = base_re;
+    let mut base_im = base_im;
+    while exp > 0 {
+        if exp & 1 == 1 {
+            let (new_re, new_im) =
+                complex_mul(&result_re, &result_im, &base_re, &base_im, ctx.precision)?;
+            result_re = new_re;
+            result_im = new_im;
+        }
+        exp >>= 1;
+        if exp > 0 {
+            let (new_re, new_im) =
+                complex_mul(&base_re, &base_im, &base_re, &base_im, ctx.precision)?;
+            base_re = new_re;
+            base_im = new_im;
+        }
     }
     Ok(Value::Complex(result_re, result_im))
 }
@@ -681,7 +753,7 @@ fn eval_binop_matrix_complex(
             )),
             BinOp::Div => {
                 let denom = c.mul(c, prec)?.add(&d.mul(d, prec)?, prec)?;
-                if denom.to_f64_lossy() == 0.0 {
+                if denom.is_zero() {
                     return Err(CalcError::DivisionByZero);
                 }
                 Ok(Value::Complex(
@@ -754,7 +826,7 @@ fn eval_binop_matrix_complex(
                     let denom = re
                         .mul(re, ctx.precision)?
                         .add(&im.mul(im, ctx.precision)?, ctx.precision)?;
-                    if denom.to_f64_lossy() == 0.0 {
+                    if denom.is_zero() {
                         return Err(CalcError::DivisionByZero);
                     }
                     Ok(Value::Complex(
@@ -1038,10 +1110,13 @@ fn eval_binop_unit(op: BinOp, lhs: Value, rhs: Value, ctx: &Context) -> Result<V
         BinOp::Pow => {
             if let Value::Unit { amount, unit } = &lhs {
                 if let Some(exp) = integer_exponent(&rhs) {
+                    if exp.unsigned_abs() > MAX_RATIONAL_POW_EXP as u32 {
+                        return Err(CalcError::PowTooLarge);
+                    }
                     let (mut exponents, factor) = crate::units::parse_compound(unit)
                         .ok_or_else(|| CalcError::DomainError(format!("unknown unit {unit}")))?;
                     for e in exponents.values_mut() {
-                        *e *= exp;
+                        *e = e.checked_mul(exp).ok_or(CalcError::PowTooLarge)?;
                     }
                     let factor = factor
                         .pow_int(exp)
@@ -1237,6 +1312,7 @@ fn eval_call(
     env: &Env,
     ctx: &Context,
     depth: usize,
+    bindings: &[(&str, Value)],
 ) -> Result<Value, CalcError> {
     match name {
         "sin" | "cos" | "tan" | "sec" | "csc" | "cot" | "exp" | "ln" | "log10" | "sqrt" | "abs"
@@ -1259,7 +1335,8 @@ fn eval_call(
                     | "digamma"
                     | "lambertw"
             ) {
-                let arg = value_to_real(&eval_inner(&args[0], env, ctx, depth + 1)?, ctx)?;
+                let arg =
+                    value_to_real(&eval_inner(&args[0], env, ctx, depth + 1, bindings)?, ctx)?;
                 let result = match name {
                     "erf" => crate::special::erf_real(&arg, ctx.precision)?,
                     "erfi" => crate::special::erfi_real(&arg, ctx.precision)?,
@@ -1276,7 +1353,8 @@ fn eval_call(
                 return Ok(Value::Real(result));
             }
             if matches!(name, "asin" | "acos" | "atan" | "asinh" | "acosh" | "atanh") {
-                let arg = value_to_real(&eval_inner(&args[0], env, ctx, depth + 1)?, ctx)?;
+                let arg =
+                    value_to_real(&eval_inner(&args[0], env, ctx, depth + 1, bindings)?, ctx)?;
                 let result = match name {
                     "asin" => arg.asin(ctx.precision)?,
                     "acos" => arg.acos(ctx.precision)?,
@@ -1297,7 +1375,8 @@ fn eval_call(
                 };
             }
             if matches!(name, "sinh" | "cosh" | "tanh") {
-                let arg = value_to_real(&eval_inner(&args[0], env, ctx, depth + 1)?, ctx)?;
+                let arg =
+                    value_to_real(&eval_inner(&args[0], env, ctx, depth + 1, bindings)?, ctx)?;
                 let result = match name {
                     "sinh" => arg.sinh(ctx.precision)?,
                     "cosh" => arg.cosh(ctx.precision)?,
@@ -1308,7 +1387,7 @@ fn eval_call(
             }
             if matches!(name, "sec" | "csc" | "cot") {
                 let arg = to_radians(
-                    value_to_real(&eval_inner(&args[0], env, ctx, depth + 1)?, ctx)?,
+                    value_to_real(&eval_inner(&args[0], env, ctx, depth + 1, bindings)?, ctx)?,
                     ctx,
                 )?;
                 let result = match name {
@@ -1324,20 +1403,20 @@ fn eval_call(
                 return Ok(Value::Real(result));
             }
             if name == "abs" {
-                if let Value::Complex(re, im) = eval_inner(&args[0], env, ctx, depth + 1)? {
-                    let modulus = re
-                        .mul(&re, ctx.precision)?
-                        .add(&im.mul(&im, ctx.precision)?, ctx.precision)?
-                        .sqrt(ctx.precision)?;
-                    return Ok(Value::Real(modulus));
+                // Evaluate the argument exactly once.
+                match eval_inner(&args[0], env, ctx, depth + 1, bindings)? {
+                    Value::Complex(re, im) => {
+                        let modulus = re
+                            .mul(&re, ctx.precision)?
+                            .add(&im.mul(&im, ctx.precision)?, ctx.precision)?
+                            .sqrt(ctx.precision)?;
+                        return Ok(Value::Real(modulus));
+                    }
+                    Value::Rational(r) => return Ok(Value::Rational(r.abs())),
+                    other => return Ok(Value::Real(value_to_real(&other, ctx)?.abs())),
                 }
             }
-            if name == "abs" {
-                if let Value::Rational(r) = eval_inner(&args[0], env, ctx, depth + 1)? {
-                    return Ok(Value::Rational(r.abs()));
-                }
-            }
-            let arg = value_to_real(&eval_inner(&args[0], env, ctx, depth + 1)?, ctx)?;
+            let arg = value_to_real(&eval_inner(&args[0], env, ctx, depth + 1, bindings)?, ctx)?;
             let result = match name {
                 "sin" => to_radians(arg, ctx)?.sin(ctx.precision)?,
                 "cos" => to_radians(arg, ctx)?.cos(ctx.precision)?,
@@ -1354,7 +1433,7 @@ fn eval_call(
         "complex" | "re" | "im" | "conj" | "det" | "inv" | "transpose" | "trace" | "convert"
         | "mean" | "variance" | "stddev" | "median" | "sum" | "product" | "normpdf" | "normcdf"
         | "binompmf" | "poissonpmf" | "gcd" | "lcm" | "factorial" | "prime" | "pfact" => {
-            eval_extended_builtin(name, args, env, ctx, depth)
+            eval_extended_builtin(name, args, env, ctx, depth, bindings)
         }
         _ => {
             let func = match env.lookup_function(name) {
@@ -1369,9 +1448,9 @@ fn eval_call(
             }
             let mut child = env.clone();
             for (param, arg) in func.params.iter().zip(args) {
-                child.define_variable(param, eval_inner(arg, env, ctx, depth + 1)?);
+                child.define_variable(param, eval_inner(arg, env, ctx, depth + 1, bindings)?);
             }
-            eval_inner(&func.body, &child, ctx, depth + 1)
+            eval_inner(&func.body, &child, ctx, depth + 1, bindings)
         }
     }
 }
@@ -1382,13 +1461,14 @@ fn eval_extended_builtin(
     env: &Env,
     ctx: &Context,
     depth: usize,
+    bindings: &[(&str, Value)],
 ) -> Result<Value, CalcError> {
     let eval_args = |n: usize| -> Result<Vec<Value>, CalcError> {
         if args.len() != n {
             return Err(arity_error(name, n, args.len()));
         }
         args.iter()
-            .map(|a| eval_inner(a, env, ctx, depth + 1))
+            .map(|a| eval_inner(a, env, ctx, depth + 1, bindings))
             .collect()
     };
     let to_real_value = |v: &Value| -> Result<Real, CalcError> {
@@ -1460,6 +1540,11 @@ fn eval_extended_builtin(
                     Ok(Value::Matrix(out))
                 }
                 "trace" => {
+                    if reals.iter().any(|row| row.len() != reals.len()) {
+                        return Err(CalcError::DomainError(
+                            "trace requires a square matrix".to_string(),
+                        ));
+                    }
                     let mut sum = Real::from_integer(0, ctx.precision);
                     for (i, row) in reals
                         .iter()
@@ -1491,11 +1576,24 @@ fn eval_extended_builtin(
                     ))
                 }
             };
-            let value = to_real_value(&v[0])?.to_f64_lossy();
-            let converted = convert_value(value, &from, &to).ok_or_else(|| {
-                CalcError::DomainError(format!("cannot convert from {from} to {to}"))
-            })?;
-            Ok(Value::Real(Real::from_f64(converted, ctx.precision)?))
+            // Exact rational path: route through units::base_info /
+            // temperature_to_kelvin so every unit units.rs knows
+            // (yd, Wh, kcal, mL, t, mg, ms, kJ, ...) converts exactly
+            // and e.g. 25 C -> 5963/20 K, not a rounded f64.
+            if let Value::Rational(amount) = &v[0] {
+                return convert_rational(amount, &from, &to)
+                    .map(Value::Rational)
+                    .map_err(|_| {
+                        CalcError::DomainError(format!("cannot convert from {from} to {to}"))
+                    });
+            }
+            let amount = to_real_value(&v[0])?;
+            Ok(Value::Real(convert_real(
+                &amount,
+                &from,
+                &to,
+                ctx.precision,
+            )?))
         }
         "mean" | "variance" | "stddev" | "median" | "sum" | "product" => {
             if args.is_empty() {
@@ -1532,12 +1630,7 @@ fn eval_extended_builtin(
                     }
                     "median" => {
                         let mut s = rs.clone();
-                        s.sort_by(|a, b| {
-                            a.to_real(Precision::Double)
-                                .to_f64_lossy()
-                                .partial_cmp(&b.to_real(Precision::Double).to_f64_lossy())
-                                .unwrap_or(std::cmp::Ordering::Equal)
-                        });
+                        s.sort();
                         let n = s.len();
                         return Ok(Value::Rational(if n % 2 == 1 {
                             s[n / 2].clone()
@@ -1608,11 +1701,14 @@ fn eval_extended_builtin(
         }
         "normcdf" => {
             let v = eval_args(1)?;
-            let x = value_as_f64(&v[0])?;
-            Ok(Value::Real(Real::from_f64(
-                0.5 * (1.0 + erf(x / 2.0f64.sqrt())),
-                ctx.precision,
-            )?))
+            let x = to_real_value(&v[0])?;
+            let sqrt_two = Real::from_integer(2, ctx.precision).sqrt(ctx.precision)?;
+            let erf_val =
+                crate::special::erf_real(&x.div(&sqrt_two, ctx.precision)?, ctx.precision)?;
+            let result = Real::from_integer(1, ctx.precision)
+                .add(&erf_val, ctx.precision)?
+                .div(&Real::from_integer(2, ctx.precision), ctx.precision)?;
+            Ok(Value::Real(result))
         }
         "binompmf" => {
             let v = eval_args(3)?;
@@ -1623,6 +1719,18 @@ fn eval_extended_builtin(
                 return Err(CalcError::DomainError(
                     "binompmf arguments out of range".to_string(),
                 ));
+            }
+            if p == 0.0 {
+                return Ok(Value::Real(Real::from_f64(
+                    if k == 0 { 1.0 } else { 0.0 },
+                    ctx.precision,
+                )?));
+            }
+            if p == 1.0 {
+                return Ok(Value::Real(Real::from_f64(
+                    if k == n { 1.0 } else { 0.0 },
+                    ctx.precision,
+                )?));
             }
             // Log-space: never materialise C(n, k) or k!.
             let mut log_coeff = 0.0f64;
@@ -1641,6 +1749,12 @@ fn eval_extended_builtin(
                     "poissonpmf arguments out of range".to_string(),
                 ));
             }
+            if lambda == 0.0 {
+                return Ok(Value::Real(Real::from_f64(
+                    if k == 0 { 1.0 } else { 0.0 },
+                    ctx.precision,
+                )?));
+            }
             let mut log_fact = 0.0f64;
             for i in 1..=k {
                 log_fact += (i as f64).ln();
@@ -1652,9 +1766,14 @@ fn eval_extended_builtin(
             let v = eval_args(2)?;
             let a = value_as_integer(&v[0])?.unsigned_abs();
             let b = value_as_integer(&v[1])?.unsigned_abs();
-            Ok(Value::Rational(
-                Rational::from_i64(gcd_u64(a, b) as i64, 1).unwrap(),
-            ))
+            // i64::MIN has unsigned_abs() == 2^63, which does not fit
+            // back into an i64; reject it (and any result that would
+            // overflow) instead of truncating.
+            let g = gcd_u64(a, b);
+            if a > i64::MAX as u64 || b > i64::MAX as u64 || g > i64::MAX as u64 {
+                return Err(CalcError::DomainError("gcd overflow".to_string()));
+            }
+            Ok(Value::Rational(Rational::from_i64(g as i64, 1).unwrap()))
         }
         "lcm" => {
             let v = eval_args(2)?;
@@ -1695,20 +1814,13 @@ fn eval_extended_builtin(
             if n <= 1 {
                 return Ok(Value::Matrix(Vec::new()));
             }
-            let mut factors: Vec<Value> = Vec::new();
-            let mut rest = n as u64;
-            let mut d: u64 = 2;
-            while d * d <= rest {
-                while rest.is_multiple_of(d) {
-                    factors.push(Value::Rational(Rational::from_i64(d as i64, 1).unwrap()));
-                    rest /= d;
-                }
-                d += if d == 2 { 1 } else { 2 };
-            }
-            if rest > 1 {
-                factors.push(Value::Rational(Rational::from_i64(rest as i64, 1).unwrap()));
-            }
-            Ok(Value::Matrix(vec![factors]))
+            let mut factors: Vec<u64> = Vec::new();
+            factor_u64(n as u64, &mut factors);
+            factors.sort_unstable();
+            Ok(Value::Matrix(vec![factors
+                .into_iter()
+                .map(|d| Value::Rational(Rational::from_i64(d as i64, 1).unwrap()))
+                .collect()]))
         }
         _ => Err(CalcError::UndefinedFunction(name.to_string())),
     }
@@ -1744,7 +1856,8 @@ fn is_prime_u64(n: u64) -> bool {
     let d = n - 1;
     let s = d.trailing_zeros();
     let d = d >> s;
-    for a in [2u64, 3, 5, 7, 11, 13] {
+    // First 12 primes: deterministic for all u64.
+    for a in [2u64, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37] {
         let mut x = mod_pow(a, d, n);
         if x == 1 || x == n - 1 {
             continue;
@@ -1764,6 +1877,53 @@ fn is_prime_u64(n: u64) -> bool {
     true
 }
 
+fn mul_mod(a: u64, b: u64, modulus: u64) -> u64 {
+    // Inputs are < 2^63 (pfact takes an i64), so the u128 product
+    // cannot overflow.
+    (a as u128 * b as u128 % modulus as u128) as u64
+}
+
+fn factor_u64(n: u64, out: &mut Vec<u64>) {
+    if n == 1 {
+        return;
+    }
+    if is_prime_u64(n) {
+        out.push(n);
+        return;
+    }
+    let d = pollard_rho(n);
+    factor_u64(d, out);
+    factor_u64(n / d, out);
+}
+
+/// Pollard–rho factor finder (deterministic polynomial seeds).
+/// Returns a non-trivial factor of composite `n`.
+fn pollard_rho(n: u64) -> u64 {
+    if n.is_multiple_of(2) {
+        return 2;
+    }
+    if n.is_multiple_of(3) {
+        return 3;
+    }
+    for c in 1u64.. {
+        let mut x: u64 = 2;
+        let mut y: u64 = 2;
+        let mut d: u64 = 1;
+        // Floyd cycle detection on f(v) = v^2 + c (mod n).
+        while d == 1 {
+            x = (mul_mod(x, x, n) + c) % n;
+            y = (mul_mod(y, y, n) + c) % n;
+            y = (mul_mod(y, y, n) + c) % n;
+            d = gcd_u64(x.abs_diff(y), n);
+        }
+        if d != n {
+            return d;
+        }
+        // d == n: this seed collapsed; try the next polynomial.
+    }
+    unreachable!("pollard_rho: no factor found for composite n")
+}
+
 fn mod_pow(mut base: u64, mut exp: u64, modulus: u64) -> u64 {
     let mut result: u128 = 1;
     base %= modulus;
@@ -1777,63 +1937,74 @@ fn mod_pow(mut base: u64, mut exp: u64, modulus: u64) -> u64 {
     result as u64
 }
 
-fn erf(x: f64) -> f64 {
-    // Abramowitz & Stegun 7.1.26, |error| <= 1.5e-7.
-    let sign = if x < 0.0 { -1.0 } else { 1.0 };
-    let x = x.abs();
-    let t = 1.0 / (1.0 + 0.3275911 * x);
-    let y = 1.0
-        - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t
-            + 0.254829592)
-            * t
-            * (-x * x).exp();
-    sign * y
+fn is_temperature_unit(name: &str) -> bool {
+    matches!(name, "C" | "F" | "K")
 }
 
-fn unit_base(unit: &str) -> Option<(&'static str, f64)> {
-    Some(match unit {
-        "m" => ("length", 1.0),
-        "km" => ("length", 1000.0),
-        "cm" => ("length", 0.01),
-        "mm" => ("length", 0.001),
-        "in" => ("length", 0.0254),
-        "ft" => ("length", 0.3048),
-        "mi" => ("length", 1609.344),
-        "kg" => ("mass", 1.0),
-        "g" => ("mass", 0.001),
-        "lb" => ("mass", 0.45359237),
-        "oz" => ("mass", 0.028349523125),
-        "s" => ("time", 1.0),
-        "min" => ("time", 60.0),
-        "h" => ("time", 3600.0),
-        _ => return None,
-    })
-}
-
-fn convert_value(value: f64, from: &str, to: &str) -> Option<f64> {
-    if from == "C" || from == "F" || from == "K" || to == "C" || to == "F" || to == "K" {
-        if !(matches!(from, "C" | "F" | "K") && matches!(to, "C" | "F" | "K")) {
-            return None;
+fn convert_rational(amount: &Rational, from: &str, to: &str) -> Result<Rational, CalcError> {
+    if is_temperature_unit(from) || is_temperature_unit(to) {
+        if !is_temperature_unit(from) || !is_temperature_unit(to) {
+            return Err(CalcError::DomainError(
+                "temperature conversion mismatch".into(),
+            ));
         }
-        let celsius = match from {
-            "C" => value,
-            "F" => (value - 32.0) * 5.0 / 9.0,
-            "K" => value - 273.15,
+        let kelvin = crate::units::temperature_to_kelvin(amount, from)?;
+        return crate::units::temperature_from_kelvin(&kelvin, to);
+    }
+    let (dim_from, _, factor_from, is_temp_from) = crate::units::base_info(from)
+        .ok_or_else(|| CalcError::DomainError(format!("unknown unit {from}")))?;
+    let (dim_to, _, factor_to, is_temp_to) = crate::units::base_info(to)
+        .ok_or_else(|| CalcError::DomainError(format!("unknown unit {to}")))?;
+    if is_temp_from || is_temp_to || dim_from != dim_to {
+        return Err(CalcError::DomainError(format!(
+            "cannot convert from {from} to {to}"
+        )));
+    }
+    amount.mul(&factor_from)?.div(&factor_to)
+}
+
+fn convert_real(amount: &Real, from: &str, to: &str, prec: Precision) -> Result<Real, CalcError> {
+    if is_temperature_unit(from) || is_temperature_unit(to) {
+        if !is_temperature_unit(from) || !is_temperature_unit(to) {
+            return Err(CalcError::DomainError(
+                "temperature conversion mismatch".into(),
+            ));
+        }
+        // Affine conversion in Real precision via exact rational offsets.
+        let offset = |n: i64, d: i64| Rational::from_i64(n, d).unwrap().to_real(prec);
+        let kelvin = match from {
+            "K" => amount.clone(),
+            "C" => amount.add(&offset(27315, 100), prec)?,
+            "F" => {
+                let shifted = amount.sub(&offset(32, 1), prec)?;
+                shifted
+                    .mul(&offset(5, 9), prec)?
+                    .add(&offset(27315, 100), prec)?
+            }
             _ => unreachable!(),
         };
-        return Some(match to {
-            "C" => celsius,
-            "F" => celsius * 9.0 / 5.0 + 32.0,
-            "K" => celsius + 273.15,
+        return match to {
+            "K" => Ok(kelvin),
+            "C" => kelvin.sub(&offset(27315, 100), prec),
+            "F" => kelvin
+                .sub(&offset(27315, 100), prec)?
+                .mul(&offset(9, 5), prec)?
+                .add(&offset(32, 1), prec),
             _ => unreachable!(),
-        });
+        };
     }
-    let (dim_from, factor_from) = unit_base(from)?;
-    let (dim_to, factor_to) = unit_base(to)?;
-    if dim_from != dim_to {
-        return None;
+    let (dim_from, _, factor_from, is_temp_from) = crate::units::base_info(from)
+        .ok_or_else(|| CalcError::DomainError(format!("unknown unit {from}")))?;
+    let (dim_to, _, factor_to, is_temp_to) = crate::units::base_info(to)
+        .ok_or_else(|| CalcError::DomainError(format!("unknown unit {to}")))?;
+    if is_temp_from || is_temp_to || dim_from != dim_to {
+        return Err(CalcError::DomainError(format!(
+            "cannot convert from {from} to {to}"
+        )));
     }
-    Some(value * factor_from / factor_to)
+    amount
+        .mul(&factor_from.to_real(prec), prec)?
+        .div(&factor_to.to_real(prec), prec)
 }
 
 fn to_radians(arg: Real, ctx: &Context) -> Result<Real, CalcError> {
@@ -2119,6 +2290,25 @@ mod tests {
             }
             other => panic!("expected Real, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn constant_real_repeated_calls_return_equal_values() {
+        // The cached conversion must be identical on every call, at
+        // the default precision and at another precision.
+        let first_pi = constant_real(Constant::Pi, &ctx()).unwrap();
+        for _ in 0..5 {
+            assert_eq!(constant_real(Constant::Pi, &ctx()).unwrap(), first_pi);
+        }
+        let first_e = constant_real(Constant::E, &ctx()).unwrap();
+        for _ in 0..5 {
+            assert_eq!(constant_real(Constant::E, &ctx()).unwrap(), first_e);
+        }
+        let mut ctx150 = ctx();
+        ctx150.precision = Precision::from_digits(150).unwrap();
+        let pi150 = constant_real(Constant::Pi, &ctx150).unwrap();
+        assert_eq!(constant_real(Constant::Pi, &ctx150).unwrap(), pi150);
+        assert_ne!(pi150, first_pi);
     }
 
     #[test]
@@ -2414,6 +2604,70 @@ mod tests {
         );
     }
 
+    fn complex_parts(value: Value) -> (f64, f64) {
+        match value {
+            Value::Complex(re, im) => (re.to_f64_lossy(), im.to_f64_lossy()),
+            other => panic!("expected Complex, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn complex_pow_matches_repeated_multiplication() {
+        // (1+i)^2 = 2i, ^3 = -2+2i, ^4 = -4, ^10 = 32i.
+        assert_eq!(
+            complex_parts(eval_str("complex(1, 1) ^ 2", &Env::new(), &ctx()).unwrap()),
+            (0.0, 2.0)
+        );
+        assert_eq!(
+            complex_parts(eval_str("complex(1, 1) ^ 3", &Env::new(), &ctx()).unwrap()),
+            (-2.0, 2.0)
+        );
+        assert_eq!(
+            complex_parts(eval_str("complex(1, 1) ^ 4", &Env::new(), &ctx()).unwrap()),
+            (-4.0, 0.0)
+        );
+        assert_eq!(
+            complex_parts(eval_str("complex(1, 1) ^ 10", &Env::new(), &ctx()).unwrap()),
+            (0.0, 32.0)
+        );
+        // Negative exponents invert first: (1+i)^-1 = 1/2 - i/2,
+        // (1+i)^-2 = -i/2.
+        let (re, im) = complex_parts(eval_str("complex(1, 1) ^ -1", &Env::new(), &ctx()).unwrap());
+        assert!((re - 0.5).abs() < 1e-30 && (im + 0.5).abs() < 1e-30);
+        let (re, im) = complex_parts(eval_str("complex(1, 1) ^ -2", &Env::new(), &ctx()).unwrap());
+        assert!(re.abs() < 1e-30 && (im + 0.5).abs() < 1e-30);
+        // Zero exponent is 1.
+        assert_eq!(
+            complex_parts(eval_str("complex(3, 4) ^ 0", &Env::new(), &ctx()).unwrap()),
+            (1.0, 0.0)
+        );
+        // Zero base with a negative exponent is a division by zero.
+        assert!(matches!(
+            eval_str("complex(0, 0) ^ -1", &Env::new(), &ctx()),
+            Err(CalcError::DivisionByZero)
+        ));
+    }
+
+    #[test]
+    fn complex_pow_large_exponent_is_fast_and_correct() {
+        // i^1000000 = 1 (period 4); a linear loop would do 10^6
+        // multiplications, squaring does ~20.
+        assert_eq!(
+            complex_parts(eval_str("complex(0, 1) ^ 1000000", &Env::new(), &ctx()).unwrap()),
+            (1.0, 0.0)
+        );
+        assert_eq!(
+            complex_parts(eval_str("complex(1, 0) ^ 1000000", &Env::new(), &ctx()).unwrap()),
+            (1.0, 0.0)
+        );
+        // (1+i)^1000: angle 1000 * pi/4 = 250*pi, so the value is
+        // real and positive with magnitude 2^500; check it completes
+        // and is (numerically) real.
+        let (re, im) =
+            complex_parts(eval_str("complex(1, 1) ^ 1000", &Env::new(), &ctx()).unwrap());
+        assert!(re.is_finite() && re > 0.0 && im.abs() < 1e-20 * re.abs());
+    }
+
     #[test]
     fn complex_pow_i32_min_exponent_is_error_not_panic() {
         assert!(
@@ -2517,6 +2771,215 @@ mod tests {
         let v = eval_str("normpdf(0)", &Env::new(), &ctx()).unwrap();
         assert!(
             (rational_str_or_real(&v).parse::<f64>().unwrap() - 0.3989422804014327).abs() < 1e-9
+        );
+    }
+
+    #[test]
+    fn pmf_boundaries_are_finite() {
+        let approx = |s: &str, expected: f64| {
+            let v = eval_str(s, &Env::new(), &ctx()).unwrap();
+            let got = rational_str_or_real(&v).parse::<f64>().unwrap();
+            assert!(
+                (got - expected).abs() < 1e-12,
+                "{s} = {got}, expected {expected}"
+            );
+        };
+        approx("binompmf(0, 10, 0)", 1.0);
+        // p == 1: probability is 1 only for k == n (so (1, 10, 1) is 0).
+        approx("binompmf(10, 10, 1)", 1.0);
+        approx("binompmf(1, 10, 1)", 0.0);
+        approx("binompmf(1, 10, 0)", 0.0);
+        approx("binompmf(0, 10, 1)", 0.0);
+        approx("poissonpmf(0, 0)", 1.0);
+        approx("poissonpmf(1, 0)", 0.0);
+    }
+
+    #[test]
+    fn prime_miller_rabin_u64_range() {
+        assert!(matches!(
+            eval_str("prime(341550071728321)", &Env::new(), &ctx()).unwrap(),
+            Value::Bool(false)
+        ));
+        assert!(matches!(
+            eval_str("prime(2)", &Env::new(), &ctx()).unwrap(),
+            Value::Bool(true)
+        ));
+        assert!(matches!(
+            eval_str("prime(561)", &Env::new(), &ctx()).unwrap(),
+            Value::Bool(false)
+        ));
+    }
+
+    #[test]
+    fn gcd_i64_min_errors() {
+        assert!(eval_str("gcd(-9223372036854775808, 2)", &Env::new(), &ctx()).is_err());
+    }
+
+    #[test]
+    fn complex_division_by_tiny_nonzero() {
+        let v = eval_str("1 / complex(0, 1e-400)", &Env::new(), &ctx());
+        assert!(
+            matches!(v, Ok(Value::Complex(_, _))),
+            "tiny-but-nonzero complex divisor must not be DivisionByZero, got {v:?}"
+        );
+        let v = eval_str("complex(1, 0) / complex(0, 1e-400)", &Env::new(), &ctx());
+        assert!(
+            matches!(v, Ok(Value::Complex(_, _))),
+            "tiny-but-nonzero complex divisor must not be DivisionByZero, got {v:?}"
+        );
+    }
+
+    #[test]
+    fn median_rationals_exact_ordering() {
+        // 2^53 and 2^53+1 round to the same f64; exact median is 2^53+1.
+        let v = eval_str(
+            "median(9007199254740993, 9007199254740992, 9007199254740993)",
+            &Env::new(),
+            &ctx(),
+        )
+        .unwrap();
+        assert_eq!(rational_str(v), "9007199254740993");
+    }
+
+    #[test]
+    fn trace_requires_square() {
+        assert!(eval_str("trace([[1, 2], [3, 4], [5, 6]])", &Env::new(), &ctx()).is_err());
+        assert!(eval_str("trace([[1, 2, 3], [4, 5, 6]])", &Env::new(), &ctx()).is_err());
+        assert_eq!(
+            rational_str_or_real(
+                &eval_str("trace([[1, 2], [3, 4]])", &Env::new(), &ctx()).unwrap()
+            ),
+            "5"
+        );
+    }
+
+    #[test]
+    fn eval_f64_pow_nonfinite_errors() {
+        let bindings = std::collections::HashMap::new();
+        assert!(eval_f64(
+            &parser::parse("10 ^ 400").unwrap(),
+            &bindings,
+            AngleMode::Radians
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn normcdf_accuracy() {
+        let v = eval_str("normcdf(1.96)", &Env::new(), &ctx()).unwrap();
+        let got = rational_str_or_real(&v).parse::<f64>().unwrap();
+        assert!(
+            (got - 0.9750021048517795).abs() < 1e-9,
+            "normcdf(1.96) = {got}"
+        );
+    }
+
+    #[test]
+    fn convert_uses_exact_units_table() {
+        // yd, Wh, d, mL, t, mg, ms, kJ, kcal were missing from the
+        // old f64-only table.
+        assert_eq!(
+            rational_str(eval_str(r#"convert(1, "yd", "m")"#, &Env::new(), &ctx()).unwrap()),
+            "914/3125"
+        );
+        assert_eq!(
+            rational_str(eval_str(r#"convert(1, "Wh", "J")"#, &Env::new(), &ctx()).unwrap()),
+            "3600"
+        );
+        assert_eq!(
+            rational_str(eval_str(r#"convert(1, "d", "s")"#, &Env::new(), &ctx()).unwrap()),
+            "86400"
+        );
+        assert_eq!(
+            rational_str(eval_str(r#"convert(1, "mL", "L")"#, &Env::new(), &ctx()).unwrap()),
+            "1/1000"
+        );
+        assert_eq!(
+            rational_str(eval_str(r#"convert(1, "t", "kg")"#, &Env::new(), &ctx()).unwrap()),
+            "1000"
+        );
+        assert_eq!(
+            rational_str(eval_str(r#"convert(1, "mg", "kg")"#, &Env::new(), &ctx()).unwrap()),
+            "1/1000000"
+        );
+        assert_eq!(
+            rational_str(eval_str(r#"convert(1, "ms", "s")"#, &Env::new(), &ctx()).unwrap()),
+            "1/1000"
+        );
+        assert_eq!(
+            rational_str(eval_str(r#"convert(1, "kJ", "J")"#, &Env::new(), &ctx()).unwrap()),
+            "1000"
+        );
+        assert_eq!(
+            rational_str(eval_str(r#"convert(1, "kcal", "J")"#, &Env::new(), &ctx()).unwrap()),
+            "4184"
+        );
+        assert_eq!(
+            rational_str(eval_str(r#"convert(2, "kcal", "kJ")"#, &Env::new(), &ctx()).unwrap()),
+            "1046/125"
+        );
+    }
+
+    #[test]
+    fn convert_temperature_is_exact() {
+        // 25 C = 298.15 K exactly (5963/20), not 298.149999...
+        assert_eq!(
+            rational_str(eval_str(r#"convert(25, "C", "K")"#, &Env::new(), &ctx()).unwrap()),
+            "5963/20"
+        );
+        assert_eq!(
+            rational_str(eval_str(r#"convert(298.15, "K", "C")"#, &Env::new(), &ctx()).unwrap()),
+            "25"
+        );
+        assert_eq!(
+            rational_str(eval_str(r#"convert(32, "F", "K")"#, &Env::new(), &ctx()).unwrap()),
+            "5463/20"
+        );
+        assert_eq!(
+            rational_str(eval_str(r#"convert(212, "F", "C")"#, &Env::new(), &ctx()).unwrap()),
+            "100"
+        );
+    }
+
+    #[test]
+    fn pfact_large_prime() {
+        // 999999999999999989 is prime; trial division to sqrt(n)
+        // (~1e9 iterations) must not be required.
+        assert_eq!(
+            eval_str("pfact(999999999999999989)", &Env::new(), &ctx())
+                .unwrap()
+                .to_string(),
+            "[[999999999999999989]]"
+        );
+        // Composite with two large prime factors (~1e8 and ~1e9).
+        assert_eq!(
+            eval_str("pfact(99999989 * 999999937)", &Env::new(), &ctx())
+                .unwrap()
+                .to_string(),
+            "[[99999989, 999999937]]"
+        );
+    }
+
+    #[test]
+    fn unit_power_exponent_cap() {
+        assert!(eval_str("2_m ^ 2147483647", &Env::new(), &ctx()).is_err());
+        assert!(eval_str("2_m ^ 10001", &Env::new(), &ctx()).is_err());
+        assert!(eval_str("2_m ^ 2", &Env::new(), &ctx()).is_ok());
+    }
+
+    #[test]
+    fn abs_basic_still_works() {
+        assert_eq!(
+            rational_str(eval_str("abs(-5)", &Env::new(), &ctx()).unwrap()),
+            "5"
+        );
+        assert_eq!(
+            rational_str(eval_str("abs(5)", &Env::new(), &ctx()).unwrap()),
+            "5"
+        );
+        assert_eq!(
+            rational_str(eval_str("abs(-2.5)", &Env::new(), &ctx()).unwrap()),
+            "5/2"
         );
     }
 }

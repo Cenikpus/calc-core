@@ -11,7 +11,7 @@ use std::str::FromStr;
 ///
 /// `Double` is IEEE double precision (53 bits of significand). `Digits(n)`
 /// requests roughly `n` decimal digits of precision.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Precision {
     Double,
     Digits(u32),
@@ -85,6 +85,10 @@ impl Real {
 
     pub fn is_zero(&self) -> bool {
         self.0.is_zero()
+    }
+
+    pub fn is_negative(&self) -> bool {
+        self.0.is_sign_negative()
     }
 
     pub fn add(&self, other: &Self, prec: Precision) -> Result<Self, CalcError> {
@@ -413,31 +417,33 @@ impl Rational {
     }
 
     pub fn add(&self, other: &Self) -> Result<Self, CalcError> {
-        Ok(Rational(self.0.clone() + other.0.clone()))
+        // Malachite implements arithmetic for `&Rational`, so no clone
+        // of either operand is needed.
+        Ok(Rational(&self.0 + &other.0))
     }
 
     pub fn sub(&self, other: &Self) -> Result<Self, CalcError> {
-        Ok(Rational(self.0.clone() - other.0.clone()))
+        Ok(Rational(&self.0 - &other.0))
     }
 
     pub fn mul(&self, other: &Self) -> Result<Self, CalcError> {
-        Ok(Rational(self.0.clone() * other.0.clone()))
+        Ok(Rational(&self.0 * &other.0))
     }
 
     pub fn div(&self, other: &Self) -> Result<Self, CalcError> {
         if other.0 == malachite::Rational::ZERO {
             return Err(CalcError::DivisionByZero);
         }
-        Ok(Rational(self.0.clone() / other.0.clone()))
+        Ok(Rational(&self.0 / &other.0))
     }
 
     pub fn neg(&self) -> Self {
-        Rational(-self.0.clone())
+        Rational(-&self.0)
     }
 
     pub fn abs(&self) -> Self {
         if self.0 < malachite::Rational::ZERO {
-            Rational(-self.0.clone())
+            Rational(-&self.0)
         } else {
             self.clone()
         }
@@ -452,11 +458,26 @@ impl Rational {
                 return Err(CalcError::DivisionByZero);
             }
         }
-        Ok(Rational(self.0.clone().pow(exp as i64)))
+        Ok(Rational((&self.0).pow(exp as i64)))
     }
 
     pub fn is_integer(&self) -> bool {
         *self.0.denominator_ref() == 1
+    }
+
+    pub fn is_zero(&self) -> bool {
+        self.0 == malachite::Rational::ZERO
+    }
+
+    pub fn is_one(&self) -> bool {
+        self.0 == malachite::Rational::ONE
+    }
+
+    /// Exact value as an `i64`, or `None` when the rational is not an
+    /// integer representable in `i64`. Uses malachite's `TryFrom`
+    /// conversion directly instead of formatting and re-parsing.
+    pub fn as_i64(&self) -> Option<i64> {
+        i64::try_from(&self.0).ok()
     }
 
     pub fn to_real(&self, prec: Precision) -> Real {
@@ -467,6 +488,18 @@ impl Rational {
 impl fmt::Display for Rational {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(&self.0, f)
+    }
+}
+
+impl PartialOrd for Rational {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Rational {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.cmp(&other.0)
     }
 }
 
@@ -683,6 +716,25 @@ mod tests {
         let slightly_above_one = Rational::from_decimal_str(&decimal).unwrap().to_real(prec);
         assert_ne!(one, slightly_above_one);
         assert!(one.approx_eq(&slightly_above_one, 30));
+    }
+
+    #[test]
+    fn rational_is_one_and_as_i64() {
+        assert!(Rational::from_i64(1, 1).unwrap().is_one());
+        assert!(Rational::from_i64(2, 2).unwrap().is_one());
+        assert!(!Rational::from_i64(0, 1).unwrap().is_one());
+        assert!(!Rational::from_i64(-1, 1).unwrap().is_one());
+        assert!(!Rational::from_i64(1, 2).unwrap().is_one());
+        assert_eq!(Rational::from_i64(-42, 1).unwrap().as_i64(), Some(-42));
+        assert_eq!(Rational::from_i64(1, 2).unwrap().as_i64(), None);
+        assert_eq!(Rational::from_i64(2, 2).unwrap().as_i64(), Some(1));
+        // Out of i64 range: no truncation.
+        assert_eq!(
+            Rational::from_decimal_str("99999999999999999999999999")
+                .unwrap()
+                .as_i64(),
+            None
+        );
     }
 
     #[test]

@@ -25,6 +25,46 @@ fn int_real(n: i64, prec: Precision) -> Real {
     Real::from_integer(n, prec)
 }
 
+fn precision_digits(prec: Precision) -> u32 {
+    match prec {
+        Precision::Double => 17,
+        Precision::Digits(d) => d,
+    }
+}
+
+/// Termination threshold for `*_real` series: well below the
+/// requested precision instead of a fixed 1e-28 cap, which would
+/// limit every series to ~28 digits regardless of `Precision`.
+fn series_eps(prec: Precision) -> f64 {
+    match prec {
+        Precision::Double => 1e-17,
+        Precision::Digits(d) => 10f64.powi(-((d + 10).min(300) as i32)),
+    }
+}
+
+/// Shift target for Stirling / digamma asymptotics: large enough
+/// that the optimal-truncation error `exp(-2*pi*z)` is below the
+/// requested precision.
+fn asymptotic_shift(prec: Precision) -> i64 {
+    let digits = precision_digits(prec) as i64;
+    ((digits + 15) * 3665 / 10000 + 5).max(25)
+}
+
+/// Bernoulli numbers `B_0..=n` as exact rationals (Akiyama–Tanigawa).
+fn bernoulli_numbers(n: usize) -> Vec<Rational> {
+    let mut a: Vec<Rational> = vec![Rational::from_i64(0, 1).unwrap(); n + 1];
+    let mut result: Vec<Rational> = Vec::with_capacity(n + 1);
+    for m in 0..=n {
+        a[m] = Rational::from_i64(1, (m + 1) as i64).unwrap();
+        for j in (1..=m).rev() {
+            let diff = a[j - 1].sub(&a[j]).unwrap();
+            a[j - 1] = diff.mul(&Rational::from_i64(j as i64, 1).unwrap()).unwrap();
+        }
+        result.push(a[0].clone());
+    }
+    result
+}
+
 // ---------- erf / erfi (f64) ----------
 
 pub fn erf_f64(x: f64) -> f64 {
@@ -109,7 +149,7 @@ pub fn erf_real(x: &Real, prec: Precision) -> Result<Real, CalcError> {
                     prec,
                 )?;
             sum = sum.add(&term, prec)?;
-            if term.to_f64_lossy().abs() < 1e-28 {
+            if term.to_f64_lossy().abs() < series_eps(prec) {
                 break;
             }
         }
@@ -127,7 +167,7 @@ pub fn erf_real(x: &Real, prec: Precision) -> Result<Real, CalcError> {
             }
             term = next;
             s = s.add(&term, prec)?;
-            if term.to_f64_lossy().abs() < 1e-28 {
+            if term.to_f64_lossy().abs() < series_eps(prec) {
                 break;
             }
         }
@@ -161,7 +201,7 @@ pub fn erfi_real(x: &Real, prec: Precision) -> Result<Real, CalcError> {
                     prec,
                 )?;
             sum = sum.add(&term, prec)?;
-            if term.to_f64_lossy().abs() < 1e-28 {
+            if term.to_f64_lossy().abs() < series_eps(prec) {
                 break;
             }
         }
@@ -181,7 +221,7 @@ pub fn erfi_real(x: &Real, prec: Precision) -> Result<Real, CalcError> {
             }
             term = next;
             s = s.add(&term, prec)?;
-            if term.to_f64_lossy().abs() < 1e-28 {
+            if term.to_f64_lossy().abs() < series_eps(prec) {
                 break;
             }
         }
@@ -299,7 +339,7 @@ fn fresnel_asymptotic_real(ax: &Real, prec: Precision) -> Result<(Real, Real), C
         let term_im = cre.mul(&sin_z, prec)?.add(&cim.mul(&cos_z, prec)?, prec)?;
         re = re.add(&term_re.mul(&pow_z, prec)?, prec)?;
         im = im.add(&term_im.mul(&pow_z, prec)?, prec)?;
-        if mag < 1e-28 {
+        if mag < series_eps(prec) {
             break;
         }
         prev_mag = Some(mag);
@@ -348,7 +388,7 @@ pub fn fresnelc_real(x: &Real, prec: Precision) -> Result<Real, CalcError> {
                 prec,
             )?;
         sum = sum.add(&term, prec)?;
-        if term.to_f64_lossy().abs() < 1e-28 {
+        if term.to_f64_lossy().abs() < series_eps(prec) {
             break;
         }
     }
@@ -384,7 +424,7 @@ pub fn fresnels_real(x: &Real, prec: Precision) -> Result<Real, CalcError> {
                 prec,
             )?;
         sum = sum.add(&term, prec)?;
-        if term.to_f64_lossy().abs() < 1e-28 {
+        if term.to_f64_lossy().abs() < series_eps(prec) {
             break;
         }
     }
@@ -442,7 +482,7 @@ pub fn ei_real(x: &Real, prec: Precision) -> Result<Real, CalcError> {
         for k in 2..400 {
             term = term.mul(x, prec)?.div(&int_real(k, prec), prec)?;
             sum = sum.add(&term.div(&int_real(k, prec), prec)?, prec)?;
-            if term.to_f64_lossy().abs() < 1e-28 {
+            if term.to_f64_lossy().abs() < series_eps(prec) {
                 break;
             }
         }
@@ -579,7 +619,7 @@ fn si_ci_asymptotic_real(ax: &Real, prec: Precision) -> Result<(Real, Real), Cal
         let term_im = cre.mul(&sin_x, prec)?.add(&cim.mul(&cos_x, prec)?, prec)?;
         re = re.add(&term_re.mul(&pow_x, prec)?, prec)?;
         im = im.add(&term_im.mul(&pow_x, prec)?, prec)?;
-        if mag < 1e-28 {
+        if mag < series_eps(prec) {
             break;
         }
         prev_mag = Some(mag);
@@ -622,7 +662,7 @@ pub fn si_real(x: &Real, prec: Precision) -> Result<Real, CalcError> {
                 prec,
             )?;
         sum = sum.add(&term, prec)?;
-        if term.to_f64_lossy().abs() < 1e-28 {
+        if term.to_f64_lossy().abs() < series_eps(prec) {
             break;
         }
     }
@@ -653,7 +693,7 @@ pub fn ci_real(x: &Real, prec: Precision) -> Result<Real, CalcError> {
                 prec,
             )?;
         sum = sum.add(&term, prec)?;
-        if term.to_f64_lossy().abs() < 1e-28 {
+        if term.to_f64_lossy().abs() < series_eps(prec) {
             break;
         }
     }
@@ -728,7 +768,7 @@ pub fn lambertw_real(x: &Real, prec: Precision) -> Result<Real, CalcError> {
             .mul(&int_real(2, prec), prec)?
             .div(&denom, prec)?;
         w = w.sub(&delta, prec)?;
-        if delta.to_f64_lossy().abs() < 1e-28 {
+        if delta.to_f64_lossy().abs() < series_eps(prec) {
             break;
         }
     }
@@ -786,23 +826,44 @@ pub fn gamma_real(x: &Real, prec: Precision) -> Result<Real, CalcError> {
         )?;
         return pi_real(prec)?.div(&denom, prec);
     }
-    let z = x.sub(&int_real(1, prec), prec)?;
-    let mut a = Real::from_f64(LANCZOS[0], prec)?;
-    for (k, c) in LANCZOS.iter().enumerate().skip(1) {
-        let term = Real::from_f64(*c, prec)?.div(&z.add(&int_real(k as i64, prec), prec)?, prec)?;
-        a = a.add(&term, prec)?;
-    }
-    let t = z.add(&int_real(15, prec).div(&int_real(2, prec), prec)?, prec)?;
-    let two_pi_sqrt = Real::from_integer(2, prec)
-        .mul(&pi_real(prec)?, prec)?
-        .sqrt(prec)?;
-    two_pi_sqrt
-        .mul(
-            &t.pow(&z.add(&Real::from_f64(0.5, prec)?, prec)?, prec)?,
+    // Stirling series at z = x + shift, with exact-rational
+    // Bernoulli coefficients. The old f64 Lanczos coefficients
+    // capped accuracy at ~15 digits regardless of `prec`.
+    let shift = asymptotic_shift(prec);
+    let z = x.add(&int_real(shift, prec), prec)?;
+    let half = int_real(1, prec).div(&int_real(2, prec), prec)?;
+    let mut log_gamma = z
+        .sub(&half, prec)?
+        .mul(&z.ln(prec)?, prec)?
+        .sub(&z, prec)?
+        .add(
+            &half.mul(
+                &pi_real(prec)?.mul(&int_real(2, prec), prec)?.ln(prec)?,
+                prec,
+            )?,
             prec,
-        )?
-        .mul(&t.neg(prec)?.exp(prec)?, prec)?
-        .mul(&a, prec)
+        )?;
+    // Terms B_{2k} / (2k(2k-1) z^{2k-1}); z_pow tracks z^{2k-1}.
+    let max_k = ((std::f64::consts::PI * shift as f64) as usize + 10).max(12);
+    let bernoulli = bernoulli_numbers(2 * max_k);
+    let mut z_pow = z.clone();
+    let z2 = z.mul(&z, prec)?;
+    for k in 1..=max_k {
+        let coeff =
+            bernoulli[2 * k].div(&Rational::from_i64((2 * k * (2 * k - 1)) as i64, 1).unwrap())?;
+        let term = coeff.to_real(prec).div(&z_pow, prec)?;
+        log_gamma = log_gamma.add(&term, prec)?;
+        if term.to_f64_lossy().abs() < series_eps(prec) {
+            break;
+        }
+        z_pow = z_pow.mul(&z2, prec)?;
+    }
+    let mut gamma_z = log_gamma.exp(prec)?;
+    // Gamma(x + shift) = Gamma(x) * x (x+1) ... (x+shift-1).
+    for i in 0..shift {
+        gamma_z = gamma_z.div(&x.add(&int_real(i, prec), prec)?, prec)?;
+    }
+    Ok(gamma_z)
 }
 
 pub fn digamma_f64(x: f64) -> Result<f64, CalcError> {
@@ -842,55 +903,31 @@ pub fn digamma_real(x: &Real, prec: Precision) -> Result<Real, CalcError> {
         return digamma_real(&one_minus, prec)?
             .sub(&pi_real(prec)?.div(&pi_x.tan(prec)?, prec)?, prec);
     }
+    let shift = asymptotic_shift(prec) as f64;
     let mut acc = int_real(0, prec);
     let mut xx = x.clone();
-    while xx.to_f64_lossy() < 10.0 {
+    while xx.to_f64_lossy() < shift {
         acc = acc.sub(&int_real(1, prec).div(&xx, prec)?, prec)?;
         xx = xx.add(&int_real(1, prec), prec)?;
     }
-    let x2 = xx.mul(&xx, prec)?;
-    let term = xx
-        .ln(prec)?
-        .sub(
-            &int_real(1, prec).div(&xx.mul(&int_real(2, prec), prec)?, prec)?,
-            prec,
-        )?
-        .sub(
-            &int_real(1, prec).div(&x2.mul(&int_real(12, prec), prec)?, prec)?,
-            prec,
-        )?
-        .add(
-            &int_real(1, prec).div(
-                &x2.pow(&int_real(2, prec), prec)?
-                    .mul(&int_real(120, prec), prec)?,
-                prec,
-            )?,
-            prec,
-        )?
-        .sub(
-            &int_real(1, prec).div(
-                &x2.pow(&int_real(3, prec), prec)?
-                    .mul(&int_real(252, prec), prec)?,
-                prec,
-            )?,
-            prec,
-        )?
-        .add(
-            &int_real(1, prec).div(
-                &x2.pow(&int_real(4, prec), prec)?
-                    .mul(&int_real(240, prec), prec)?,
-                prec,
-            )?,
-            prec,
-        )?
-        .sub(
-            &int_real(1, prec).div(
-                &x2.pow(&int_real(5, prec), prec)?
-                    .mul(&int_real(132, prec), prec)?,
-                prec,
-            )?,
-            prec,
-        )?;
+    // psi(z) ~ ln z - 1/(2z) - sum_k B_{2k} / (2k z^{2k})
+    let mut term = xx.ln(prec)?.sub(
+        &int_real(1, prec).div(&xx.mul(&int_real(2, prec), prec)?, prec)?,
+        prec,
+    )?;
+    let max_k = ((std::f64::consts::PI * shift) as usize + 10).max(12);
+    let bernoulli = bernoulli_numbers(2 * max_k);
+    let mut x_pow = xx.mul(&xx, prec)?; // z^2
+    let x2 = x_pow.clone();
+    for k in 1..=max_k {
+        let coeff = bernoulli[2 * k].div(&Rational::from_i64((2 * k) as i64, 1).unwrap())?;
+        let addend = coeff.to_real(prec).div(&x_pow, prec)?;
+        term = term.sub(&addend, prec)?;
+        if addend.to_f64_lossy().abs() < series_eps(prec) {
+            break;
+        }
+        x_pow = x_pow.mul(&x2, prec)?;
+    }
     acc.add(&term, prec)
 }
 
@@ -911,6 +948,60 @@ mod tests {
         assert!((si_f64(100.0) - 1.5622254668890563).abs() < 1e-9);
         assert!((ci_f64(100.0).unwrap() + 0.005148825142610492).abs() < 1e-9);
         assert!((si_f64(-100.0) + 1.5622254668890563).abs() < 1e-9);
+    }
+
+    #[test]
+    fn gamma_real_high_precision() {
+        let prec = Precision::DEFAULT;
+        let five = Real::from_integer(5, prec);
+        let g = gamma_real(&five, prec).unwrap();
+        assert!(
+            g.approx_eq(&Real::from_integer(24, prec), 30),
+            "gamma(5) = {g}, expected 24 to 30 digits"
+        );
+        let half = Real::from_integer(1, prec)
+            .div(&Real::from_integer(2, prec), prec)
+            .unwrap();
+        let sqrt_pi = pi_real(prec).unwrap().sqrt(prec).unwrap();
+        assert!(
+            gamma_real(&half, prec).unwrap().approx_eq(&sqrt_pi, 30),
+            "gamma(1/2) should equal sqrt(pi) to 30 digits"
+        );
+        let one = Real::from_integer(1, prec);
+        assert!(
+            gamma_real(&one, prec).unwrap().approx_eq(&one, 30),
+            "gamma(1) should equal 1 to 30 digits"
+        );
+    }
+
+    #[test]
+    fn digamma_real_high_precision() {
+        let prec = Precision::DEFAULT;
+        let one = Real::from_integer(1, prec);
+        let d = digamma_real(&one, prec).unwrap();
+        let expected =
+            Rational::from_decimal_str("-0.57721566490153286060651209008240243104215933593992")
+                .unwrap()
+                .to_real(prec);
+        assert!(
+            d.approx_eq(&expected, 30),
+            "digamma(1) = {d}, expected {expected} to 30 digits"
+        );
+    }
+
+    #[test]
+    fn gamma_digamma_at_digits_60() {
+        let prec = Precision::Digits(60);
+        let five = Real::from_integer(5, prec);
+        assert!(gamma_real(&five, prec)
+            .unwrap()
+            .approx_eq(&Real::from_integer(24, prec), 50));
+        let one = Real::from_integer(1, prec);
+        let expected =
+            Rational::from_decimal_str("-0.57721566490153286060651209008240243104215933593992")
+                .unwrap()
+                .to_real(prec);
+        assert!(digamma_real(&one, prec).unwrap().approx_eq(&expected, 45));
     }
 
     #[test]

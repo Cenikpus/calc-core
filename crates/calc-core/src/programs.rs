@@ -6,15 +6,24 @@
 //! `IF` / `ELSE` / `ENDIF`, `REPEAT` / `UNTIL`, `FOR name lo hi` /
 //! `NEXT`. Execution runs on a [`Calculator`]'s stack with a
 //! 100,000-step limit.
+//!
+//! Builtins: every fixed-arity builtin in `eval` is available as a
+//! token, popping its arguments from the stack (last argument on
+//! top). The exceptions are intentional: the variadic
+//! `mean`/`variance`/`stddev`/`median`/`sum`/`product` have no
+//! arity a token could declare, and `convert` needs `Text` unit
+//! names, which program tokens cannot push. Those remain
+//! algebraic-expression only.
 
 use crate::error::CalcError;
-use crate::eval::{eval, Value};
+use crate::eval::{eval, eval_with_bindings, Value};
 use crate::expr::{BinOp, Expr};
 use crate::number::{Precision, Rational, Real};
 use crate::parser;
 use crate::stack::Calculator;
 
 const MAX_STEPS: usize = 100_000;
+const MAX_PARSE_DEPTH: usize = 64;
 
 #[derive(Debug, Clone)]
 pub enum ProgramOp {
@@ -89,7 +98,11 @@ impl Parser {
     fn parse_block(
         &mut self,
         stops: &[&str],
+        depth: usize,
     ) -> Result<(Vec<ProgramOp>, Option<String>), CalcError> {
+        if depth > MAX_PARSE_DEPTH {
+            return Err(parse_error("program nesting too deep"));
+        }
         let mut ops = Vec::new();
         while let Some(tok) = self.peek() {
             if stops.contains(&tok) {
@@ -98,7 +111,7 @@ impl Parser {
             match tok {
                 "IF" => {
                     self.next();
-                    let (then_ops, stop) = self.parse_block(&["ELSE", "ENDIF"])?;
+                    let (then_ops, stop) = self.parse_block(&["ELSE", "ENDIF"], depth + 1)?;
                     let if_idx = ops.len();
                     ops.push(ProgramOp::If(usize::MAX));
                     ops.extend(then_ops);
@@ -106,7 +119,7 @@ impl Parser {
                         Some("ELSE") => {
                             let else_idx = ops.len();
                             ops.push(ProgramOp::Else(usize::MAX));
-                            let (else_ops, stop2) = self.parse_block(&["ENDIF"])?;
+                            let (else_ops, stop2) = self.parse_block(&["ENDIF"], depth + 1)?;
                             ops.extend(else_ops);
                             if stop2.is_none() {
                                 return Err(parse_error("ENDIF expected after ELSE"));
@@ -128,7 +141,7 @@ impl Parser {
                     self.next();
                     let start = ops.len();
                     ops.push(ProgramOp::Repeat);
-                    let (body, stop) = self.parse_block(&["UNTIL"])?;
+                    let (body, stop) = self.parse_block(&["UNTIL"], depth + 1)?;
                     ops.extend(body);
                     if stop.is_none() {
                         return Err(parse_error("UNTIL expected after REPEAT"));
@@ -180,6 +193,25 @@ fn parse_error(message: impl Into<String>) -> CalcError {
     }
 }
 
+/// Arity of a fixed-arity builtin usable as a program token, or
+/// `None` for non-builtins and for the variadic/`convert` builtins
+/// programs cannot express (see the module docs).
+fn builtin_arity(name: &str) -> Option<usize> {
+    Some(match name {
+        // Unary numeric / special functions.
+        "sin" | "cos" | "tan" | "sec" | "csc" | "cot" | "exp" | "ln" | "log10" | "sqrt" | "abs"
+        | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh"
+        | "erf" | "erfi" | "fresnels" | "fresnelc" | "ei" | "ci" | "si" | "gamma" | "digamma"
+        | "lambertw" => 1,
+        // Unary extended builtins.
+        "re" | "im" | "conj" | "det" | "inv" | "transpose" | "trace" | "factorial" | "prime"
+        | "pfact" | "normpdf" | "normcdf" => 1,
+        // Binary extended builtins.
+        "complex" | "gcd" | "lcm" | "binompmf" | "poissonpmf" => 2,
+        _ => return None,
+    })
+}
+
 fn parse_simple_op(tok: &str) -> Result<ProgramOp, CalcError> {
     match tok {
         "+" => Ok(ProgramOp::Binary(BinOp::Add)),
@@ -211,9 +243,7 @@ fn parse_simple_op(tok: &str) -> Result<ProgramOp, CalcError> {
                 Ok(ProgramOp::Recall(name.to_string()))
             }
         }
-        "sin" | "cos" | "tan" | "exp" | "ln" | "log10" | "sqrt" | "abs" => {
-            Ok(ProgramOp::Call(tok.to_string()))
-        }
+        _ if builtin_arity(tok).is_some() => Ok(ProgramOp::Call(tok.to_string())),
         _ => {
             if let Ok(r) = Rational::from_decimal_str(tok) {
                 Ok(ProgramOp::Push(Value::Rational(r)))
@@ -246,7 +276,7 @@ pub fn parse_program(source: &str) -> Result<Program, CalcError> {
         return Err(parse_error("program name is empty"));
     }
     let mut parser = Parser { tokens, pos: 0 };
-    let (ops, stop) = parser.parse_block(&[])?;
+    let (ops, stop) = parser.parse_block(&[], 0)?;
     if stop.is_some() {
         return Err(parse_error("unexpected block terminator"));
     }
@@ -262,11 +292,43 @@ struct LoopState {
 fn pop_condition(calc: &mut Calculator) -> Result<bool, CalcError> {
     match calc.pop()? {
         Value::Bool(b) => Ok(b),
-        Value::Rational(r) => Ok(r.to_string() != "0"),
-        Value::Real(r) => Ok(r.to_f64_lossy() != 0.0),
+        Value::Rational(r) => Ok(!r.is_zero()),
+        Value::Real(r) => Ok(!r.is_zero()),
         _ => Err(CalcError::DomainError(
             "IF/UNTIL condition must be numeric or boolean".to_string(),
         )),
+    }
+}
+
+/// Exact ordering for numeric values: Rationals compare as
+/// Rationals (no f64 rounding, no tolerance); mixed Rational/Real
+/// pairs convert the Rational at the working precision and compare
+/// via the Real difference, whose sign is exact at that precision.
+fn compare_numeric(
+    lhs: &Value,
+    rhs: &Value,
+    prec: Precision,
+) -> Result<std::cmp::Ordering, CalcError> {
+    use std::cmp::Ordering;
+    match (lhs, rhs) {
+        (Value::Rational(a), Value::Rational(b)) => Ok(a.cmp(b)),
+        (Value::Real(a), Value::Real(b)) => {
+            let diff = a.sub(b, prec)?;
+            if diff.is_zero() {
+                Ok(Ordering::Equal)
+            } else if diff.is_negative() {
+                Ok(Ordering::Less)
+            } else {
+                Ok(Ordering::Greater)
+            }
+        }
+        (Value::Rational(a), Value::Real(b)) => {
+            compare_numeric(&Value::Real(a.to_real(prec)), &Value::Real(b.clone()), prec)
+        }
+        (Value::Real(a), Value::Rational(b)) => {
+            compare_numeric(&Value::Real(a.clone()), &Value::Real(b.to_real(prec)), prec)
+        }
+        _ => Err(CalcError::DomainError("expected numeric value".to_string())),
     }
 }
 
@@ -278,14 +340,26 @@ fn value_to_f64(v: &Value) -> Result<f64, CalcError> {
     }
 }
 
-fn apply_builtin(name: &str, arg: Value, calc: &Calculator) -> Result<Value, CalcError> {
-    let mut child = calc.env.clone();
-    child.define_variable("__prog_arg", arg);
+fn apply_builtin(name: &str, args: Vec<Value>, calc: &Calculator) -> Result<Value, CalcError> {
+    // Bind the popped arguments as temporary variables and evaluate
+    // the call against the borrowed env (no `Env` clone).
+    let bindings: Vec<(String, Value)> = args
+        .into_iter()
+        .enumerate()
+        .map(|(i, value)| (format!("__prog_arg{i}"), value))
+        .collect();
     let expr = Expr::Call {
         name: name.to_string(),
-        args: vec![Expr::Variable("__prog_arg".to_string())],
+        args: bindings
+            .iter()
+            .map(|(var, _)| Expr::Variable(var.clone()))
+            .collect(),
     };
-    eval(&expr, &child, &calc.ctx)
+    let binding_refs: Vec<(&str, Value)> = bindings
+        .iter()
+        .map(|(var, value)| (var.as_str(), value.clone()))
+        .collect();
+    eval_with_bindings(&expr, &calc.env, &calc.ctx, &binding_refs)
 }
 
 /// Execute `program` on `calc`'s stack and environment.
@@ -319,8 +393,14 @@ pub fn execute_program(program: &Program, calc: &mut Calculator) -> Result<(), C
                 }
             }
             ProgramOp::Call(name) => {
-                let arg = calc.pop()?;
-                calc.enter(apply_builtin(name, arg, calc)?);
+                let arity = builtin_arity(name).unwrap_or(1);
+                // Pop in reverse: the top of the stack is the last arg.
+                let mut args = Vec::with_capacity(arity);
+                for _ in 0..arity {
+                    args.push(calc.pop()?);
+                }
+                args.reverse();
+                calc.enter(apply_builtin(name, args, calc)?);
             }
             ProgramOp::Compare(op) => {
                 let rhs = calc.pop()?;
@@ -336,14 +416,15 @@ pub fn execute_program(program: &Program, calc: &mut Calculator) -> Result<(), C
                         }
                     },
                     _ => {
-                        let (a, b) = (value_to_f64(&lhs)?, value_to_f64(&rhs)?);
+                        use std::cmp::Ordering;
+                        let ord = compare_numeric(&lhs, &rhs, calc.ctx.precision)?;
                         match op {
-                            CompareOp::Eq => (a - b).abs() < 1e-12,
-                            CompareOp::Ne => (a - b).abs() >= 1e-12,
-                            CompareOp::Lt => a < b,
-                            CompareOp::Le => a <= b,
-                            CompareOp::Gt => a > b,
-                            CompareOp::Ge => a >= b,
+                            CompareOp::Eq => ord == Ordering::Equal,
+                            CompareOp::Ne => ord != Ordering::Equal,
+                            CompareOp::Lt => ord == Ordering::Less,
+                            CompareOp::Le => ord != Ordering::Greater,
+                            CompareOp::Gt => ord == Ordering::Greater,
+                            CompareOp::Ge => ord != Ordering::Less,
                         }
                     }
                 };
@@ -403,8 +484,8 @@ pub fn execute_program(program: &Program, calc: &mut Calculator) -> Result<(), C
                 }
             }
             ProgramOp::For { name, lo, hi } => {
-                let lo_v = eval(lo, &calc.env.clone(), &calc.ctx)?;
-                let hi_v = eval(hi, &calc.env.clone(), &calc.ctx)?;
+                let lo_v = eval(lo, &calc.env, &calc.ctx)?;
+                let hi_v = eval(hi, &calc.env, &calc.ctx)?;
                 calc.env.define_variable(name, lo_v);
                 loops.push(LoopState {
                     name: name.clone(),
@@ -437,13 +518,10 @@ pub fn execute_program(program: &Program, calc: &mut Calculator) -> Result<(), C
                         )
                     }
                 };
-                // For the exact Rational path, compare numerically
-                // via the Rational values themselves.
+                // Rational bounds compare exactly via Rational Ord,
+                // so loops above 2^53 terminate correctly.
                 let still_running = match (&next_val, &state.hi) {
-                    (Value::Rational(n), Value::Rational(h)) => {
-                        n.to_real(crate::number::Precision::Double).to_f64_lossy()
-                            <= h.to_real(crate::number::Precision::Double).to_f64_lossy()
-                    }
+                    (Value::Rational(n), Value::Rational(h)) => n <= h,
                     _ => still_running,
                 };
                 if still_running {
@@ -495,6 +573,63 @@ mod tests {
     }
 
     #[test]
+    fn program_compare_distinct_rationals_rounding_to_same_f64() {
+        // 2^53 and 2^53+1 are distinct rationals but the same f64.
+        let calc = run("cmp: 9007199254740992 9007199254740993 =");
+        assert_eq!(calc.stack.last().unwrap().to_string(), "false");
+        let calc = run("cmp: 9007199254740992 9007199254740993 <");
+        assert_eq!(calc.stack.last().unwrap().to_string(), "true");
+        let calc = run("cmp: 9007199254740992 9007199254740993 <>");
+        assert_eq!(calc.stack.last().unwrap().to_string(), "true");
+        let calc = run("cmp: 9007199254740993 9007199254740993 =");
+        assert_eq!(calc.stack.last().unwrap().to_string(), "true");
+    }
+
+    #[test]
+    fn program_if_on_tiny_nonzero_real() {
+        // 1e-400 is non-zero at Digits(34) but underflows f64 to 0.0.
+        let mut calc = Calculator::new();
+        calc.env.define_variable(
+            "tiny",
+            Value::Real(
+                Rational::from_decimal_str("1e-400")
+                    .unwrap()
+                    .to_real(Precision::DEFAULT),
+            ),
+        );
+        let program = parse_program("t: RCL:tiny IF 42 ELSE 7 ENDIF").unwrap();
+        execute_program(&program, &mut calc).unwrap();
+        assert_eq!(calc.stack.last().unwrap().to_string(), "42");
+    }
+
+    #[test]
+    fn program_for_loop_above_2_to_53() {
+        // Single-iteration loop at 2^53+1: f64 comparison of the
+        // incremented bound against the hi bound would loop forever.
+        let calc =
+            run("cnt: 0 STO:cnt FOR k 9007199254740993 9007199254740993 RCL:cnt 1 + STO:cnt NEXT");
+        assert_eq!(calc.env.lookup_variable("cnt").unwrap().to_string(), "1");
+        let calc =
+            run("cnt: 0 STO:cnt FOR k 9007199254740992 9007199254740995 RCL:cnt 1 + STO:cnt NEXT");
+        assert_eq!(calc.env.lookup_variable("cnt").unwrap().to_string(), "4");
+    }
+
+    #[test]
+    fn program_nested_blocks_depth_cap() {
+        let deep_if = format!("p: {} 1 {}", "IF 1 ".repeat(100), ["ENDIF"; 100].join(" "));
+        assert!(parse_program(&deep_if).is_err());
+        let deep_repeat = format!(
+            "p: {} 1 {}",
+            "REPEAT ".repeat(100),
+            ["UNTIL"; 100].join(" ")
+        );
+        assert!(parse_program(&deep_repeat).is_err());
+        // Moderate nesting still parses.
+        let ok = format!("p: {} 1 {}", "IF 1 ".repeat(10), ["ENDIF"; 10].join(" "));
+        assert!(parse_program(&ok).is_ok());
+    }
+
+    #[test]
     fn program_repeat_step_limit() {
         let program = parse_program("loop: REPEAT 0 UNTIL").unwrap();
         let mut calc = Calculator::new();
@@ -502,6 +637,56 @@ mod tests {
             execute_program(&program, &mut calc),
             Err(CalcError::StepLimit)
         );
+    }
+
+    #[test]
+    fn program_fixed_arity_builtins_beyond_original_eight() {
+        // Unary: asin(1/2) = pi/6.
+        let calc = run("p: 0.5 asin");
+        match calc.stack.last().unwrap() {
+            Value::Real(r) => {
+                assert!((r.to_f64_lossy() - std::f64::consts::PI / 6.0).abs() < 1e-12)
+            }
+            other => panic!("expected Real, got {other:?}"),
+        }
+        // Unary: sinh(0) = 0 (a Real, displayed "0.0"), factorial(5)
+        // = 120, prime(7) = true.
+        assert_eq!(run("p: 0 sinh").stack.last().unwrap().to_string(), "0.0");
+        assert_eq!(
+            run("p: 5 factorial").stack.last().unwrap().to_string(),
+            "120"
+        );
+        assert_eq!(run("p: 7 prime").stack.last().unwrap().to_string(), "true");
+        assert_eq!(run("p: 8 prime").stack.last().unwrap().to_string(), "false");
+        // Binary: gcd/lcm argument order (top of stack is last arg).
+        assert_eq!(run("p: 12 18 gcd").stack.last().unwrap().to_string(), "6");
+        assert_eq!(run("p: 4 6 lcm").stack.last().unwrap().to_string(), "12");
+        // Binary: complex(1, 2) (Real parts display at full precision).
+        match run("p: 1 2 complex").stack.last().unwrap() {
+            Value::Complex(re, im) => {
+                assert_eq!(re.to_f64_lossy(), 1.0);
+                assert_eq!(im.to_f64_lossy(), 2.0);
+            }
+            other => panic!("expected Complex, got {other:?}"),
+        }
+        match run("p: 1 2 complex re").stack.last().unwrap() {
+            Value::Real(r) => assert_eq!(r.to_f64_lossy(), 1.0),
+            other => panic!("expected Real, got {other:?}"),
+        }
+        // Unary: normpdf(0).
+        match run("p: 0 normpdf").stack.last().unwrap() {
+            Value::Real(r) => {
+                assert!(
+                    (r.to_f64_lossy() - 1.0 / (2.0 * std::f64::consts::PI).sqrt()).abs() < 1e-12
+                )
+            }
+            other => panic!("expected Real, got {other:?}"),
+        }
+        // Variadic builtins are not program tokens: `sum` falls back
+        // to a variable lookup and errors.
+        let program = parse_program("p: 1 2 sum").unwrap();
+        let mut calc = Calculator::new();
+        assert!(execute_program(&program, &mut calc).is_err());
     }
 
     #[test]

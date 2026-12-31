@@ -1,13 +1,18 @@
 //! Workspace persistence: save/restore a calculator session as JSON.
 //!
-//! Stack entries, variables, functions, and programs are stored as
-//! expression/source strings (re-evaluated on load, so precision and
-//! angle mode are restored exactly). Plots are stored as their
-//! definition strings (`"function: expr"`, `"parametric: x, y"`,
-//! `"polar: expr"`, `"implicit: expr"`, `"sequence: expr"`).
+//! Stack entries and variables are serialized as structured
+//! [`StoredValue`] data (serde), not hand-rolled strings: `Real`
+//! and `Rational` values keep their full decimal/fraction text and
+//! are rebuilt at the workspace's own precision on load, and
+//! `Text`/`Complex`/`Unit`/`Matrix` values round-trip without
+//! prefix/suffix parsing. Functions and programs are stored as
+//! their source strings and re-parsed on load. Plots are stored
+//! as their definition strings (`"function: expr"`,
+//! `"parametric: x, y"`, `"polar: expr"`, `"implicit: expr"`,
+//! `"sequence: expr"`).
 
 use crate::error::CalcError;
-use crate::eval::{AngleMode, Context, Env, Value};
+use crate::eval::{AngleMode, Value};
 use crate::number::{Precision, Rational, Real};
 use crate::stack::Calculator;
 use serde::{Deserialize, Serialize};
@@ -16,8 +21,8 @@ use std::fs;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Workspace {
-    pub stack: Vec<String>,
-    pub variables: BTreeMap<String, String>,
+    pub stack: Vec<StoredValue>,
+    pub variables: BTreeMap<String, StoredValue>,
     pub functions: BTreeMap<String, String>,
     pub programs: BTreeMap<String, String>,
     pub plots: Vec<String>,
@@ -27,92 +32,87 @@ pub struct Workspace {
     pub angle_mode: String,
 }
 
-fn value_to_string(v: &Value) -> Result<String, CalcError> {
-    match v {
-        Value::Rational(r) => Ok(r.to_string()),
-        Value::Real(r) => Ok(format!("Real({r})")),
-        Value::Text(t) => Ok(format!("Text(\"{t}\")")),
-        Value::Bool(b) => Ok(format!("Bool({b})")),
-        Value::Complex(re, im) => Ok(format!("Complex({re}, {im})")),
-        Value::Unit { amount, unit } => Ok(format!("Unit({}, {unit})", value_to_string(amount)?)),
-        Value::Matrix(rows) => {
-            let mut out = String::from("[");
-            for (i, row) in rows.iter().enumerate() {
-                if i > 0 {
-                    out.push_str(", ");
+/// Serde representation of a [`Value`]. Numeric payloads are
+/// decimal/fraction strings because `Rational` and `Real` wrap
+/// malachite types that do not implement serde; the strings are
+/// parsed strictly on load (no expression re-evaluation).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub enum StoredValue {
+    /// Rational Display form: an integer or `num/den`.
+    Rational(String),
+    /// Real Display form (decimal, possibly with exponent).
+    Real(String),
+    Text(String),
+    Bool(bool),
+    Complex {
+        re: String,
+        im: String,
+    },
+    Unit {
+        amount: Box<StoredValue>,
+        unit: String,
+    },
+    Matrix(Vec<Vec<StoredValue>>),
+}
+
+impl StoredValue {
+    pub fn from_value(v: &Value) -> Self {
+        match v {
+            Value::Rational(r) => StoredValue::Rational(r.to_string()),
+            Value::Real(r) => StoredValue::Real(r.to_string()),
+            Value::Text(t) => StoredValue::Text(t.clone()),
+            Value::Bool(b) => StoredValue::Bool(*b),
+            Value::Complex(re, im) => StoredValue::Complex {
+                re: re.to_string(),
+                im: im.to_string(),
+            },
+            Value::Unit { amount, unit } => StoredValue::Unit {
+                amount: Box::new(Self::from_value(amount)),
+                unit: unit.clone(),
+            },
+            Value::Matrix(rows) => StoredValue::Matrix(
+                rows.iter()
+                    .map(|row| row.iter().map(Self::from_value).collect())
+                    .collect(),
+            ),
+        }
+    }
+
+    pub fn to_value(&self, prec: Precision) -> Result<Value, CalcError> {
+        fn parse_decimal(s: &str) -> Result<Rational, CalcError> {
+            Rational::from_decimal_str(s)
+        }
+        fn parse_real(s: &str, prec: Precision) -> Result<Real, CalcError> {
+            // Rebuild at the workspace precision, not a fixed
+            // Digits(200).
+            Ok(Real::from_rational(&parse_decimal(s)?, prec))
+        }
+        match self {
+            StoredValue::Rational(s) => {
+                if let Some((num, den)) = s.split_once('/') {
+                    let n = parse_decimal(num)?;
+                    let d = parse_decimal(den)?;
+                    Ok(Value::Rational(n.div(&d)?))
+                } else {
+                    Ok(Value::Rational(parse_decimal(s)?))
                 }
-                out.push('[');
-                for (j, cell) in row.iter().enumerate() {
-                    if j > 0 {
-                        out.push_str(", ");
-                    }
-                    out.push_str(&value_to_string(cell)?);
-                }
-                out.push(']');
             }
-            out.push(']');
-            Ok(out)
-        }
-    }
-}
-
-fn string_to_value(s: &str) -> Result<Value, CalcError> {
-    if let Some(inner) = s.strip_prefix("Real(").and_then(|x| x.strip_suffix(')')) {
-        return Ok(Value::Real(Real::from_decimal_str(inner)?));
-    }
-    if let Some(inner) = s.strip_prefix("Bool(").and_then(|x| x.strip_suffix(')')) {
-        return match inner {
-            "true" => Ok(Value::Bool(true)),
-            "false" => Ok(Value::Bool(false)),
-            _ => Err(CalcError::Parse {
-                pos: 0,
-                message: format!("invalid Bool value {s:?}"),
+            StoredValue::Real(s) => Ok(Value::Real(parse_real(s, prec)?)),
+            StoredValue::Text(t) => Ok(Value::Text(t.clone())),
+            StoredValue::Bool(b) => Ok(Value::Bool(*b)),
+            StoredValue::Complex { re, im } => {
+                Ok(Value::Complex(parse_real(re, prec)?, parse_real(im, prec)?))
+            }
+            StoredValue::Unit { amount, unit } => Ok(Value::Unit {
+                amount: Box::new(amount.to_value(prec)?),
+                unit: unit.clone(),
             }),
-        };
-    }
-    if let Some(inner) = s
-        .strip_prefix("Text(\"")
-        .and_then(|x| x.strip_suffix("\")"))
-    {
-        return Ok(Value::Text(inner.to_string()));
-    }
-    if let Some(inner) = s.strip_prefix("Complex(").and_then(|x| x.strip_suffix(')')) {
-        let (re, im) = inner.split_once(", ").ok_or_else(|| CalcError::Parse {
-            pos: 0,
-            message: format!("invalid Complex value {s:?}"),
-        })?;
-        return Ok(Value::Complex(
-            Real::from_decimal_str(re)?,
-            Real::from_decimal_str(im)?,
-        ));
-    }
-    if let Some(inner) = s.strip_prefix("Unit(").and_then(|x| x.strip_suffix(')')) {
-        // Format: "Unit(<amount>, <unit>)"; amounts may contain
-        // commas only inside nested Unit/Complex forms, which we
-        // do not persist, so the last ", " separates the unit.
-        if let Some(idx) = inner.rfind(", ") {
-            let (amount_str, unit) = inner.split_at(idx);
-            return Ok(Value::Unit {
-                amount: Box::new(string_to_value(amount_str)?),
-                unit: unit[2..].to_string(),
-            });
+            StoredValue::Matrix(rows) => rows
+                .iter()
+                .map(|row| row.iter().map(|cell| cell.to_value(prec)).collect())
+                .collect::<Result<Vec<_>, _>>()
+                .map(Value::Matrix),
         }
-        return Err(CalcError::Parse {
-            pos: 0,
-            message: format!("invalid Unit value {s:?}"),
-        });
-    }
-    // Plain rational literal, or an expression to evaluate.
-    if let Ok(r) = Rational::from_decimal_str(s) {
-        return Ok(Value::Rational(r));
-    }
-    crate::eval::eval_str(s, &Env::new(), &Context::default())
-}
-
-impl Real {
-    fn from_decimal_str(s: &str) -> Result<Self, CalcError> {
-        let r = Rational::from_decimal_str(s)?;
-        Ok(Self::from_rational(&r, Precision::Digits(200)))
     }
 }
 
@@ -142,13 +142,10 @@ pub fn save_workspace_with_sources(
 }
 
 fn capture_workspace(calc: &Calculator, plots: &[String]) -> Result<Workspace, CalcError> {
-    let mut stack = Vec::new();
-    for v in &calc.stack {
-        stack.push(value_to_string(v)?);
-    }
+    let stack = calc.stack.iter().map(StoredValue::from_value).collect();
     let mut variables = BTreeMap::new();
     for (name, value) in calc.env.variables() {
-        variables.insert(name.clone(), value_to_string(value)?);
+        variables.insert(name.clone(), StoredValue::from_value(value));
     }
     let mut functions = BTreeMap::new();
     for (name, func) in calc.env.functions() {
@@ -197,11 +194,12 @@ pub fn load_workspace(
         "Degrees" => AngleMode::Degrees,
         _ => AngleMode::Radians,
     };
+    let prec = calc.ctx.precision;
     for entry in &ws.stack {
-        calc.stack.push(string_to_value(entry)?);
+        calc.stack.push(entry.to_value(prec)?);
     }
     for (name, value) in &ws.variables {
-        calc.env.define_variable(name, string_to_value(value)?);
+        calc.env.define_variable(name, value.to_value(prec)?);
     }
     for source in ws.functions.values() {
         calc.define_function_from_str(source)?;
@@ -213,7 +211,6 @@ pub fn load_workspace(
     }
     Ok((calc, ws.plots, ws.programs))
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,6 +259,99 @@ mod tests {
         loaded.run_program("sum").unwrap();
         assert_eq!(loaded.env.lookup_variable("sum").unwrap().to_string(), "15");
         assert_eq!(loaded_plots, plots);
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn round_trip_preserves_text_complex_unit_matrix() {
+        let mut calc = Calculator::new();
+        calc.ctx.precision = Precision::Digits(34);
+        calc.env
+            .define_variable("label", Value::Text("a)b, \"quoted\" (x)".to_string()));
+        calc.env.define_variable(
+            "z",
+            Value::Complex(
+                Rational::from_i64(3, 2)
+                    .unwrap()
+                    .to_real(Precision::Digits(34)),
+                Rational::from_i64(-1, 4)
+                    .unwrap()
+                    .to_real(Precision::Digits(34)),
+            ),
+        );
+        calc.env.define_variable(
+            "d",
+            Value::Unit {
+                amount: Box::new(Value::Rational(Rational::from_i64(5, 1).unwrap())),
+                unit: "m/s".to_string(),
+            },
+        );
+        calc.env.define_variable(
+            "m",
+            Value::Matrix(vec![vec![
+                Value::Rational(Rational::from_i64(1, 1).unwrap()),
+                Value::Real(
+                    Rational::from_i64(1, 3)
+                        .unwrap()
+                        .to_real(Precision::Digits(34)),
+                ),
+            ]]),
+        );
+        calc.env.define_variable("flag", Value::Bool(true));
+        let path = temp_path("rich");
+        save_workspace(&path, &calc, &[]).unwrap();
+        let (loaded, _, _) = load_workspace(&path).unwrap();
+        assert!(matches!(
+            loaded.env.lookup_variable("label").unwrap(),
+            Value::Text(ref t) if t == "a)b, \"quoted\" (x)"
+        ));
+        match loaded.env.lookup_variable("z").unwrap() {
+            Value::Complex(re, im) => {
+                assert!(re.approx_eq(
+                    &Rational::from_i64(3, 2)
+                        .unwrap()
+                        .to_real(Precision::Digits(34)),
+                    30
+                ));
+                assert!(im.approx_eq(
+                    &Rational::from_i64(-1, 4)
+                        .unwrap()
+                        .to_real(Precision::Digits(34)),
+                    30
+                ));
+            }
+            other => panic!("expected Complex, got {other:?}"),
+        }
+        assert_eq!(
+            loaded.env.lookup_variable("d").unwrap().to_string(),
+            "5_m/s"
+        );
+        assert_eq!(
+            loaded.env.lookup_variable("flag").unwrap().to_string(),
+            "true"
+        );
+        match loaded.env.lookup_variable("m").unwrap() {
+            Value::Matrix(rows) => {
+                assert_eq!(rows[0][0].to_string(), "1");
+                assert!(matches!(&rows[0][1], Value::Real(r) if r.approx_eq(
+                    &Rational::from_i64(1, 3).unwrap().to_real(Precision::Digits(34)),
+                    30
+                )));
+            }
+            other => panic!("expected Matrix, got {other:?}"),
+        }
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn load_rejects_malformed_stored_real() {
+        let path = temp_path("malformed");
+        fs::write(
+            &path,
+            r#"{"stack":[{"Real":"not-a-number"}],"variables":{},"functions":{},"programs":{},"plots":[],"precision_digits":34,"angle_mode":"Radians"}"#,
+        )
+        .unwrap();
+        assert!(load_workspace(&path).is_err());
         let _ = fs::remove_file(&path);
     }
 

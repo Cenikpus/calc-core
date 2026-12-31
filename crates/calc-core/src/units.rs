@@ -113,11 +113,18 @@ pub fn parse_compound(unit: &str) -> Option<(BTreeMap<String, i32>, Rational)> {
                 exp = -exp;
             }
         }
-        exp *= pending_sign;
+        exp = exp.checked_mul(pending_sign)?;
+        if exp.abs() > 64 {
+            return None;
+        }
         if exp == 0 {
             continue;
         }
-        *exponents.entry(base_name.to_string()).or_insert(0) += exp;
+        let entry = exponents.entry(base_name.to_string()).or_insert(0);
+        *entry = entry.checked_add(exp)?;
+        if entry.abs() > 64 {
+            return None;
+        }
         let scaled = if exp >= 0 {
             let mut f = Rational::from_i64(1, 1).unwrap();
             for _ in 0..exp {
@@ -183,6 +190,23 @@ pub fn format_compound(exponents: &BTreeMap<String, i32>) -> Option<String> {
     Some(out)
 }
 
+/// Convert a temperature amount from kelvin to `to` (exact
+/// rationals; `F` uses the affine formula).
+pub fn temperature_from_kelvin(amount: &Rational, to: &str) -> Result<Rational, CalcError> {
+    match to {
+        "K" => Ok(amount.clone()),
+        "C" => amount.sub(&Rational::from_i64(27315, 100).unwrap()),
+        "F" => {
+            let celsius = amount.sub(&Rational::from_i64(27315, 100).unwrap())?;
+            let fahrenheit = celsius.mul(&Rational::from_i64(9, 5).unwrap())?;
+            fahrenheit.add(&Rational::from_i64(32, 1).unwrap())
+        }
+        _ => Err(CalcError::DomainError(format!(
+            "unknown temperature unit {to}"
+        ))),
+    }
+}
+
 /// Convert a temperature amount from `from` to kelvin (exact
 /// rationals where possible; `F` uses the affine formula).
 pub fn temperature_to_kelvin(amount: &Rational, from: &str) -> Result<Rational, CalcError> {
@@ -197,5 +221,118 @@ pub fn temperature_to_kelvin(amount: &Rational, from: &str) -> Result<Rational, 
         _ => Err(CalcError::DomainError(format!(
             "unknown temperature unit {from}"
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn factor(name: &str) -> Rational {
+        base_info(name).unwrap().2
+    }
+
+    #[test]
+    fn base_info_conversion_factors() {
+        assert_eq!(factor("yd"), Rational::from_i64(914, 3125).unwrap());
+        assert_eq!(factor("Wh"), Rational::from_i64(3600, 1).unwrap());
+        assert_eq!(factor("kcal"), Rational::from_i64(4184, 1).unwrap());
+        assert_eq!(factor("mL"), Rational::from_i64(1, 1000).unwrap());
+        assert_eq!(factor("t"), Rational::from_i64(1000, 1).unwrap());
+        assert_eq!(factor("mg"), Rational::from_i64(1, 1_000_000).unwrap());
+        assert_eq!(factor("ms"), Rational::from_i64(1, 1000).unwrap());
+        assert_eq!(factor("kJ"), Rational::from_i64(1000, 1).unwrap());
+        assert_eq!(factor("d"), Rational::from_i64(86_400, 1).unwrap());
+        assert_eq!(factor("in"), Rational::from_i64(127, 5000).unwrap());
+        assert_eq!(factor("ft"), Rational::from_i64(381, 1250).unwrap());
+        assert_eq!(factor("mi"), Rational::from_i64(201_168, 125).unwrap());
+        assert_eq!(
+            factor("oz"),
+            Rational::from_i64(45_359_237, 1_600_000_000).unwrap()
+        );
+        assert_eq!(
+            factor("lb"),
+            Rational::from_i64(45_359_237, 100_000_000).unwrap()
+        );
+        assert_eq!(factor("cal"), Rational::from_i64(527, 125).unwrap());
+        assert_eq!(factor("m"), Rational::from_i64(1, 1).unwrap());
+        assert_eq!(factor("kg"), Rational::from_i64(1, 1).unwrap());
+        assert!(base_info("foo").is_none());
+        assert!(!is_known_unit("foo"));
+        assert!(is_known_unit("yd"));
+        // Dimensions / temperature flags.
+        assert_eq!(base_info("yd").unwrap().0, "length");
+        assert_eq!(base_info("Wh").unwrap().0, "energy");
+        assert!(base_info("C").unwrap().3);
+        assert!(!base_info("m").unwrap().3);
+    }
+
+    #[test]
+    fn parse_compound_units() {
+        let (exps, f) = parse_compound("m/s").unwrap();
+        assert_eq!(exps.get("m"), Some(&1));
+        assert_eq!(exps.get("s"), Some(&-1));
+        assert_eq!(f, Rational::from_i64(1, 1).unwrap());
+        let (exps, f) = parse_compound("kg*m^2/s^2").unwrap();
+        assert_eq!(exps.get("kg"), Some(&1));
+        assert_eq!(exps.get("m"), Some(&2));
+        assert_eq!(exps.get("s"), Some(&-2));
+        assert_eq!(f, Rational::from_i64(1, 1).unwrap());
+        // km/h = (1000 m)/(3600 s) = 5/18 m/s.
+        let (_, f) = parse_compound("km/h").unwrap();
+        assert_eq!(f, Rational::from_i64(5, 18).unwrap());
+        let (_, f) = parse_compound("cm^2").unwrap();
+        assert_eq!(f, Rational::from_i64(1, 10_000).unwrap());
+        let (_, f) = parse_compound("g").unwrap();
+        assert_eq!(f, Rational::from_i64(1, 1000).unwrap());
+        assert!(
+            parse_compound("C/s").is_none(),
+            "temperature must not combine"
+        );
+        assert!(parse_compound("foo").is_none());
+        assert!(parse_compound("").is_none());
+        assert!(parse_compound("m^").is_none());
+    }
+
+    #[test]
+    fn format_compound_round_trip() {
+        // format_compound emits bases in canonical BASE_ORDER
+        // (m, kg, s, K, J, L), so kg*m^2/s^2 formats as m^2*kg/s^2;
+        // re-parsing the formatted form is stable.
+        for unit in ["m/s", "m^2*kg/s^2", "m"] {
+            let (exps, _) = parse_compound(unit).unwrap();
+            assert_eq!(format_compound(&exps).as_deref(), Some(unit), "{unit}");
+        }
+        // A denominator-only map formats with a `1` numerator, which
+        // parse_compound does not accept back (pre-existing asymmetry).
+        let (exps, _) = parse_compound("s^-1").unwrap();
+        assert_eq!(format_compound(&exps).as_deref(), Some("1/s"));
+        let (exps, _) = parse_compound("kg*m^2/s^2").unwrap();
+        assert_eq!(format_compound(&exps).as_deref(), Some("m^2*kg/s^2"));
+        let formatted = format_compound(&exps).unwrap();
+        let (exps2, _) = parse_compound(&formatted).unwrap();
+        assert_eq!(exps, exps2);
+        let empty = BTreeMap::new();
+        assert!(format_compound(&empty).is_none());
+    }
+
+    #[test]
+    fn temperature_to_kelvin_exact() {
+        let r = |n: i64, d: i64| Rational::from_i64(n, d).unwrap();
+        assert_eq!(temperature_to_kelvin(&r(25, 1), "C").unwrap(), r(5963, 20));
+        assert_eq!(temperature_to_kelvin(&r(32, 1), "F").unwrap(), r(5463, 20));
+        assert_eq!(temperature_to_kelvin(&r(212, 1), "F").unwrap(), r(7463, 20));
+        assert_eq!(temperature_to_kelvin(&r(0, 1), "K").unwrap(), r(0, 1));
+        assert!(temperature_to_kelvin(&r(1, 1), "m").is_err());
+    }
+
+    #[test]
+    fn parse_compound_huge_exponent_rejected() {
+        assert!(parse_compound("m^2147483647").is_none());
+        assert!(parse_compound("m^65").is_none());
+        assert!(parse_compound("m^-65").is_none());
+        assert!(parse_compound("m^64").is_some());
+        // Accumulated exponents must also be checked.
+        assert!(parse_compound("m^64*m^64").is_none());
     }
 }
