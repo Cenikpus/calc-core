@@ -838,10 +838,6 @@ impl CalcApp {
             egui::Key::Space,
             egui::Key::OpenBracket,
             egui::Key::CloseBracket,
-            egui::Key::LBracket,
-            egui::Key::RBracket,
-            egui::Key::LBrace,
-            egui::Key::RBrace,
             egui::Key::Equals,
             egui::Key::Colon,
             egui::Key::Quote,
@@ -888,14 +884,21 @@ impl CalcApp {
                 .map(|k| (k, shift))
                 .collect()
         });
-        // `^` has no Key variant; it arrives as text input.
-        let caret_pressed = ui.input(|i| {
+        // `^`, `{`, and `}` have no Key variant; they arrive as text
+        // input.
+        let text_pressed: Vec<char> = ui.input(|i| {
             i.events
                 .iter()
-                .any(|e| matches!(e, egui::Event::Text(t) if t == "^"))
+                .filter_map(|e| match e {
+                    egui::Event::Text(t) if ["^", "{", "}"].contains(&t.as_str()) => {
+                        Some(t.chars().next().unwrap())
+                    }
+                    _ => None,
+                })
+                .collect()
         });
-        if caret_pressed {
-            self.entry.push('^');
+        for ch in text_pressed {
+            self.entry.push(ch);
             self.mark_dirty();
         }
         for (key, shift) in pressed {
@@ -915,27 +918,11 @@ impl CalcApp {
                 continue;
             }
             if matches!(key, egui::Key::OpenBracket) {
-                self.apply_key(KeyAction::LParen);
-                continue;
-            }
-            if matches!(key, egui::Key::CloseBracket) {
-                self.apply_key(KeyAction::RParen);
-                continue;
-            }
-            if matches!(key, egui::Key::LBracket) {
                 self.apply_key(KeyAction::LBracket);
                 continue;
             }
-            if matches!(key, egui::Key::RBracket) {
+            if matches!(key, egui::Key::CloseBracket) {
                 self.apply_key(KeyAction::RBracket);
-                continue;
-            }
-            if matches!(key, egui::Key::LBrace) {
-                self.apply_key(KeyAction::LBrace);
-                continue;
-            }
-            if matches!(key, egui::Key::RBrace) {
-                self.apply_key(KeyAction::RBrace);
                 continue;
             }
             match (key, shift) {
