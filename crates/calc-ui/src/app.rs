@@ -356,7 +356,12 @@ impl CalcApp {
             KeyAction::AppNoop(label) => {
                 self.status = format!("{label} is not implemented in this build")
             }
-            KeyAction::SoftMenu(menu) => self.soft_menu = menu,
+            KeyAction::SoftMenu(menu) => {
+                self.soft_menu = menu;
+                if menu == SoftMenu::Cas {
+                    self.tab = Tab::Cas;
+                }
+            }
             KeyAction::SwapKey => match self.calc.swap() {
                 Ok(()) => self.status = "Swapped".to_string(),
                 Err(e) => self.status = format!("Error: {e}"),

@@ -225,7 +225,7 @@ pub fn keypad() -> Vec<Vec<Key>> {
         vec![
             k("MTH", SoftMenuAction::Trig.into(), Normal, None, None),
             k("PRG", SoftMenuAction::Programs.into(), Normal, None, None),
-            k("CST", SoftMenuAction::Cas.into(), Normal, None, None),
+            k("CAS", SoftMenuAction::Cas.into(), Normal, None, None),
             k("VAR", SoftMenuAction::Calc.into(), Normal, None, None),
             k("^", Cursor(CursorDir::Up), Normal, None, None),
             k("=", Equals, Normal, None, None),
