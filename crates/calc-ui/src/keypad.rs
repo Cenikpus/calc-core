@@ -290,7 +290,7 @@ fn build_keypad() -> Vec<Vec<Key>> {
             k("EEX", Eex, Normal, None, None),
             k("e^x", Exp, Normal, None, None),
             k("π", Pi, Normal, None, None),
-            k("DUP", Dup, Normal, None, None),
+            ka("'", Quote, Normal, 'A'),
             k("x", VarX, Normal, None, None),
             k("SWAP", SwapKey, Normal, None, None),
         ],
@@ -307,7 +307,7 @@ fn build_keypad() -> Vec<Vec<Key>> {
             ka("8", Digit('8'), Normal, 'H'),
             ka("9", Digit('9'), Normal, 'I'),
             ka("/", Op(BinOp::Div), Normal, 'V'),
-            ka("'", Quote, Normal, 'A'),
+            k("DUP", Dup, Normal, None, None),
         ],
         vec![
             k("f", ShiftF, Purple, None, None),
