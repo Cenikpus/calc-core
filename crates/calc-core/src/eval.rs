@@ -907,8 +907,13 @@ fn eval_binop_matrix_complex(
             };
         }
     }
-    // Matrix arithmetic.
+    // Matrix arithmetic. When every entry is rational, stay exact
+    // in `Rational` so integer results print as `1`, not
+    // `1.0000000000000000000000000000000000`.
     if let (Value::Matrix(a), Value::Matrix(b)) = (&lhs, &rhs) {
+        if let (Some(a_rat), Some(b_rat)) = (matrix_to_rationals(a), matrix_to_rationals(b)) {
+            return matrix_arith_rational(&a_rat, &b_rat, op);
+        }
         let a_real = matrix_to_reals(a, ctx)?;
         let b_real = matrix_to_reals(b, ctx)?;
         return match op {
@@ -975,6 +980,35 @@ fn eval_binop_matrix_complex(
         }
         Ok(Value::Matrix(out))
     };
+    // Rational scalar × rational matrix stays exact.
+    if op == BinOp::Mul {
+        if let (Value::Matrix(m), Value::Rational(s)) = (&lhs, &rhs) {
+            if let Some(m_rat) = matrix_to_rationals(m) {
+                let mut out = Vec::with_capacity(m_rat.len());
+                for row in &m_rat {
+                    let mut r = Vec::with_capacity(row.len());
+                    for x in row {
+                        r.push(Value::Rational(x.mul(s)?));
+                    }
+                    out.push(r);
+                }
+                return Ok(Value::Matrix(out));
+            }
+        }
+        if let (Value::Rational(s), Value::Matrix(m)) = (&lhs, &rhs) {
+            if let Some(m_rat) = matrix_to_rationals(m) {
+                let mut out = Vec::with_capacity(m_rat.len());
+                for row in &m_rat {
+                    let mut r = Vec::with_capacity(row.len());
+                    for x in row {
+                        r.push(Value::Rational(s.mul(x)?));
+                    }
+                    out.push(r);
+                }
+                return Ok(Value::Matrix(out));
+            }
+        }
+    }
     if let (Value::Matrix(m), s) = (&lhs, &rhs) {
         if let Some(s) = scalar(s) {
             if op == BinOp::Mul {
@@ -1216,6 +1250,79 @@ fn eval_binop_unit(op: BinOp, lhs: Value, rhs: Value, ctx: &Context) -> Result<V
                 "unit power requires an integer exponent".to_string(),
             ))
         }
+    }
+}
+
+/// All-rational view of a matrix, or `None` if any cell is not a
+/// `Rational` (or the matrix is ragged).
+fn matrix_to_rationals(m: &[Vec<Value>]) -> Option<Vec<Vec<Rational>>> {
+    if m.is_empty() || m.iter().any(|r| r.is_empty() || r.len() != m[0].len()) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(m.len());
+    for row in m {
+        let mut r = Vec::with_capacity(row.len());
+        for cell in row {
+            match cell {
+                Value::Rational(x) => r.push(x.clone()),
+                _ => return None,
+            }
+        }
+        out.push(r);
+    }
+    Some(out)
+}
+
+/// Exact `Rational` matrix arithmetic for `+`, `−`, and `*`.
+fn matrix_arith_rational(
+    a: &[Vec<Rational>],
+    b: &[Vec<Rational>],
+    op: BinOp,
+) -> Result<Value, CalcError> {
+    match op {
+        BinOp::Add | BinOp::Sub => {
+            if a.len() != b.len() || a.iter().zip(b.iter()).any(|(x, y)| x.len() != y.len()) {
+                return Err(CalcError::DomainError(
+                    "matrix dimension mismatch".to_string(),
+                ));
+            }
+            let mut out = Vec::with_capacity(a.len());
+            for (row_a, row_b) in a.iter().zip(b.iter()) {
+                let mut row = Vec::with_capacity(row_a.len());
+                for (x, y) in row_a.iter().zip(row_b.iter()) {
+                    row.push(Value::Rational(if op == BinOp::Add {
+                        x.add(y)?
+                    } else {
+                        x.sub(y)?
+                    }));
+                }
+                out.push(row);
+            }
+            Ok(Value::Matrix(out))
+        }
+        BinOp::Mul => {
+            if a.is_empty() || b.is_empty() || a[0].len() != b.len() {
+                return Err(CalcError::DomainError(
+                    "matrix dimension mismatch for multiplication".to_string(),
+                ));
+            }
+            let mut out = Vec::with_capacity(a.len());
+            for row_a in a {
+                let mut row = Vec::with_capacity(b[0].len());
+                for j in 0..b[0].len() {
+                    let mut sum = Rational::from_i64(0, 1)?;
+                    for (x, col) in row_a.iter().zip(b.iter()) {
+                        sum = sum.add(&x.mul(&col[j])?)?;
+                    }
+                    row.push(Value::Rational(sum));
+                }
+                out.push(row);
+            }
+            Ok(Value::Matrix(out))
+        }
+        _ => Err(CalcError::DomainError(
+            "unsupported matrix operation".to_string(),
+        )),
     }
 }
 
@@ -2621,6 +2728,46 @@ mod tests {
             }
             other => panic!("expected numeric, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn rational_matrix_arithmetic_stays_exact() {
+        // Integer results must print as `1`, not `1.000...0`.
+        assert_eq!(
+            eval_str("[[1, 2], [3, 4]] * [[5, 6], [7, 8]]", &Env::new(), &ctx())
+                .unwrap()
+                .to_string(),
+            "[[19, 22], [43, 50]]"
+        );
+        assert_eq!(
+            eval_str("[[1, 2], [3, 4]] + [[1, 1], [1, 1]]", &Env::new(), &ctx())
+                .unwrap()
+                .to_string(),
+            "[[2, 3], [4, 5]]"
+        );
+        assert_eq!(
+            eval_str("2 * [[1, 2], [3, 4]]", &Env::new(), &ctx())
+                .unwrap()
+                .to_string(),
+            "[[2, 4], [6, 8]]"
+        );
+        assert_eq!(
+            eval_str("[[1, 2], [3, 4]] * 2", &Env::new(), &ctx())
+                .unwrap()
+                .to_string(),
+            "[[2, 4], [6, 8]]"
+        );
+        // Fractions stay exact too.
+        assert_eq!(
+            eval_str(
+                "[[1/2, 0], [0, 1/2]] * [[2, 0], [0, 2]]",
+                &Env::new(),
+                &ctx()
+            )
+            .unwrap()
+            .to_string(),
+            "[[1, 0], [0, 1]]"
+        );
     }
 
     #[test]
