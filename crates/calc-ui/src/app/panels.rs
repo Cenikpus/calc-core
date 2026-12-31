@@ -521,20 +521,25 @@ impl CalcApp {
         });
         // Arrow buttons: same action as the face arrow keys
         // (`KeyAction::Cursor`), which pan the viewport by 10%.
-        ui.horizontal(|ui| {
-            if ui.button("<").clicked() {
-                self.apply_key(KeyAction::Cursor(CursorDir::Left));
-            }
-            if ui.button("^").clicked() {
-                self.apply_key(KeyAction::Cursor(CursorDir::Up));
-            }
-            if ui.button("v").clicked() {
-                self.apply_key(KeyAction::Cursor(CursorDir::Down));
-            }
-            if ui.button(">").clicked() {
-                self.apply_key(KeyAction::Cursor(CursorDir::Right));
-            }
-        });
+        // Laid out like the face keys: < v > on top, ^ centered below.
+        egui::Grid::new("graph_arrows")
+            .num_columns(3)
+            .show(ui, |ui| {
+                if ui.button("<").clicked() {
+                    self.apply_key(KeyAction::Cursor(CursorDir::Left));
+                }
+                if ui.button("v").clicked() {
+                    self.apply_key(KeyAction::Cursor(CursorDir::Down));
+                }
+                if ui.button(">").clicked() {
+                    self.apply_key(KeyAction::Cursor(CursorDir::Right));
+                }
+                ui.label("");
+                if ui.button("^").clicked() {
+                    self.apply_key(KeyAction::Cursor(CursorDir::Up));
+                }
+                ui.label("");
+            });
         let available = ui.available_rect_before_wrap();
         let (rect, response) = ui.allocate_exact_size(available.size(), egui::Sense::hover());
         let painter = ui.painter().clone();
