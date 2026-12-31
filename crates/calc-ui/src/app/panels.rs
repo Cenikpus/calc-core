@@ -133,22 +133,22 @@ fn split_equation(text: &str) -> Option<(String, String)> {
     None
 }
 
-/// Width/height of a Graph-tab arrow key, matching the face keys'
-/// proportions (77 × 57.6) at a slightly smaller scale.
-const GRAPH_ARROW_KEY_W: f32 = 58.0;
-const GRAPH_ARROW_KEY_H: f32 = 44.0;
+/// Width/height of a Graph-tab arrow key: half the face keys' size
+/// (77 × 57.6) in both dimensions.
+const GRAPH_ARROW_KEY_W: f32 = 29.0;
+const GRAPH_ARROW_KEY_H: f32 = 22.0;
 
-/// Draw one Graph-tab arrow key as a beveled dark key with a filled
-/// triangle arrow, like the face arrow keys. Returns true on click.
+/// Draw one Graph-tab arrow key as a beveled white key with a filled
+/// black triangle arrow. Returns true on click.
 fn draw_graph_arrow_key(ui: &mut egui::Ui, dir: CursorDir) -> bool {
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(GRAPH_ARROW_KEY_W, GRAPH_ARROW_KEY_H),
         egui::Sense::click(),
     );
     let painter = ui.painter().clone();
-    let fill = egui::Color32::from_rgb(52, 52, 52);
-    let hi = egui::Color32::from_rgb(120, 120, 120);
-    let lo = egui::Color32::from_rgb(12, 12, 12);
+    let fill = egui::Color32::WHITE;
+    let hi = egui::Color32::from_rgb(200, 200, 200);
+    let lo = egui::Color32::from_rgb(140, 140, 140);
     painter.rect(
         rect,
         6.0,
@@ -172,7 +172,7 @@ fn draw_graph_arrow_key(ui: &mut egui::Ui, dir: CursorDir) -> bool {
         [rect.right_top(), rect.right_bottom()],
         egui::Stroke::new(1.5_f32, lo),
     );
-    draw_arrow(&painter, rect.center(), dir, 13.0, egui::Color32::WHITE);
+    draw_arrow(&painter, rect.center(), dir, 6.5, egui::Color32::BLACK);
     response.clicked()
 }
 
@@ -564,7 +564,7 @@ impl CalcApp {
         });
         // Arrow keys: same action as the face arrow keys
         // (`KeyAction::Cursor`), which pan the viewport by 10%, drawn
-        // as beveled dark keys with filled triangle arrows like the
+        // as beveled white keys with filled black triangle arrows like the
         // face keys. Laid out like the face keys: left/down/right on
         // top, up centered below the down key.
         ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
