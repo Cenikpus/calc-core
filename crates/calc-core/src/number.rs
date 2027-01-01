@@ -127,6 +127,27 @@ impl Real {
         ensure_finite(value)
     }
 
+    /// Greatest integer not greater than `self`.
+    pub fn floor(&self, prec: Precision) -> Result<Self, CalcError> {
+        let (mut value, _, _) = self.0.round_to_integer_round_ref(RoundingMode::Floor);
+        value.set_prec(prec_bits(prec));
+        ensure_finite(value)
+    }
+
+    /// Smallest integer not less than `self`.
+    pub fn ceil(&self, prec: Precision) -> Result<Self, CalcError> {
+        let (mut value, _, _) = self.0.round_to_integer_round_ref(RoundingMode::Ceiling);
+        value.set_prec(prec_bits(prec));
+        ensure_finite(value)
+    }
+
+    /// Integer part, toward zero.
+    pub fn trunc(&self, prec: Precision) -> Result<Self, CalcError> {
+        let (mut value, _, _) = self.0.round_to_integer_round_ref(RoundingMode::Down);
+        value.set_prec(prec_bits(prec));
+        ensure_finite(value)
+    }
+
     pub fn pow(&self, other: &Self, prec: Precision) -> Result<Self, CalcError> {
         if self.0.is_zero() {
             if other.0.is_zero() {
@@ -498,6 +519,25 @@ impl Rational {
             Rational((&self.0 - &half.0).ceiling().into())
         } else {
             Rational((&self.0 + &half.0).floor().into())
+        }
+    }
+
+    /// Greatest integer not greater than `self`.
+    pub fn floor(&self) -> Self {
+        Rational(self.0.clone().floor().into())
+    }
+
+    /// Smallest integer not less than `self`.
+    pub fn ceil(&self) -> Self {
+        Rational(self.0.clone().ceiling().into())
+    }
+
+    /// Integer part, toward zero.
+    pub fn trunc(&self) -> Self {
+        if self.0 < malachite::Rational::ZERO {
+            self.ceil()
+        } else {
+            self.floor()
         }
     }
 }

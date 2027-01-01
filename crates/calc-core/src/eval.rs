@@ -480,9 +480,10 @@ pub fn eval_f64(
                     _ => Err(arity_error("log", 1, args.len())),
                 },
                 "sin" | "cos" | "tan" | "sec" | "csc" | "cot" | "exp" | "ln" | "log10" | "sqrt"
-                | "abs" | "asin" | "acos" | "atan" | "arcsec" | "arccsc" | "arccot" | "sinh"
-                | "cosh" | "tanh" | "asinh" | "acosh" | "atanh" | "erf" | "erfi" | "fresnels"
-                | "fresnelc" | "ei" | "ci" | "si" | "gamma" | "digamma" | "lambertw" => {
+                | "abs" | "floor" | "ceil" | "trunc" | "asin" | "acos" | "atan" | "arcsec"
+                | "arccsc" | "arccot" | "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh"
+                | "erf" | "erfi" | "fresnels" | "fresnelc" | "ei" | "ci" | "si" | "gamma"
+                | "digamma" | "lambertw" => {
                     if args.len() != 1 {
                         return Err(arity_error(name, 1, args.len()));
                     }
@@ -549,6 +550,9 @@ pub fn eval_f64(
                             arg.sqrt()
                         }
                         "abs" => arg.abs(),
+                        "floor" => arg.floor(),
+                        "ceil" => arg.ceil(),
+                        "trunc" => arg.trunc(),
                         "asin" => {
                             if arg < -1.0 || arg > 1.0 {
                                 return Err(CalcError::DomainError(
@@ -1653,9 +1657,9 @@ fn eval_call(
             _ => Err(arity_error("log", 1, args.len())),
         },
         "sin" | "cos" | "tan" | "sec" | "csc" | "cot" | "exp" | "ln" | "log10" | "sqrt" | "abs"
-        | "asin" | "acos" | "atan" | "arcsec" | "arccsc" | "arccot" | "sinh" | "cosh" | "tanh"
-        | "asinh" | "acosh" | "atanh" | "erf" | "erfi" | "fresnels" | "fresnelc" | "ei" | "ci"
-        | "si" | "gamma" | "digamma" | "lambertw" => {
+        | "floor" | "ceil" | "trunc" | "asin" | "acos" | "atan" | "arcsec" | "arccsc"
+        | "arccot" | "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh" | "erf" | "erfi"
+        | "fresnels" | "fresnelc" | "ei" | "ci" | "si" | "gamma" | "digamma" | "lambertw" => {
             if args.len() != 1 {
                 return Err(arity_error(name, 1, args.len()));
             }
@@ -1770,6 +1774,25 @@ fn eval_call(
                     _ => unreachable!(),
                 };
                 return Ok(Value::Real(result));
+            }
+            if matches!(name, "floor" | "ceil" | "trunc") {
+                // Evaluate the argument exactly once; rationals
+                // stay exact, reals stay Real.
+                return match eval_inner(&args[0], env, ctx, depth + 1, bindings)? {
+                    Value::Rational(r) => Ok(Value::Rational(match name {
+                        "floor" => r.floor(),
+                        "ceil" => r.ceil(),
+                        _ => r.trunc(),
+                    })),
+                    Value::Real(r) => Ok(Value::Real(match name {
+                        "floor" => r.floor(ctx.precision)?,
+                        "ceil" => r.ceil(ctx.precision)?,
+                        _ => r.trunc(ctx.precision)?,
+                    })),
+                    _ => Err(CalcError::DomainError(format!(
+                        "{name}() expects a numeric value"
+                    ))),
+                };
             }
             if name == "abs" {
                 // Evaluate the argument exactly once.
@@ -2612,6 +2635,67 @@ mod tests {
         );
         assert!(
             (eval_f64(&parse("round(-2.5)").unwrap(), &b, AngleMode::Radians).unwrap() + 3.0).abs()
+                < 1e-12
+        );
+    }
+
+    #[test]
+    fn floor_ceil_trunc() {
+        // Rational inputs stay exact.
+        assert_eq!(
+            rational_str(eval_str("floor(7/2)", &Env::new(), &ctx()).unwrap()),
+            "3"
+        );
+        assert_eq!(
+            rational_str(eval_str("floor(-7/2)", &Env::new(), &ctx()).unwrap()),
+            "-4"
+        );
+        assert_eq!(
+            rational_str(eval_str("ceil(7/2)", &Env::new(), &ctx()).unwrap()),
+            "4"
+        );
+        assert_eq!(
+            rational_str(eval_str("ceil(-7/2)", &Env::new(), &ctx()).unwrap()),
+            "-3"
+        );
+        assert_eq!(
+            rational_str(eval_str("trunc(7/2)", &Env::new(), &ctx()).unwrap()),
+            "3"
+        );
+        assert_eq!(
+            rational_str(eval_str("trunc(-7/2)", &Env::new(), &ctx()).unwrap()),
+            "-3"
+        );
+        assert_eq!(
+            rational_str(eval_str("floor(3)", &Env::new(), &ctx()).unwrap()),
+            "3"
+        );
+        // Real inputs stay Real.
+        assert!(
+            matches!(&eval_str("floor(sqrt(2))", &Env::new(), &ctx()).unwrap(), Value::Real(r) if (r.to_f64_lossy() - 1.0).abs() < 1e-12)
+        );
+        assert!(
+            matches!(&eval_str("ceil(sqrt(2))", &Env::new(), &ctx()).unwrap(), Value::Real(r) if (r.to_f64_lossy() - 2.0).abs() < 1e-12)
+        );
+        assert!(
+            matches!(&eval_str("trunc(-sqrt(2))", &Env::new(), &ctx()).unwrap(), Value::Real(r) if (r.to_f64_lossy() + 1.0).abs() < 1e-12)
+        );
+        // Errors: non-numeric and wrong arities.
+        assert!(eval_str("floor(\"x\")", &Env::new(), &ctx()).is_err());
+        assert!(eval_str("ceil()", &Env::new(), &ctx()).is_err());
+        assert!(eval_str("trunc(1, 2)", &Env::new(), &ctx()).is_err());
+        // The f64 path agrees.
+        let b = HashMap::new();
+        assert!(
+            (eval_f64(&parse("floor(-1.5)").unwrap(), &b, AngleMode::Radians).unwrap() + 2.0).abs()
+                < 1e-12
+        );
+        assert!(
+            (eval_f64(&parse("ceil(-1.5)").unwrap(), &b, AngleMode::Radians).unwrap() + 1.0).abs()
+                < 1e-12
+        );
+        assert!(
+            (eval_f64(&parse("trunc(-1.5)").unwrap(), &b, AngleMode::Radians).unwrap() + 1.0).abs()
                 < 1e-12
         );
     }
