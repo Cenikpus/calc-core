@@ -207,6 +207,12 @@ Other math:
 | `real(x)` | force a numeric value into high-precision decimal (`Real`) form |
 | `round(x)`, `round(x, n)` | nearest integer, or `n` decimal places (negative `n` rounds to tens/hundreds); ties away from zero |
 | `floor(x)`, `ceil(x)`, `trunc(x)` | greatest integer ≤ `x`, smallest integer ≥ `x`, integer part toward zero |
+| `sign(x)`, `ipart(x)`, `fpart(x)` | −1/0/1; integer part toward zero; fractional part |
+| `remainder(a, b)`, `mod(a, b)` | `a − b·floor(a/b)` (sign of divisor) |
+| `lpn1(x)` | `ln(1 + x)`, accurate near 0 |
+| `root(x, n)` | n-th root (negative `x` only for odd `n`) |
+| `frac(x)` | best rational approximation, denominator ≤ 1000 |
+| `percent(x, y)`, `pctchg(new, old)` | `x·y/100`; `(new − old)/old·100` |
 | `log(x)`, `log(x, base)` | natural log, or log to the given base (rewritten to `ln` when parsed; in programs it is the natural log only) |
 | `factorial(n)`, `gcd(a, b)`, `lcm(a, b)`, `prime(n)`, `pfact(n)` | factorial, greatest/least common divisor, primality test (returns `true`/`false`), prime factorization (as a single-row matrix) |
 | `sum(...)`, `product(...)`, `mean(...)`, `median(...)`, `variance(...)`, `stddev(...)` | statistics over any number of arguments (`variance`/`stddev` are population: divide by `n`) |

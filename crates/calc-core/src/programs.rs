@@ -207,15 +207,16 @@ fn builtin_arity(name: &str) -> Option<usize> {
     Some(match name {
         // Unary numeric / special functions.
         "sin" | "cos" | "tan" | "sec" | "csc" | "cot" | "exp" | "ln" | "log" | "log10" | "sqrt"
-        | "abs" | "real" | "round" | "floor" | "ceil" | "trunc" | "asin" | "acos" | "atan"
-        | "arcsec" | "arccsc" | "arccot" | "sinh" | "cosh" | "tanh" | "asinh" | "acosh"
-        | "atanh" | "erf" | "erfi" | "fresnels" | "fresnelc" | "ei" | "ci" | "si" | "gamma"
-        | "digamma" | "lambertw" => 1,
+        | "abs" | "real" | "round" | "floor" | "ceil" | "trunc" | "sign" | "ipart" | "fpart"
+        | "lpn1" | "frac" | "asin" | "acos" | "atan" | "arcsec" | "arccsc" | "arccot" | "sinh"
+        | "cosh" | "tanh" | "asinh" | "acosh" | "atanh" | "erf" | "erfi" | "fresnels"
+        | "fresnelc" | "ei" | "ci" | "si" | "gamma" | "digamma" | "lambertw" => 1,
         // Unary extended builtins.
         "re" | "im" | "conj" | "det" | "inv" | "transpose" | "trace" | "factorial" | "prime"
         | "pfact" | "normpdf" | "normcdf" => 1,
         // Binary extended builtins.
-        "complex" | "gcd" | "lcm" | "binompmf" | "poissonpmf" => 2,
+        "complex" | "gcd" | "lcm" | "binompmf" | "poissonpmf" | "remainder" | "mod" | "root"
+        | "percent" | "pctchg" => 2,
         // convert(value, from-unit Text, to-unit Text).
         "convert" => 3,
         _ => return None,

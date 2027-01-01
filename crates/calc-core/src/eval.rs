@@ -410,6 +410,71 @@ pub fn eval_f64(
                 }
             }
             Expr::Call { name, args } => match name.as_str() {
+                "remainder" | "mod" => {
+                    if args.len() != 2 {
+                        return Err(arity_error(name, 2, args.len()));
+                    }
+                    let a = go(&args[0], bindings, angle, depth + 1)?;
+                    let b = go(&args[1], bindings, angle, depth + 1)?;
+                    if b == 0.0 {
+                        return Err(CalcError::DivisionByZero);
+                    }
+                    Ok(a - b * (a / b).floor())
+                }
+                "root" => {
+                    if args.len() != 2 {
+                        return Err(arity_error("root", 2, args.len()));
+                    }
+                    let x = go(&args[0], bindings, angle, depth + 1)?;
+                    let n = go(&args[1], bindings, angle, depth + 1)?;
+                    if n == 0.0 || n.fract() != 0.0 {
+                        return Err(CalcError::DomainError(
+                            "root index must be a non-zero integer".to_string(),
+                        ));
+                    }
+                    if x < 0.0 && n % 2.0 == 0.0 {
+                        return Err(CalcError::DomainError(
+                            "even root of a negative number".to_string(),
+                        ));
+                    }
+                    let result = if x < 0.0 {
+                        -((-x).powf(1.0 / n))
+                    } else {
+                        x.powf(1.0 / n)
+                    };
+                    if !result.is_finite() {
+                        return Err(CalcError::NonFiniteNumber);
+                    }
+                    Ok(result)
+                }
+                "percent" | "pctchg" => {
+                    if args.len() != 2 {
+                        return Err(arity_error(name, 2, args.len()));
+                    }
+                    let a = go(&args[0], bindings, angle, depth + 1)?;
+                    let b = go(&args[1], bindings, angle, depth + 1)?;
+                    if name == "percent" {
+                        Ok(a * b / 100.0)
+                    } else {
+                        if b == 0.0 {
+                            return Err(CalcError::DivisionByZero);
+                        }
+                        Ok((a - b) / b * 100.0)
+                    }
+                }
+                "frac" => {
+                    if args.len() != 1 {
+                        return Err(arity_error("frac", 1, args.len()));
+                    }
+                    let x = go(&args[0], bindings, angle, depth + 1)?;
+                    let rational = Rational::from_decimal_str(&x.to_string()).map_err(|_| {
+                        CalcError::DomainError("frac() expects a numeric value".to_string())
+                    })?;
+                    Ok(frac_approx(&rational, 1000)
+                        .to_string()
+                        .parse()
+                        .unwrap_or(x))
+                }
                 // `round(x)` / `round(x, n)`: nearest integer, or
                 // `n` decimal places (negative `n` = tens/hundreds).
                 // Ties go away from zero.
@@ -480,10 +545,10 @@ pub fn eval_f64(
                     _ => Err(arity_error("log", 1, args.len())),
                 },
                 "sin" | "cos" | "tan" | "sec" | "csc" | "cot" | "exp" | "ln" | "log10" | "sqrt"
-                | "abs" | "floor" | "ceil" | "trunc" | "asin" | "acos" | "atan" | "arcsec"
-                | "arccsc" | "arccot" | "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh"
-                | "erf" | "erfi" | "fresnels" | "fresnelc" | "ei" | "ci" | "si" | "gamma"
-                | "digamma" | "lambertw" => {
+                | "abs" | "floor" | "ceil" | "trunc" | "sign" | "ipart" | "fpart" | "lpn1"
+                | "asin" | "acos" | "atan" | "arcsec" | "arccsc" | "arccot" | "sinh" | "cosh"
+                | "tanh" | "asinh" | "acosh" | "atanh" | "erf" | "erfi" | "fresnels"
+                | "fresnelc" | "ei" | "ci" | "si" | "gamma" | "digamma" | "lambertw" => {
                     if args.len() != 1 {
                         return Err(arity_error(name, 1, args.len()));
                     }
@@ -553,6 +618,18 @@ pub fn eval_f64(
                         "floor" => arg.floor(),
                         "ceil" => arg.ceil(),
                         "trunc" => arg.trunc(),
+                        "sign" => {
+                            if arg.is_sign_negative() {
+                                -1.0
+                            } else if arg == 0.0 {
+                                0.0
+                            } else {
+                                1.0
+                            }
+                        }
+                        "ipart" => arg.trunc(),
+                        "fpart" => arg - arg.trunc(),
+                        "lpn1" => arg.ln_1p(),
                         "asin" => {
                             if arg < -1.0 || arg > 1.0 {
                                 return Err(CalcError::DomainError(
@@ -1551,6 +1628,46 @@ fn matrix_inv(reals: &[Vec<Real>], ctx: &Context) -> Result<Vec<Vec<Real>>, Calc
     Ok(a.iter().map(|row| row[n..].to_vec()).collect())
 }
 
+/// Best rational approximation to `r` with denominator at most
+/// `max_den`, via continued fractions (HP-48 `->Q` style).
+fn frac_approx(r: &Rational, max_den: i64) -> Rational {
+    let max_den = Rational::from_i64(max_den, 1).unwrap();
+    let sign = if r < &Rational::from_i64(0, 1).unwrap() {
+        -1
+    } else {
+        1
+    };
+    let mut x = if sign < 0 { r.neg() } else { r.clone() };
+    // Convergents p0/q0, p1/q1; keep the last one within the cap.
+    let mut p_prev = Rational::from_i64(0, 1).unwrap();
+    let mut p_cur = Rational::from_i64(1, 1).unwrap();
+    let mut q_prev = Rational::from_i64(1, 1).unwrap();
+    let mut q_cur = Rational::from_i64(0, 1).unwrap();
+    loop {
+        let a = x.floor();
+        let next_p = a.mul(&p_cur).unwrap().add(&p_prev).unwrap();
+        let next_q = a.mul(&q_cur).unwrap().add(&q_prev).unwrap();
+        if next_q > max_den {
+            break;
+        }
+        p_prev = p_cur;
+        p_cur = next_p;
+        q_prev = q_cur;
+        q_cur = next_q;
+        let rem = x.sub(&a).unwrap();
+        if rem.is_zero() {
+            break;
+        }
+        x = Rational::from_i64(1, 1).unwrap().div(&rem).unwrap();
+    }
+    let result = p_cur.div(&q_cur).unwrap();
+    if sign < 0 {
+        result.neg()
+    } else {
+        result
+    }
+}
+
 /// The `places` argument of `round(x, n)`: an integer value.
 fn round_places(value: &Value) -> Result<i64, CalcError> {
     match value {
@@ -1590,6 +1707,105 @@ fn eval_call(
     bindings: &[(&str, Value)],
 ) -> Result<Value, CalcError> {
     match name {
+        // `remainder`/`mod`: a - b * floor(a / b) (sign of divisor).
+        "remainder" | "mod" => {
+            if args.len() != 2 {
+                return Err(arity_error(name, 2, args.len()));
+            }
+            let a = eval_inner(&args[0], env, ctx, depth + 1, bindings)?;
+            let b = eval_inner(&args[1], env, ctx, depth + 1, bindings)?;
+            match (a, b) {
+                (Value::Rational(a), Value::Rational(b)) => {
+                    let q = a.div(&b)?.floor();
+                    Ok(Value::Rational(a.sub(&b.mul(&q)?)?))
+                }
+                (a, b) => {
+                    let a = value_to_real(&a, ctx)?;
+                    let b = value_to_real(&b, ctx)?;
+                    let q = a.div(&b, ctx.precision)?.floor(ctx.precision)?;
+                    Ok(Value::Real(
+                        a.sub(&b.mul(&q, ctx.precision)?, ctx.precision)?,
+                    ))
+                }
+            }
+        }
+        // `root(x, n)`: n-th root; negative x only for odd n.
+        "root" => {
+            if args.len() != 2 {
+                return Err(arity_error("root", 2, args.len()));
+            }
+            let n = round_places(&eval_inner(&args[1], env, ctx, depth + 1, bindings)?)?;
+            if n == 0 {
+                return Err(CalcError::DomainError(
+                    "root index must be non-zero".to_string(),
+                ));
+            }
+            let x = value_to_real(&eval_inner(&args[0], env, ctx, depth + 1, bindings)?, ctx)?;
+            if x.is_negative() && n % 2 == 0 {
+                return Err(CalcError::DomainError(
+                    "even root of a negative number".to_string(),
+                ));
+            }
+            let exponent = Real::from_integer(1, ctx.precision)
+                .div(&Real::from_integer(n.abs(), ctx.precision), ctx.precision)?;
+            let result = if x.is_negative() {
+                x.neg(ctx.precision)?
+                    .pow(&exponent, ctx.precision)?
+                    .neg(ctx.precision)?
+            } else {
+                x.pow(&exponent, ctx.precision)?
+            };
+            Ok(Value::Real(result))
+        }
+        // `percent(x, y)` = x * y / 100; `pctchg(new, old)` =
+        // (new - old) / old * 100.
+        "percent" | "pctchg" => {
+            if args.len() != 2 {
+                return Err(arity_error(name, 2, args.len()));
+            }
+            let a = eval_inner(&args[0], env, ctx, depth + 1, bindings)?;
+            let b = eval_inner(&args[1], env, ctx, depth + 1, bindings)?;
+            match (a, b) {
+                (Value::Rational(a), Value::Rational(b)) => {
+                    let hundred = Rational::from_i64(100, 1).unwrap();
+                    Ok(Value::Rational(if name == "percent" {
+                        a.mul(&b)?.div(&hundred)?
+                    } else {
+                        a.sub(&b)?.div(&b)?.mul(&hundred)?
+                    }))
+                }
+                (a, b) => {
+                    let a = value_to_real(&a, ctx)?;
+                    let b = value_to_real(&b, ctx)?;
+                    let hundred = Real::from_integer(100, ctx.precision);
+                    Ok(Value::Real(if name == "percent" {
+                        a.mul(&b, ctx.precision)?.div(&hundred, ctx.precision)?
+                    } else {
+                        a.sub(&b, ctx.precision)?
+                            .div(&b, ctx.precision)?
+                            .mul(&hundred, ctx.precision)?
+                    }))
+                }
+            }
+        }
+        // `frac(x)`: best rational approximation, denominator <= 1000.
+        "frac" => {
+            if args.len() != 1 {
+                return Err(arity_error("frac", 1, args.len()));
+            }
+            let rational = match eval_inner(&args[0], env, ctx, depth + 1, bindings)? {
+                Value::Rational(r) => r,
+                Value::Real(r) => Rational::from_decimal_str(&r.to_string()).map_err(|_| {
+                    CalcError::DomainError("frac() expects a numeric value".to_string())
+                })?,
+                _ => {
+                    return Err(CalcError::DomainError(
+                        "frac() expects a numeric value".to_string(),
+                    ))
+                }
+            };
+            Ok(Value::Rational(frac_approx(&rational, 1000)))
+        }
         // `round(x)` rounds to the nearest integer; `round(x, n)`
         // rounds to `n` decimal places (negative `n` rounds to
         // tens/hundreds). Ties go away from zero. Rationals stay
@@ -1657,9 +1873,10 @@ fn eval_call(
             _ => Err(arity_error("log", 1, args.len())),
         },
         "sin" | "cos" | "tan" | "sec" | "csc" | "cot" | "exp" | "ln" | "log10" | "sqrt" | "abs"
-        | "floor" | "ceil" | "trunc" | "asin" | "acos" | "atan" | "arcsec" | "arccsc"
-        | "arccot" | "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh" | "erf" | "erfi"
-        | "fresnels" | "fresnelc" | "ei" | "ci" | "si" | "gamma" | "digamma" | "lambertw" => {
+        | "floor" | "ceil" | "trunc" | "sign" | "ipart" | "fpart" | "lpn1" | "asin" | "acos"
+        | "atan" | "arcsec" | "arccsc" | "arccot" | "sinh" | "cosh" | "tanh" | "asinh"
+        | "acosh" | "atanh" | "erf" | "erfi" | "fresnels" | "fresnelc" | "ei" | "ci" | "si"
+        | "gamma" | "digamma" | "lambertw" => {
             if args.len() != 1 {
                 return Err(arity_error(name, 1, args.len()));
             }
@@ -1794,6 +2011,42 @@ fn eval_call(
                     ))),
                 };
             }
+            if matches!(name, "sign" | "ipart" | "fpart") {
+                // Evaluate the argument exactly once; rationals
+                // stay exact, reals stay Real.
+                return match eval_inner(&args[0], env, ctx, depth + 1, bindings)? {
+                    Value::Rational(r) => Ok(Value::Rational(match name {
+                        "sign" => {
+                            if r < Rational::from_i64(0, 1).unwrap() {
+                                Rational::from_i64(-1, 1).unwrap()
+                            } else if r.is_zero() {
+                                Rational::from_i64(0, 1).unwrap()
+                            } else {
+                                Rational::from_i64(1, 1).unwrap()
+                            }
+                        }
+                        "ipart" => r.trunc(),
+                        _ => r.sub(&r.trunc())?,
+                    })),
+                    Value::Real(r) => Ok(Value::Real(match name {
+                        "sign" => Real::from_integer(
+                            if r.is_negative() {
+                                -1
+                            } else if r.is_zero() {
+                                0
+                            } else {
+                                1
+                            },
+                            ctx.precision,
+                        ),
+                        "ipart" => r.trunc(ctx.precision)?,
+                        _ => r.sub(&r.trunc(ctx.precision)?, ctx.precision)?,
+                    })),
+                    _ => Err(CalcError::DomainError(format!(
+                        "{name}() expects a numeric value"
+                    ))),
+                };
+            }
             if name == "abs" {
                 // Evaluate the argument exactly once.
                 match eval_inner(&args[0], env, ctx, depth + 1, bindings)? {
@@ -1818,6 +2071,9 @@ fn eval_call(
                 "log10" => arg.log10(ctx.precision)?,
                 "sqrt" => arg.sqrt(ctx.precision)?,
                 "abs" => arg.abs(),
+                "lpn1" => arg
+                    .add(&Real::from_integer(1, ctx.precision), ctx.precision)?
+                    .ln(ctx.precision)?,
                 _ => unreachable!("builtin names checked above"),
             };
             Ok(Value::Real(result))
@@ -2635,6 +2891,121 @@ mod tests {
         );
         assert!(
             (eval_f64(&parse("round(-2.5)").unwrap(), &b, AngleMode::Radians).unwrap() + 3.0).abs()
+                < 1e-12
+        );
+    }
+
+    #[test]
+    fn number_utilities() {
+        // sign / iPart / fPart.
+        assert_eq!(
+            rational_str(eval_str("sign(-3)", &Env::new(), &ctx()).unwrap()),
+            "-1"
+        );
+        assert_eq!(
+            rational_str(eval_str("sign(0)", &Env::new(), &ctx()).unwrap()),
+            "0"
+        );
+        assert_eq!(
+            rational_str(eval_str("sign(5/2)", &Env::new(), &ctx()).unwrap()),
+            "1"
+        );
+        assert_eq!(
+            rational_str(eval_str("ipart(7/2)", &Env::new(), &ctx()).unwrap()),
+            "3"
+        );
+        assert_eq!(
+            rational_str(eval_str("ipart(-7/2)", &Env::new(), &ctx()).unwrap()),
+            "-3"
+        );
+        assert_eq!(
+            rational_str(eval_str("fpart(7/2)", &Env::new(), &ctx()).unwrap()),
+            "1/2"
+        );
+        assert_eq!(
+            rational_str(eval_str("fpart(-7/2)", &Env::new(), &ctx()).unwrap()),
+            "-1/2"
+        );
+        // remainder / mod: sign of the divisor.
+        assert_eq!(
+            rational_str(eval_str("remainder(7, 3)", &Env::new(), &ctx()).unwrap()),
+            "1"
+        );
+        assert_eq!(
+            rational_str(eval_str("remainder(-7, 3)", &Env::new(), &ctx()).unwrap()),
+            "2"
+        );
+        assert_eq!(
+            rational_str(eval_str("mod(-7, 3)", &Env::new(), &ctx()).unwrap()),
+            "2"
+        );
+        assert_eq!(
+            rational_str(eval_str("mod(7, -3)", &Env::new(), &ctx()).unwrap()),
+            "-2"
+        );
+        assert!(eval_str("remainder(1, 0)", &Env::new(), &ctx()).is_err());
+        // LNP1.
+        assert_eq!(
+            rational_str_or_real(&eval_str("lpn1(0)", &Env::new(), &ctx()).unwrap()),
+            "0"
+        );
+        let v = eval_str("lpn1(1)", &Env::new(), &ctx()).unwrap();
+        assert!((v.to_string().parse::<f64>().unwrap() - 2f64.ln()).abs() < 1e-12);
+        // root.
+        assert_eq!(
+            rational_str_or_real(&eval_str("root(27, 3)", &Env::new(), &ctx()).unwrap()),
+            "3"
+        );
+        assert_eq!(
+            rational_str_or_real(&eval_str("root(-8, 3)", &Env::new(), &ctx()).unwrap()),
+            "-2"
+        );
+        assert_eq!(
+            rational_str_or_real(&eval_str("root(4, 2)", &Env::new(), &ctx()).unwrap()),
+            "2"
+        );
+        assert!(eval_str("root(-4, 2)", &Env::new(), &ctx()).is_err());
+        assert!(eval_str("root(4, 0)", &Env::new(), &ctx()).is_err());
+        // frac: best rational with denominator <= 1000.
+        assert_eq!(
+            rational_str(eval_str("frac(0.3333333333333333)", &Env::new(), &ctx()).unwrap()),
+            "1/3"
+        );
+        assert_eq!(
+            rational_str(eval_str("frac(0.333)", &Env::new(), &ctx()).unwrap()),
+            "333/1000"
+        );
+        assert_eq!(
+            rational_str(eval_str("frac(2)", &Env::new(), &ctx()).unwrap()),
+            "2"
+        );
+        assert_eq!(
+            rational_str(eval_str("frac(1/3)", &Env::new(), &ctx()).unwrap()),
+            "1/3"
+        );
+        // percent / pctchg.
+        assert_eq!(
+            rational_str(eval_str("percent(10, 50)", &Env::new(), &ctx()).unwrap()),
+            "5"
+        );
+        assert_eq!(
+            rational_str(eval_str("pctchg(110, 100)", &Env::new(), &ctx()).unwrap()),
+            "10"
+        );
+        assert!(eval_str("pctchg(1, 0)", &Env::new(), &ctx()).is_err());
+        // f64 path.
+        let b = HashMap::new();
+        assert!(
+            (eval_f64(&parse("sign(-2.5)").unwrap(), &b, AngleMode::Radians).unwrap() + 1.0).abs()
+                < 1e-12
+        );
+        assert!(
+            (eval_f64(&parse("lpn1(1)").unwrap(), &b, AngleMode::Radians).unwrap() - 2f64.ln())
+                .abs()
+                < 1e-12
+        );
+        assert!(
+            (eval_f64(&parse("root(27, 3)").unwrap(), &b, AngleMode::Radians).unwrap() - 3.0).abs()
                 < 1e-12
         );
     }
