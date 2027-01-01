@@ -856,24 +856,11 @@ pub fn incomplete_gamma_p(a: f64, x: f64) -> Result<f64, CalcError> {
     }
 }
 
-/// Regularized incomplete beta I(x; a, b) via continued fraction.
-pub fn incomplete_beta_p(x: f64, a: f64, b: f64) -> Result<f64, CalcError> {
-    if a <= 0.0 || b <= 0.0 || !(0.0..=1.0).contains(&x) {
-        return Err(CalcError::DomainError(
-            "incomplete_beta_p requires a, b > 0 and 0 <= x <= 1".to_string(),
-        ));
-    }
-    if x == 0.0 {
-        return Ok(0.0);
-    }
-    if x == 1.0 {
-        return Ok(1.0);
-    }
-    let front =
-        (lgamma_f64(a + b)? - lgamma_f64(a)? - lgamma_f64(b)? + a * x.ln() + b * (1.0 - x).ln())
-            .exp();
-    let bt = front / a;
-    // Continued fraction (Numerical Recipes betacf).
+/// Continued fraction for the incomplete beta (Numerical Recipes
+/// betacf). Converges rapidly only on the fast side of the
+/// symmetry threshold; callers must use the symmetry relation
+/// when `x` is on the slow side.
+fn betacf(a: f64, b: f64, x: f64) -> f64 {
     let qab = a + b;
     let qap = a + 1.0;
     let qam = a - 1.0;
@@ -913,12 +900,31 @@ pub fn incomplete_beta_p(x: f64, a: f64, b: f64) -> Result<f64, CalcError> {
             break;
         }
     }
-    let ib = bt * h;
-    Ok(if x < (a + 1.0) / (a + b + 2.0) {
-        ib
+    h
+}
+
+/// Regularized incomplete beta I(x; a, b) via continued fraction.
+pub fn incomplete_beta_p(x: f64, a: f64, b: f64) -> Result<f64, CalcError> {
+    if a <= 0.0 || b <= 0.0 || !(0.0..=1.0).contains(&x) {
+        return Err(CalcError::DomainError(
+            "incomplete_beta_p requires a, b > 0 and 0 <= x <= 1".to_string(),
+        ));
+    }
+    if x == 0.0 {
+        return Ok(0.0);
+    }
+    if x == 1.0 {
+        return Ok(1.0);
+    }
+    let front =
+        (lgamma_f64(a + b)? - lgamma_f64(a)? - lgamma_f64(b)? + a * x.ln() + b * (1.0 - x).ln())
+            .exp();
+    if x < (a + 1.0) / (a + b + 2.0) {
+        Ok(front / a * betacf(a, b, x))
     } else {
-        1.0 - ib
-    })
+        // Symmetry: I(x; a, b) = 1 - I(1-x; b, a).
+        Ok(1.0 - front / b * betacf(b, a, 1.0 - x))
+    }
 }
 
 /// Inverse standard normal CDF (Acklam's approximation, refined by

@@ -1704,16 +1704,40 @@ fn frac_approx(r: &Rational, max_den: i64) -> Rational {
         1
     };
     let mut x = if sign < 0 { r.neg() } else { r.clone() };
+    let orig = x.clone();
     // Convergents p0/q0, p1/q1; keep the last one within the cap.
     let mut p_prev = Rational::from_i64(0, 1).unwrap();
     let mut p_cur = Rational::from_i64(1, 1).unwrap();
     let mut q_prev = Rational::from_i64(1, 1).unwrap();
     let mut q_cur = Rational::from_i64(0, 1).unwrap();
+    let mut best: Option<Rational> = None;
     loop {
         let a = x.floor();
         let next_p = a.mul(&p_cur).unwrap().add(&p_prev).unwrap();
         let next_q = a.mul(&q_cur).unwrap().add(&q_prev).unwrap();
         if next_q > max_den {
+            // Try the best semiconvergent (p_prev + k*p_cur) /
+            // (q_prev + k*q_cur) within the cap, and keep
+            // whichever of it and the last convergent is closer.
+            if let Some(k) = max_den
+                .sub(&q_prev)
+                .unwrap()
+                .div(&q_cur)
+                .ok()
+                .and_then(|q| q.as_i64())
+                .filter(|&k| k >= 1)
+            {
+                let semi_p = p_prev
+                    .add(&Rational::from_i64(k, 1).unwrap().mul(&p_cur).unwrap())
+                    .unwrap();
+                let semi_q = q_prev
+                    .add(&Rational::from_i64(k, 1).unwrap().mul(&q_cur).unwrap())
+                    .unwrap();
+                let semi = semi_p.div(&semi_q).unwrap();
+                let last = p_cur.div(&q_cur).unwrap();
+                let err = |cand: &Rational| cand.sub(&orig).unwrap().abs();
+                best = Some(if err(&semi) < err(&last) { semi } else { last });
+            }
             break;
         }
         p_prev = p_cur;
@@ -1726,7 +1750,10 @@ fn frac_approx(r: &Rational, max_den: i64) -> Rational {
         }
         x = Rational::from_i64(1, 1).unwrap().div(&rem).unwrap();
     }
-    let result = p_cur.div(&q_cur).unwrap();
+    let result = match best {
+        Some(r) => r,
+        None => p_cur.div(&q_cur).unwrap(),
+    };
     if sign < 0 {
         result.neg()
     } else {
@@ -1735,8 +1762,27 @@ fn frac_approx(r: &Rational, max_den: i64) -> Rational {
 }
 
 // Thread-local xorshift64* state for the random number family.
+// State 0 means "not yet seeded": the first draw seeds from
+// system time (mixed with a process-wide counter so threads
+// started in the same nanosecond still differ).
 thread_local! {
-    static RNG_STATE: std::cell::RefCell<u64> = const { std::cell::RefCell::new(0x2545_F491_4F6C_DD1D) };
+    static RNG_STATE: std::cell::RefCell<u64> = const { std::cell::RefCell::new(0) };
+}
+
+static RNG_SEED_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn rng_time_seed() -> u64 {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0x2545_F491_4F6C_DD1D);
+    let counter = RNG_SEED_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let seed = nanos ^ counter.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    if seed == 0 {
+        0x2545_F491_4F6C_DD1D
+    } else {
+        seed
+    }
 }
 
 fn rng_seed(seed: u64) {
@@ -1753,7 +1799,7 @@ fn rng_next_u64() -> u64 {
     RNG_STATE.with(|s| {
         let mut state = *s.borrow();
         if state == 0 {
-            state = 0x2545_F491_4F6C_DD1D;
+            state = rng_time_seed();
         }
         state ^= state >> 12;
         state ^= state << 25;
@@ -2219,7 +2265,7 @@ fn eval_call(
                 ));
             }
             let exponent = Real::from_integer(1, ctx.precision)
-                .div(&Real::from_integer(n.abs(), ctx.precision), ctx.precision)?;
+                .div(&Real::from_integer(n, ctx.precision), ctx.precision)?;
             let result = if x.is_negative() {
                 x.neg(ctx.precision)?
                     .pow(&exponent, ctx.precision)?
@@ -2741,6 +2787,16 @@ fn eval_extended_builtin(
                     v = items.clone();
                 }
             }
+            if v.is_empty() {
+                // sum/product keep their identities; the rest need data.
+                return match name {
+                    "sum" => Ok(Value::Rational(Rational::from_i64(0, 1).unwrap())),
+                    "product" => Ok(Value::Rational(Rational::from_i64(1, 1).unwrap())),
+                    _ => Err(CalcError::DomainError(format!(
+                        "{name} requires at least one value"
+                    ))),
+                };
+            }
             // Exact path when every input is rational.
             if v.iter().all(|x| matches!(x, Value::Rational(_))) {
                 let rs: Vec<Rational> = v
@@ -2942,13 +2998,11 @@ fn eval_extended_builtin(
                     "poissoncdf arguments out of range".to_string(),
                 ));
             }
-            let mut term = (-lambda).exp();
-            let mut sum = term;
-            for k in 1..=x {
-                term *= lambda / k as f64;
-                sum += term;
-            }
-            Ok(Value::Real(Real::from_f64(sum, ctx.precision)?))
+            // P(X <= x) = Q(x + 1, lambda) = 1 - P(x + 1, lambda);
+            // the incomplete-gamma form does not underflow for
+            // large lambda (unlike the exp(-lambda) recurrence).
+            let result = 1.0 - crate::special::incomplete_gamma_p((x + 1) as f64, lambda)?;
+            Ok(Value::Real(Real::from_f64(result, ctx.precision)?))
         }
         "geometpdf" => {
             let v = eval_args(2)?;
@@ -3326,10 +3380,18 @@ fn eval_extended_builtin(
             let x = value_as_f64(&v[0])?;
             let sign = if x < 0.0 { "-" } else { "" };
             let total = x.abs();
-            let degrees = total.floor() as i64;
-            let rem = (total - degrees as f64) * 60.0;
-            let minutes = rem.floor() as i64;
-            let seconds = rem - minutes as f64;
+            let mut degrees = total.floor() as i64;
+            let mut minutes = ((total - degrees as f64) * 60.0).floor() as i64;
+            let mut seconds = ((total - degrees as f64) * 60.0 - minutes as f64) * 60.0;
+            // A seconds value rounding up to 60 carries into minutes.
+            if seconds >= 59.9999995 {
+                seconds = 0.0;
+                minutes += 1;
+                if minutes >= 60 {
+                    minutes = 0;
+                    degrees += 1;
+                }
+            }
             let seconds_text = if seconds.fract() == 0.0 {
                 format!("{}", seconds as i64)
             } else {
@@ -4363,6 +4425,19 @@ mod tests {
         );
         assert!(eval_str("length(5)", &Env::new(), &ctx()).is_err());
         assert!(eval_str("sort(list(1, \"x\"))", &Env::new(), &ctx()).is_err());
+        // Empty lists: sum/product keep identities, the rest error.
+        assert_eq!(
+            rational_str(eval_str("sum(list())", &Env::new(), &ctx()).unwrap()),
+            "0"
+        );
+        assert_eq!(
+            rational_str(eval_str("product(list())", &Env::new(), &ctx()).unwrap()),
+            "1"
+        );
+        assert!(eval_str("median(list())", &Env::new(), &ctx()).is_err());
+        assert!(eval_str("mean(list())", &Env::new(), &ctx()).is_err());
+        assert!(eval_str("variance(list())", &Env::new(), &ctx()).is_err());
+        assert!(eval_str("stddev(list())", &Env::new(), &ctx()).is_err());
     }
 
     #[test]
@@ -4384,6 +4459,14 @@ mod tests {
         assert!(matches!(
             eval_str("todms(-1.5)", &Env::new(), &ctx()).unwrap(),
             Value::Text(ref t) if t == "-1°30'0\""
+        ));
+        assert!(matches!(
+            eval_str("todms(1.01)", &Env::new(), &ctx()).unwrap(),
+            Value::Text(ref t) if t == "1°0'36\""
+        ));
+        assert!(matches!(
+            eval_str("todms(-1.01)", &Env::new(), &ctx()).unwrap(),
+            Value::Text(ref t) if t == "-1°0'36\""
         ));
         assert!(matches!(
             eval_str(r#"tobase(255, 16)"#, &Env::new(), &ctx()).unwrap(),
@@ -4620,6 +4703,7 @@ mod tests {
         // Discrete.
         close("binomcdf(10, 0.5, 5)", 0.623046875, 1e-12);
         close("poissoncdf(3, 3)", 0.647231, 1e-6);
+        close("poissoncdf(1000, 1000)", 0.508, 1e-3);
         close("geometpdf(0.2, 4)", 0.1024, 1e-12);
         close("geometcdf(0.2, 4)", 0.5904, 1e-12);
         assert!(eval_str("binomcdf(10, 1.5, 3)", &Env::new(), &ctx()).is_err());
@@ -4631,7 +4715,11 @@ mod tests {
         // t and chi-square.
         close("tcdf(2.228, 10)", 0.975, 1e-4);
         close("tcdf(-2.228, 10)", 0.025, 1e-4);
+        close("tcdf(0.1, 10)", 0.5388, 1e-3);
+        close("tcdf(1, 10)", 0.829, 1e-3);
         close("invT(0.975, 10)", 2.228138, 1e-4);
+        close("invT(0.6, 10)", 0.260, 1e-3);
+        close("invT(0.75, 10)", 0.70, 1e-3);
         close("chi2cdf(3.841, 1)", 0.95, 1e-4);
         close("invChi2(0.95, 1)", 3.841459, 1e-4);
         assert!(eval_str("tcdf(1, 0)", &Env::new(), &ctx()).is_err());
@@ -4646,6 +4734,15 @@ mod tests {
         assert_eq!(first.to_string(), second.to_string());
         let third = eval_str("rand()", &Env::new(), &ctx()).unwrap();
         assert_ne!(first.to_string(), third.to_string());
+        // Unseeded draws are seeded from system time, not the fixed
+        // default: a fresh thread's first unseeded draw must differ
+        // from the default-seed first draw (rand(0)).
+        let default_first = eval_str("rand(0)", &Env::new(), &ctx()).unwrap();
+        let fresh_thread_first =
+            std::thread::spawn(|| eval_str("rand()", &Env::new(), &ctx()).unwrap().to_string())
+                .join()
+                .unwrap();
+        assert_ne!(default_first.to_string(), fresh_thread_first);
         // rand() stays in [0, 1).
         for _ in 0..50 {
             let v = eval_str("rand()", &Env::new(), &ctx()).unwrap();
@@ -4829,6 +4926,17 @@ mod tests {
         );
         assert!(eval_str("root(-4, 2)", &Env::new(), &ctx()).is_err());
         assert!(eval_str("root(4, 0)", &Env::new(), &ctx()).is_err());
+        // Negative indices take the reciprocal root.
+        let root_val = |s: &str| -> f64 {
+            match eval_str(s, &Env::new(), &ctx()).unwrap() {
+                Value::Real(r) => r.to_f64_lossy(),
+                Value::Rational(r) => r.to_real(Precision::Double).to_f64_lossy(),
+                other => panic!("expected numeric, got {other:?}"),
+            }
+        };
+        assert!((root_val("root(27, -3)") - 1.0 / 3.0).abs() < 1e-12);
+        assert!((root_val("root(4, -2)") - 0.5).abs() < 1e-12);
+        assert!(eval_str("root(0, -1)", &Env::new(), &ctx()).is_err());
         // frac: best rational with denominator <= 1000.
         assert_eq!(
             rational_str(eval_str("frac(0.3333333333333333)", &Env::new(), &ctx()).unwrap()),
@@ -4837,6 +4945,11 @@ mod tests {
         assert_eq!(
             rational_str(eval_str("frac(0.333)", &Env::new(), &ctx()).unwrap()),
             "333/1000"
+        );
+        // Semiconvergent beats the last convergent within the cap.
+        assert_eq!(
+            rational_str(eval_str("frac(1/1001)", &Env::new(), &ctx()).unwrap()),
+            "1/1000"
         );
         assert_eq!(
             rational_str(eval_str("frac(2)", &Env::new(), &ctx()).unwrap()),
