@@ -2588,8 +2588,9 @@ mod tests {
         );
         // Real inputs stay Real.
         let v = eval_str("round(sqrt(2), 4)", &Env::new(), &ctx()).unwrap();
+        let expected = (std::f64::consts::SQRT_2 * 10_000.0).round() / 10_000.0;
         assert!(
-            matches!(&v, Value::Real(r) if (r.to_f64_lossy() - 1.4142).abs() < 1e-12),
+            matches!(&v, Value::Real(r) if (r.to_f64_lossy() - expected).abs() < 1e-12),
             "{v}"
         );
         // Errors: non-numeric, non-integer places, out-of-range places, arity.
