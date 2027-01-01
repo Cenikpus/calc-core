@@ -215,6 +215,96 @@ fn draw_graph_arrow_key(ui: &mut egui::Ui, dir: CursorDir) -> bool {
     response.clicked()
 }
 
+/// Variable names in a formula, in first-appearance order.
+fn equation_variables(formula: &str) -> Result<Vec<String>, calc_core::error::CalcError> {
+    fn walk(expr: &calc_core::expr::Expr, out: &mut Vec<String>) {
+        use calc_core::expr::Expr;
+        match expr {
+            Expr::Variable(name) => {
+                if !out.contains(name) {
+                    out.push(name.clone());
+                }
+            }
+            Expr::Neg(inner) => walk(inner, out),
+            Expr::BinOp { lhs, rhs, .. } => {
+                walk(lhs, out);
+                walk(rhs, out);
+            }
+            Expr::Call { args, .. } => {
+                for arg in args {
+                    walk(arg, out);
+                }
+            }
+            Expr::Matrix(rows) => {
+                for row in rows {
+                    for cell in row {
+                        walk(cell, out);
+                    }
+                }
+            }
+            Expr::Unit(amount, _) => walk(amount, out),
+            _ => {}
+        }
+    }
+    let mut vars = Vec::new();
+    walk(&parser::parse(formula)?, &mut vars);
+    Ok(vars)
+}
+
+/// Replace non-empty variable values in a formula with numeric
+/// literals, leaving blank fields symbolic.
+fn substitute_equation(
+    formula: &str,
+    values: &std::collections::BTreeMap<String, String>,
+) -> Result<String, String> {
+    fn substitute(
+        expr: &calc_core::expr::Expr,
+        values: &std::collections::BTreeMap<String, calc_core::number::Rational>,
+    ) -> calc_core::expr::Expr {
+        use calc_core::expr::Expr;
+        match expr {
+            Expr::Variable(name) => match values.get(name) {
+                Some(r) => Expr::Number(r.clone()),
+                None => expr.clone(),
+            },
+            Expr::Neg(inner) => Expr::Neg(Box::new(substitute(inner, values))),
+            Expr::BinOp { op, lhs, rhs } => Expr::BinOp {
+                op: *op,
+                lhs: Box::new(substitute(lhs, values)),
+                rhs: Box::new(substitute(rhs, values)),
+            },
+            Expr::Call { name, args } => Expr::Call {
+                name: name.clone(),
+                args: args.iter().map(|a| substitute(a, values)).collect(),
+            },
+            Expr::Matrix(rows) => Expr::Matrix(
+                rows.iter()
+                    .map(|row| row.iter().map(|c| substitute(c, values)).collect())
+                    .collect(),
+            ),
+            Expr::Unit(amount, unit) => {
+                Expr::Unit(Box::new(substitute(amount, values)), unit.clone())
+            }
+            other => other.clone(),
+        }
+    }
+    let mut parsed_values = std::collections::BTreeMap::new();
+    for (name, text) in values {
+        let text = text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let value = calc_core::number::Rational::from_decimal_str(text)
+            .map_err(|_| format!("invalid value for {name}: {text:?}"))?;
+        parsed_values.insert(name.clone(), value);
+    }
+    Ok(substitute(
+        &parser::parse(formula).map_err(|e| e.to_string())?,
+        &parsed_values,
+    )
+    .to_string())
+}
+
 impl CalcApp {
     fn env_fingerprint(&self) -> String {
         let mut vars: Vec<String> = self
@@ -655,11 +745,13 @@ impl CalcApp {
         (
             "Math",
             &[
+                // A/B/C, not a/b/c: bare `c` parses as the speed
+                // of light constant.
                 (
                     "Quadratic formula (positive root)",
-                    "(-b + sqrt(b ^ 2 - 4 * a * c)) / (2 * a)",
+                    "(-B + sqrt(B ^ 2 - 4 * A * C)) / (2 * A)",
                 ),
-                ("Discriminant", "b ^ 2 - 4 * a * c"),
+                ("Discriminant", "B ^ 2 - 4 * A * C"),
                 ("Slope", "(y2 - y1) / (x2 - x1)"),
                 ("Sum of first n integers", "n * (n + 1) / 2"),
                 ("Sum of squares", "n * (n + 1) * (2 * n + 1) / 6"),
@@ -673,11 +765,11 @@ impl CalcApp {
             &[
                 ("Circle area", "pi * r ^ 2"),
                 ("Circumference", "2 * pi * r"),
-                ("Triangle area", "1/2 * b * h"),
+                ("Triangle area", "1/2 * b * H"),
                 ("Sphere volume", "4/3 * pi * r ^ 3"),
                 ("Sphere surface area", "4 * pi * r ^ 2"),
-                ("Cylinder volume", "pi * r ^ 2 * h"),
-                ("Cone volume", "1/3 * pi * r ^ 2 * h"),
+                ("Cylinder volume", "pi * r ^ 2 * H"),
+                ("Cone volume", "1/3 * pi * r ^ 2 * H"),
                 ("Annulus area", "pi * (R ^ 2 - r ^ 2)"),
                 ("Pythagorean (hypotenuse)", "sqrt(a ^ 2 + b ^ 2)"),
             ],
@@ -702,7 +794,7 @@ impl CalcApp {
             &[
                 ("Newton's second law", "m * a"),
                 ("Kinetic energy", "1/2 * m * v ^ 2"),
-                ("Gravitational potential energy", "m * g * h"),
+                ("Gravitational potential energy", "m * g * H"),
                 ("Momentum", "m * v"),
                 ("Work", "F * d"),
                 ("Power", "W / t"),
@@ -716,7 +808,7 @@ impl CalcApp {
                 ("Ideal gas law (pressure)", "n * R * T / V"),
                 ("Molarity", "n / V"),
                 ("Density", "m / V"),
-                ("pH", "-log10(h)"),
+                ("pH", "-log10(conc)"),
                 ("Radioactive decay", "N * exp(-lambda * t)"),
                 ("Arrhenius", "A * exp(-Ea / (R * T))"),
                 ("Dilution", "M1 * V1 / V2"),
@@ -769,10 +861,10 @@ impl CalcApp {
         (
             "Fluids",
             &[
-                ("Bernoulli pressure", "P + 1/2 * rho * v ^ 2 + rho * g * h"),
+                ("Bernoulli pressure", "P + 1/2 * rho * v ^ 2 + rho * g * H"),
                 ("Reynolds number", "rho * v * D / mu"),
                 ("Continuity (velocity 2)", "A1 * v1 / A2"),
-                ("Hydrostatic pressure", "rho * g * h"),
+                ("Hydrostatic pressure", "rho * g * H"),
             ],
         ),
     ];
@@ -791,6 +883,21 @@ impl CalcApp {
         self.mark_dirty();
     }
 
+    /// Select an equation for value entry, clearing stale values.
+    pub(crate) fn select_equation(&mut self, name: &str) {
+        self.equations_selected = Some(name.to_string());
+        self.equations_values.clear();
+    }
+
+    /// Insert the selected equation with `equations_values`
+    /// substituted; blank fields stay symbolic.
+    pub(crate) fn insert_equation_with_values(&mut self, formula: &str) {
+        match substitute_equation(formula, &self.equations_values) {
+            Ok(text) => self.insert_equation(&text),
+            Err(e) => self.status = format!("Error: {e}"),
+        }
+    }
+
     fn equations_panel(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.label("Category:");
@@ -800,14 +907,38 @@ impl CalcApp {
                     for (name, _) in Self::EQUATIONS {
                         if ui.button(*name).clicked() {
                             self.equations_category = name.to_string();
+                            self.equations_selected = None;
+                            self.equations_values.clear();
                         }
                     }
                 });
         });
         let entries: Vec<(&str, &str)> = Self::equations_for(&self.equations_category).to_vec();
-        for (name, formula) in entries {
+        for (name, formula) in &entries {
             if ui.button(format!("{name}  —  {formula}")).clicked() {
-                self.insert_equation(formula);
+                self.select_equation(name);
+            }
+        }
+        // Variable fields for the selected equation.
+        if let Some(selected) = self.equations_selected.clone() {
+            if let Some((_, formula)) = entries.iter().find(|(name, _)| *name == selected) {
+                ui.separator();
+                ui.label(format!("Values for {selected}:"));
+                if let Ok(vars) = equation_variables(formula) {
+                    for var in vars {
+                        ui.horizontal(|ui| {
+                            ui.label(&var);
+                            let entry = self.equations_values.entry(var.clone()).or_default();
+                            ui.text_edit_singleline(entry);
+                        });
+                    }
+                    if ui.button("Insert with values").clicked() {
+                        self.insert_equation_with_values(formula);
+                    }
+                    if ui.button("Insert as written").clicked() {
+                        self.insert_equation(formula);
+                    }
+                }
             }
         }
     }
@@ -1252,6 +1383,71 @@ mod tests {
         assert_eq!(CalcApp::equations_for("Math").len(), 8);
         assert_eq!(CalcApp::equations_for("Fluids").len(), 4);
         assert!(CalcApp::equations_for("Nope").is_empty());
+    }
+
+    #[test]
+    fn equation_variables_in_first_appearance_order() {
+        assert_eq!(
+            equation_variables("(-B + sqrt(B ^ 2 - 4 * A * C)) / (2 * A)").unwrap(),
+            vec!["B", "A", "C"]
+        );
+        assert_eq!(equation_variables("pi * r ^ 2").unwrap(), vec!["r"]);
+        assert_eq!(equation_variables("2 + 3").unwrap(), Vec::<String>::new());
+        assert!(equation_variables("sqrt(").is_err());
+    }
+
+    #[test]
+    fn substitute_equation_replaces_values_and_keeps_blanks_symbolic() {
+        let mut values = std::collections::BTreeMap::new();
+        values.insert("A".to_string(), "1".to_string());
+        values.insert("B".to_string(), "2".to_string());
+        values.insert("C".to_string(), "3".to_string());
+        let out = substitute_equation("(-B + sqrt(B ^ 2 - 4 * A * C)) / (2 * A)", &values).unwrap();
+        assert!(equation_variables(&out).unwrap().is_empty(), "out: {out}");
+        assert!(out.contains("sqrt(2 ^ 2 - 4 * 1 * 3)"), "out: {out}");
+
+        // Blank fields stay symbolic.
+        let mut values = std::collections::BTreeMap::new();
+        values.insert("a".to_string(), "1".to_string());
+        values.insert("b".to_string(), "".to_string());
+        let out = substitute_equation("a * b", &values).unwrap();
+        assert_eq!(equation_variables(&out).unwrap(), vec!["b"]);
+
+        // Non-numeric values are errors, not silent substitutions.
+        let mut values = std::collections::BTreeMap::new();
+        values.insert("a".to_string(), "abc".to_string());
+        assert!(substitute_equation("a * b", &values).is_err());
+    }
+
+    #[test]
+    fn insert_equation_with_values_sets_entry_or_status() {
+        let mut app = CalcApp {
+            equations_values: {
+                let mut m = std::collections::BTreeMap::new();
+                m.insert("m".to_string(), "5".to_string());
+                m.insert("a".to_string(), "2".to_string());
+                m
+            },
+            ..Default::default()
+        };
+        app.insert_equation_with_values("m * a");
+        assert_eq!(app.entry, "5 * 2");
+
+        let mut app = CalcApp {
+            equations_values: {
+                let mut m = std::collections::BTreeMap::new();
+                m.insert("m".to_string(), "oops".to_string());
+                m
+            },
+            ..Default::default()
+        };
+        app.insert_equation_with_values("m * a");
+        assert!(
+            app.status.starts_with("Error:"),
+            "status was {:?}",
+            app.status
+        );
+        assert_eq!(app.entry, "");
     }
 
     #[test]

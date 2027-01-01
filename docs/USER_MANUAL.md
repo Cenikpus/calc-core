@@ -392,7 +392,11 @@ Errors appear in the status line and never destroy the entry line.
 The **EQNS** key (top row) opens the **Equations tab**: pick a
 category — Math, Geometry, Trigonometry, Physics, Chemistry,
 Finance, Statistics, Electrical, Fluids — and press an equation to
-insert its formula into the entry line at the cursor. Variables are
-left as written (`a`, `b`, `m`, `v`, …); substitute values or use
-STO/RCL, then press ENTER. Equations insert as expressions, not
-`=` statements, so they evaluate rather than defining anything.
+select it. One input field appears per variable the formula uses;
+fill in values and press **Insert with values** to insert the
+substituted expression, or **Insert as written** to keep variables
+symbolic (blank fields stay symbolic either way). Press ENTER to
+evaluate. Equations insert as expressions, not `=` statements, so
+they evaluate rather than defining anything. (A few formulas use
+uppercase variables — `A`/`B`/`C`, `H` — because bare `c` and `h`
+are reserved for the speed of light and Planck constant.)
