@@ -3644,7 +3644,7 @@ fn eval_extended_builtin(
             let mean = xs.iter().sum::<f64>() / xs.len() as f64;
             if name == "ztest" {
                 let sigma = value_as_f64(&v[1])?;
-                if !(sigma > 0.0) {
+                if sigma <= 0.0 || !sigma.is_finite() {
                     return Err(CalcError::DomainError(
                         "ztest requires sigma > 0".to_string(),
                     ));
@@ -4257,7 +4257,7 @@ mod tests {
         );
         close(
             &matrix_row("lnreg(list(1, 2, 4), list(1, 2, 3))"),
-            &[1.0, 1.4426950408889634],
+            &[1.0, 1.0 / std::f64::consts::LN_2],
         );
         close(
             &matrix_row("logreg(list(1, 10, 100), list(0, 1, 2))"),
