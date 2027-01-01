@@ -248,8 +248,8 @@ fn build_keypad() -> Vec<Vec<Key>> {
         vec![
             k("MTH", SoftMenuAction::Trig.into(), Normal, None, None),
             k("PRG", SoftMenuAction::Programs.into(), Normal, None, None),
-            k("RCL", Recall, Normal, None, None),
             k("VAR", SoftMenuAction::Calc.into(), Normal, None, None),
+            k("RCL", Recall, Normal, None, None),
             ka("STO", Store, Normal, 'N'),
             k("=", Equals, Normal, None, None),
         ],
