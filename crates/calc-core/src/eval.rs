@@ -14,6 +14,8 @@ pub enum Value {
     Text(String),
     Bool(bool),
     Matrix(Vec<Vec<Value>>),
+    /// A one-dimensional list of values, `{1, 2, 3}`.
+    List(Vec<Value>),
     Complex(Real, Real),
     /// A quantity: numeric amount in the named unit (e.g. `5_m`).
     Unit {
@@ -45,6 +47,16 @@ impl fmt::Display for Value {
                     write!(f, "]")?;
                 }
                 write!(f, "]")
+            }
+            Value::List(items) => {
+                write!(f, "{{")?;
+                for (i, item) in items.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    fmt::Display::fmt(item, f)?;
+                }
+                write!(f, "}}")
             }
             Value::Complex(re, im) => {
                 if re.to_f64_lossy() == 0.0 {
@@ -221,6 +233,7 @@ fn value_to_real(value: &Value, ctx: &Context) -> Result<Real, CalcError> {
         Value::Text(_)
         | Value::Bool(_)
         | Value::Matrix(_)
+        | Value::List(_)
         | Value::Complex(_, _)
         | Value::Unit { .. } => Err(CalcError::DomainError(
             "non-numeric value in numeric operation".to_string(),
@@ -1953,14 +1966,21 @@ fn eval_call(
             }
             Ok(Value::Rational(acc))
         }
-        // `min`/`max`: 2+ numeric arguments; rationals stay exact.
+        // `min`/`max`: 2+ numeric arguments, or a single list;
+        // rationals stay exact.
         "min" | "max" => {
-            if args.len() < 2 {
-                return Err(arity_error(name, 2, args.len()));
+            if args.is_empty() {
+                return Err(arity_error(name, 2, 0));
             }
             let mut values = Vec::with_capacity(args.len());
             for arg in args {
                 values.push(eval_inner(arg, env, ctx, depth + 1, bindings)?);
+            }
+            // A single list argument expands to its elements.
+            if values.len() == 1 {
+                if let Value::List(items) = &values[0] {
+                    values = items.clone();
+                }
             }
             if values.iter().all(|v| matches!(v, Value::Rational(_))) {
                 let mut best = match &values[0] {
@@ -2452,7 +2472,8 @@ fn eval_call(
         | "lcm" | "factorial" | "prime" | "pfact" | "fnInt" | "nDeriv" | "fMin" | "fMax"
         | "identity" | "dim" | "row" | "col" | "eigenvalues" | "npv" | "irr" | "pmt" | "fv"
         | "pv" | "dms" | "todms" | "tobase" | "frombase" | "band" | "bor" | "bxor" | "bnot"
-        | "shl" | "shr" => eval_extended_builtin(name, args, env, ctx, depth, bindings),
+        | "shl" | "shr" | "list" | "length" | "get" | "put" | "append" | "concat" | "sort"
+        | "reverse" | "seq" => eval_extended_builtin(name, args, env, ctx, depth, bindings),
         _ => {
             let func = match env.lookup_function(name) {
                 Some(func) => func.clone(),
@@ -2617,7 +2638,13 @@ fn eval_extended_builtin(
             if args.is_empty() {
                 return Err(arity_error(name, 1, 0));
             }
-            let v = eval_args(args.len())?;
+            let mut v = eval_args(args.len())?;
+            // A single list argument expands to its elements.
+            if v.len() == 1 {
+                if let Value::List(items) = &v[0] {
+                    v = items.clone();
+                }
+            }
             // Exact path when every input is rational.
             if v.iter().all(|x| matches!(x, Value::Rational(_))) {
                 let rs: Vec<Rational> = v
@@ -3301,6 +3328,134 @@ fn eval_extended_builtin(
             };
             Ok(Value::Rational(Rational::from_i64(result, 1)?))
         }
+        "list" => {
+            let v = eval_args(args.len())?;
+            Ok(Value::List(v))
+        }
+        "length" => {
+            let v = eval_args(1)?;
+            match &v[0] {
+                Value::List(items) => {
+                    Ok(Value::Rational(Rational::from_i64(items.len() as i64, 1)?))
+                }
+                _ => Err(CalcError::DomainError("length expects a list".to_string())),
+            }
+        }
+        "get" => {
+            let v = eval_args(2)?;
+            let items = match &v[0] {
+                Value::List(items) => items,
+                _ => return Err(CalcError::DomainError("get expects a list".to_string())),
+            };
+            let index = value_as_integer(&v[1])?;
+            if !(1..=items.len() as i64).contains(&index) {
+                return Err(CalcError::DomainError("get index out of range".to_string()));
+            }
+            Ok(items[(index - 1) as usize].clone())
+        }
+        "put" => {
+            let v = eval_args(3)?;
+            let items = match &v[0] {
+                Value::List(items) => items.clone(),
+                _ => return Err(CalcError::DomainError("put expects a list".to_string())),
+            };
+            let index = value_as_integer(&v[1])?;
+            if !(1..=items.len() as i64).contains(&index) {
+                return Err(CalcError::DomainError("put index out of range".to_string()));
+            }
+            let mut items = items;
+            items[(index - 1) as usize] = v[2].clone();
+            Ok(Value::List(items))
+        }
+        "append" => {
+            let v = eval_args(2)?;
+            match &v[0] {
+                Value::List(items) => {
+                    let mut items = items.clone();
+                    items.push(v[1].clone());
+                    Ok(Value::List(items))
+                }
+                _ => Err(CalcError::DomainError("append expects a list".to_string())),
+            }
+        }
+        "concat" => {
+            let v = eval_args(2)?;
+            match (&v[0], &v[1]) {
+                (Value::List(a), Value::List(b)) => {
+                    let mut items = a.clone();
+                    items.extend(b.iter().cloned());
+                    Ok(Value::List(items))
+                }
+                _ => Err(CalcError::DomainError(
+                    "concat expects two lists".to_string(),
+                )),
+            }
+        }
+        "sort" => {
+            let v = eval_args(1)?;
+            let items = match &v[0] {
+                Value::List(items) => items,
+                _ => return Err(CalcError::DomainError("sort expects a list".to_string())),
+            };
+            // Sort numerically; non-numeric elements are an error.
+            let mut keyed: Vec<(Real, Value)> = Vec::with_capacity(items.len());
+            for item in items {
+                keyed.push((value_to_real(item, ctx)?, item.clone()));
+            }
+            keyed.sort_by(|a, b| match a.0.sub(&b.0, ctx.precision) {
+                Ok(d) if d.is_negative() => std::cmp::Ordering::Less,
+                Ok(d) if d.is_zero() => std::cmp::Ordering::Equal,
+                Ok(_) => std::cmp::Ordering::Greater,
+                Err(_) => std::cmp::Ordering::Equal,
+            });
+            Ok(Value::List(keyed.into_iter().map(|(_, v)| v).collect()))
+        }
+        "reverse" => {
+            let v = eval_args(1)?;
+            match &v[0] {
+                Value::List(items) => Ok(Value::List(items.iter().rev().cloned().collect())),
+                _ => Err(CalcError::DomainError("reverse expects a list".to_string())),
+            }
+        }
+        "seq" => {
+            let v = eval_args(4)?;
+            let source = match &v[0] {
+                Value::Text(t) => t.clone(),
+                _ => {
+                    return Err(CalcError::DomainError(
+                        "seq expects an expression string as first argument".to_string(),
+                    ))
+                }
+            };
+            let expr = parser::parse(&source)?;
+            let start = value_as_f64(&v[1])?;
+            let end = value_as_f64(&v[2])?;
+            let step = value_as_f64(&v[3])?;
+            if step == 0.0 {
+                return Err(CalcError::DomainError(
+                    "seq step must be non-zero".to_string(),
+                ));
+            }
+            let mut items = Vec::new();
+            let mut x = start;
+            while (step > 0.0 && x <= end + 1e-12) || (step < 0.0 && x >= end - 1e-12) {
+                let mut bindings: HashMap<String, f64> = HashMap::new();
+                bindings.insert("x".to_string(), x);
+                let value = eval_f64(&expr, &bindings, ctx.angle_mode)?;
+                if value.fract() == 0.0 && value.abs() <= i64::MAX as f64 {
+                    items.push(Value::Rational(Rational::from_i64(value as i64, 1)?));
+                } else {
+                    items.push(Value::Real(Real::from_f64(value, ctx.precision)?));
+                }
+                x += step;
+                if items.len() > 10_000 {
+                    return Err(CalcError::DomainError(
+                        "seq produces too many elements".to_string(),
+                    ));
+                }
+            }
+            Ok(Value::List(items))
+        }
         "identity" => {
             let v = eval_args(1)?;
             let n = value_as_integer(&v[0])?;
@@ -3827,6 +3982,85 @@ mod tests {
             (eval_f64(&parse("round(-2.5)").unwrap(), &b, AngleMode::Radians).unwrap() + 3.0).abs()
                 < 1e-12
         );
+    }
+
+    #[test]
+    fn list_values_and_accessors() {
+        assert_eq!(
+            eval_str("list(1, 2, 3)", &Env::new(), &ctx())
+                .unwrap()
+                .to_string(),
+            "{1, 2, 3}"
+        );
+        assert_eq!(
+            eval_str("list()", &Env::new(), &ctx()).unwrap().to_string(),
+            "{}"
+        );
+        assert_eq!(
+            rational_str(eval_str("length(list(1, 2, 3))", &Env::new(), &ctx()).unwrap()),
+            "3"
+        );
+        assert_eq!(
+            rational_str(eval_str("get(list(10, 20), 2)", &Env::new(), &ctx()).unwrap()),
+            "20"
+        );
+        assert!(eval_str("get(list(1), 0)", &Env::new(), &ctx()).is_err());
+        assert!(eval_str("get(list(1), 2)", &Env::new(), &ctx()).is_err());
+        assert_eq!(
+            eval_str("put(list(1, 2), 1, 9)", &Env::new(), &ctx())
+                .unwrap()
+                .to_string(),
+            "{9, 2}"
+        );
+        assert_eq!(
+            eval_str("append(list(1), 2)", &Env::new(), &ctx())
+                .unwrap()
+                .to_string(),
+            "{1, 2}"
+        );
+        assert_eq!(
+            eval_str("concat(list(1, 2), list(3))", &Env::new(), &ctx())
+                .unwrap()
+                .to_string(),
+            "{1, 2, 3}"
+        );
+        assert_eq!(
+            eval_str("sort(list(3, 1, 2))", &Env::new(), &ctx())
+                .unwrap()
+                .to_string(),
+            "{1, 2, 3}"
+        );
+        assert_eq!(
+            eval_str("reverse(list(1, 2))", &Env::new(), &ctx())
+                .unwrap()
+                .to_string(),
+            "{2, 1}"
+        );
+        assert_eq!(
+            eval_str(r#"seq("x ^ 2", 1, 3, 1)"#, &Env::new(), &ctx())
+                .unwrap()
+                .to_string(),
+            "{1, 4, 9}"
+        );
+        // Statistics accept a single list argument.
+        assert_eq!(
+            rational_str_or_real(&eval_str("mean(list(2, 4, 9))", &Env::new(), &ctx()).unwrap()),
+            "5"
+        );
+        assert_eq!(
+            rational_str(eval_str("sum(list(2, 4, 9))", &Env::new(), &ctx()).unwrap()),
+            "15"
+        );
+        assert_eq!(
+            rational_str(eval_str("min(list(3, 1, 2))", &Env::new(), &ctx()).unwrap()),
+            "1"
+        );
+        assert_eq!(
+            rational_str(eval_str("max(list(3, 1, 2))", &Env::new(), &ctx()).unwrap()),
+            "3"
+        );
+        assert!(eval_str("length(5)", &Env::new(), &ctx()).is_err());
+        assert!(eval_str("sort(list(1, \"x\"))", &Env::new(), &ctx()).is_err());
     }
 
     #[test]

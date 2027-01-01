@@ -53,6 +53,7 @@ pub enum StoredValue {
         unit: String,
     },
     Matrix(Vec<Vec<StoredValue>>),
+    List(Vec<StoredValue>),
 }
 
 impl StoredValue {
@@ -75,6 +76,7 @@ impl StoredValue {
                     .map(|row| row.iter().map(Self::from_value).collect())
                     .collect(),
             ),
+            Value::List(items) => StoredValue::List(items.iter().map(Self::from_value).collect()),
         }
     }
 
@@ -112,6 +114,11 @@ impl StoredValue {
                 .map(|row| row.iter().map(|cell| cell.to_value(prec)).collect())
                 .collect::<Result<Vec<_>, _>>()
                 .map(Value::Matrix),
+            StoredValue::List(items) => items
+                .iter()
+                .map(|item| item.to_value(prec))
+                .collect::<Result<Vec<_>, _>>()
+                .map(Value::List),
         }
     }
 }
@@ -340,6 +347,27 @@ mod tests {
             }
             other => panic!("expected Matrix, got {other:?}"),
         }
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn round_trip_preserves_list() {
+        let mut calc = Calculator::new();
+        calc.env.define_variable(
+            "xs",
+            Value::List(vec![
+                Value::Rational(Rational::from_i64(1, 1).unwrap()),
+                Value::Rational(Rational::from_i64(2, 1).unwrap()),
+                Value::Text("three".to_string()),
+            ]),
+        );
+        let path = temp_path("list");
+        save_workspace(&path, &calc, &[]).unwrap();
+        let (loaded, _, _) = load_workspace(&path).unwrap();
+        assert_eq!(
+            loaded.env.lookup_variable("xs").unwrap().to_string(),
+            "{1, 2, \"three\"}"
+        );
         let _ = fs::remove_file(&path);
     }
 
