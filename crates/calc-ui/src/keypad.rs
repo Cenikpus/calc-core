@@ -271,9 +271,9 @@ fn build_keypad() -> Vec<Vec<Key>> {
             ka("EVAL", Eval, Normal, 'B'),
         ],
         vec![
-            k("sin", Sin, Normal, None, None),
-            k("cos", Cos, Normal, None, None),
-            k("tan", Tan, Normal, None, None),
+            k("sin", Sin, Normal, Some(("asin", Asin)), None),
+            k("cos", Cos, Normal, Some(("acos", Acos)), None),
+            k("tan", Tan, Normal, Some(("atan", Atan)), None),
             k("1/x", Recip, Normal, None, None),
             k("y^x", Yx, Normal, Some(("10^x", Pow10)), None),
             k("EXP", Exp, Normal, None, None),
@@ -481,15 +481,33 @@ mod tests {
     }
 
     #[test]
+    fn trig_keys_have_inverse_f_shifts() {
+        let find = |label: &str| {
+            keypad()
+                .iter()
+                .flatten()
+                .find(|k| k.label == label)
+                .unwrap_or_else(|| panic!("missing key {label}"))
+        };
+        assert_eq!(find("sin").resolve(ShiftMode::F), Some(KeyAction::Asin));
+        assert_eq!(find("cos").resolve(ShiftMode::F), Some(KeyAction::Acos));
+        assert_eq!(find("tan").resolve(ShiftMode::F), Some(KeyAction::Atan));
+        // No g shifts on trig keys.
+        assert_eq!(find("sin").resolve(ShiftMode::G), None);
+        assert_eq!(find("cos").resolve(ShiftMode::G), None);
+        assert_eq!(find("tan").resolve(ShiftMode::G), None);
+    }
+
+    #[test]
     fn shift_armed_key_without_legend_is_noop() {
-        let sin = keypad()
+        let x2 = keypad()
             .iter()
             .flatten()
-            .find(|k| k.label == "sin")
-            .expect("sin key");
-        assert_eq!(sin.resolve(ShiftMode::None), Some(KeyAction::Sin));
-        assert_eq!(sin.resolve(ShiftMode::F), None);
-        assert_eq!(sin.resolve(ShiftMode::G), None);
+            .find(|k| k.label == "x^2")
+            .expect("x^2 key");
+        assert_eq!(x2.resolve(ShiftMode::None), Some(KeyAction::X2));
+        assert_eq!(x2.resolve(ShiftMode::F), None);
+        assert_eq!(x2.resolve(ShiftMode::G), None);
         let paren = keypad()
             .iter()
             .flatten()
