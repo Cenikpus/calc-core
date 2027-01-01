@@ -230,6 +230,9 @@ Other math:
 | `fnInt("expr", a, b)`, `nDeriv("expr", x)`, `fMin("expr", a, b)`, `fMax("expr", a, b)` | numeric definite integral, derivative, and extremum (expression as a string, variable `x`) |
 | `npv(rate, cf0, cf1, …)`, `irr(cf0, cf1, …)` | net present value / internal rate of return (rate as a decimal) |
 | `pmt(principal, rate, n)`, `fv(principal, rate, n)`, `pv(payment, rate, n)` | level payment, lump-sum future value, annuity present value |
+| `dms(d, m, s)`, `todms(x)` | decimal degrees from degrees/minutes/seconds; `D°MM'SS"` text |
+| `tobase(n, base)`, `frombase(text, base)` | integer ↔ digit string, bases 2–36 |
+| `band`, `bor`, `bxor`, `bnot`, `shl`, `shr` | bitwise operations on integers (shifts 0–63) |
 | `complex(a, b)`, `re(z)`, `im(z)`, `conj(z)` | complex numbers |
 | `convert(amount, "from", "to")` | unit conversion, e.g. `convert(1, "km", "m")` → `1000` |
 

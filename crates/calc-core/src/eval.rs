@@ -2451,7 +2451,8 @@ fn eval_call(
         | "geometcdf" | "expcdf" | "invExp" | "tcdf" | "invT" | "chi2cdf" | "invChi2" | "gcd"
         | "lcm" | "factorial" | "prime" | "pfact" | "fnInt" | "nDeriv" | "fMin" | "fMax"
         | "identity" | "dim" | "row" | "col" | "eigenvalues" | "npv" | "irr" | "pmt" | "fv"
-        | "pv" => eval_extended_builtin(name, args, env, ctx, depth, bindings),
+        | "pv" | "dms" | "todms" | "tobase" | "frombase" | "band" | "bor" | "bxor" | "bnot"
+        | "shl" | "shr" => eval_extended_builtin(name, args, env, ctx, depth, bindings),
         _ => {
             let func = match env.lookup_function(name) {
                 Some(func) => func.clone(),
@@ -3175,6 +3176,131 @@ fn eval_extended_builtin(
             };
             Ok(Value::Real(Real::from_f64(result, ctx.precision)?))
         }
+        "dms" => {
+            let v = eval_args(3)?;
+            let (d, m, s) = (
+                value_as_f64(&v[0])?,
+                value_as_f64(&v[1])?,
+                value_as_f64(&v[2])?,
+            );
+            if m < 0.0 || s < 0.0 || m >= 60.0 || s >= 60.0 {
+                return Err(CalcError::DomainError(
+                    "dms requires 0 <= minutes, seconds < 60".to_string(),
+                ));
+            }
+            let sign = if d < 0.0 || (d == 0.0 && (m < 0.0 || s < 0.0)) {
+                -1.0
+            } else {
+                1.0
+            };
+            Ok(Value::Real(Real::from_f64(
+                sign * (d.abs() + m / 60.0 + s / 3600.0),
+                ctx.precision,
+            )?))
+        }
+        "todms" => {
+            let v = eval_args(1)?;
+            let x = value_as_f64(&v[0])?;
+            let sign = if x < 0.0 { "-" } else { "" };
+            let total = x.abs();
+            let degrees = total.floor() as i64;
+            let rem = (total - degrees as f64) * 60.0;
+            let minutes = rem.floor() as i64;
+            let seconds = rem - minutes as f64;
+            let seconds_text = if seconds.fract() == 0.0 {
+                format!("{}", seconds as i64)
+            } else {
+                format!("{:.6}", seconds)
+                    .trim_end_matches('0')
+                    .trim_end_matches('.')
+                    .to_string()
+            };
+            Ok(Value::Text(format!(
+                "{sign}{degrees}°{minutes}'{seconds_text}\""
+            )))
+        }
+        "tobase" => {
+            let v = eval_args(2)?;
+            let n = value_as_integer(&v[0])?;
+            let base = value_as_integer(&v[1])?;
+            if n < 0 || !(2..=36).contains(&base) {
+                return Err(CalcError::DomainError(
+                    "tobase requires n >= 0 and 2 <= base <= 36".to_string(),
+                ));
+            }
+            if n == 0 {
+                return Ok(Value::Text("0".to_string()));
+            }
+            let digits = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+            let mut out = Vec::new();
+            let mut n = n;
+            while n > 0 {
+                out.push(digits[(n % base) as usize]);
+                n /= base;
+            }
+            out.reverse();
+            Ok(Value::Text(
+                out.into_iter().map(char::from).collect::<String>(),
+            ))
+        }
+        "frombase" => {
+            let v = eval_args(2)?;
+            let text = match &v[0] {
+                Value::Text(t) => t.clone(),
+                _ => {
+                    return Err(CalcError::DomainError(
+                        "frombase expects a text argument".to_string(),
+                    ))
+                }
+            };
+            let base = value_as_integer(&v[1])?;
+            if !(2..=36).contains(&base) {
+                return Err(CalcError::DomainError(
+                    "frombase requires 2 <= base <= 36".to_string(),
+                ));
+            }
+            let mut value: i64 = 0;
+            for ch in text.chars() {
+                let digit = ch.to_digit(base as u32).ok_or_else(|| {
+                    CalcError::DomainError(format!("invalid digit {ch:?} for base {base}"))
+                })? as i64;
+                value = value
+                    .checked_mul(base)
+                    .and_then(|v| v.checked_add(digit))
+                    .ok_or_else(|| CalcError::DomainError("frombase overflow".to_string()))?;
+            }
+            Ok(Value::Rational(Rational::from_i64(value, 1)?))
+        }
+        "band" | "bor" | "bxor" | "bnot" | "shl" | "shr" => {
+            let arity = if name == "bnot" { 1 } else { 2 };
+            let v = eval_args(arity)?;
+            let a = value_as_integer(&v[0])?;
+            let result = match name {
+                "bnot" => !a,
+                "band" => a & value_as_integer(&v[1])?,
+                "bor" => a | value_as_integer(&v[1])?,
+                "bxor" => a ^ value_as_integer(&v[1])?,
+                "shl" => {
+                    let shift = value_as_integer(&v[1])?;
+                    if !(0..=63).contains(&shift) {
+                        return Err(CalcError::DomainError(
+                            "shift must be in 0..=63".to_string(),
+                        ));
+                    }
+                    a.wrapping_shl(shift as u32)
+                }
+                _ => {
+                    let shift = value_as_integer(&v[1])?;
+                    if !(0..=63).contains(&shift) {
+                        return Err(CalcError::DomainError(
+                            "shift must be in 0..=63".to_string(),
+                        ));
+                    }
+                    a >> shift
+                }
+            };
+            Ok(Value::Rational(Rational::from_i64(result, 1)?))
+        }
         "identity" => {
             let v = eval_args(1)?;
             let n = value_as_integer(&v[0])?;
@@ -3701,6 +3827,73 @@ mod tests {
             (eval_f64(&parse("round(-2.5)").unwrap(), &b, AngleMode::Radians).unwrap() + 3.0).abs()
                 < 1e-12
         );
+    }
+
+    #[test]
+    fn dms_and_base_bit_operations() {
+        let dms_val = |s: &str| -> f64 {
+            match eval_str(s, &Env::new(), &ctx()).unwrap() {
+                Value::Real(r) => r.to_f64_lossy(),
+                Value::Rational(r) => r.to_real(Precision::Double).to_f64_lossy(),
+                other => panic!("expected numeric, got {other:?}"),
+            }
+        };
+        assert!((dms_val("dms(1, 30, 0)") - 1.5).abs() < 1e-12);
+        assert!((dms_val("dms(-1, 30, 0)") + 1.5).abs() < 1e-12);
+        assert!((dms_val("dms(1, 0, 36)") - 1.01).abs() < 1e-12);
+        assert!(matches!(
+            eval_str("todms(1.5)", &Env::new(), &ctx()).unwrap(),
+            Value::Text(ref t) if t == "1°30'0\""
+        ));
+        assert!(matches!(
+            eval_str("todms(-1.5)", &Env::new(), &ctx()).unwrap(),
+            Value::Text(ref t) if t == "-1°30'0\""
+        ));
+        assert!(matches!(
+            eval_str(r#"tobase(255, 16)"#, &Env::new(), &ctx()).unwrap(),
+            Value::Text(ref t) if t == "FF"
+        ));
+        assert!(matches!(
+            eval_str(r#"tobase(5, 2)"#, &Env::new(), &ctx()).unwrap(),
+            Value::Text(ref t) if t == "101"
+        ));
+        assert_eq!(
+            rational_str(eval_str(r#"frombase("FF", 16)"#, &Env::new(), &ctx()).unwrap()),
+            "255"
+        );
+        assert_eq!(
+            rational_str(eval_str(r#"frombase("101", 2)"#, &Env::new(), &ctx()).unwrap()),
+            "5"
+        );
+        assert!(eval_str(r#"tobase(10, 1)"#, &Env::new(), &ctx()).is_err());
+        assert!(eval_str(r#"frombase("2", 2)"#, &Env::new(), &ctx()).is_err());
+        assert!(eval_str(r#"frombase("FF", 10)"#, &Env::new(), &ctx()).is_err());
+        assert_eq!(
+            rational_str(eval_str("band(12, 10)", &Env::new(), &ctx()).unwrap()),
+            "8"
+        );
+        assert_eq!(
+            rational_str(eval_str("bor(12, 10)", &Env::new(), &ctx()).unwrap()),
+            "14"
+        );
+        assert_eq!(
+            rational_str(eval_str("bxor(12, 10)", &Env::new(), &ctx()).unwrap()),
+            "6"
+        );
+        assert_eq!(
+            rational_str(eval_str("bnot(0)", &Env::new(), &ctx()).unwrap()),
+            "-1"
+        );
+        assert_eq!(
+            rational_str(eval_str("shl(1, 4)", &Env::new(), &ctx()).unwrap()),
+            "16"
+        );
+        assert_eq!(
+            rational_str(eval_str("shr(16, 2)", &Env::new(), &ctx()).unwrap()),
+            "4"
+        );
+        assert!(eval_str("shl(1, 64)", &Env::new(), &ctx()).is_err());
+        assert!(eval_str("band(1.5, 2)", &Env::new(), &ctx()).is_err());
     }
 
     #[test]
