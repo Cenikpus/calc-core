@@ -223,6 +223,9 @@ Other math:
 | `normpdf(x)`, `normcdf(x)` | standard normal density / cumulative (mean 0, σ 1) |
 | `binompmf(k, n, p)`, `poissonpmf(k, lambda)` | binomial / Poisson probabilities |
 | `gamma(x)`, `digamma(x)`, `erf(x)`, `erfi(x)`, `ei(x)`, `ci(x)`, `si(x)`, `fresnelc(x)`, `fresnels(x)`, `lambertw(x)` | special functions (principal branch for `lambertw`; poles such as `gamma(0)` are errors) |
+| `normpdf(x)`, `normpdf(x, mu, sigma)`, `normcdf(x)`, `normcdf(x, mu, sigma)`, `invNorm(p)`, `invNorm(p, mu, sigma)` | normal density / CDF / inverse CDF |
+| `binomcdf(n, p, x)`, `poissoncdf(lambda, x)`, `geometpdf(p, k)`, `geometcdf(p, k)`, `expcdf(lambda, x)`, `invExp(p, lambda)` | binomial, Poisson, geometric, exponential distributions |
+| `tcdf(x, df)`, `invT(p, df)`, `chi2cdf(x, df)`, `invChi2(p, df)` | Student's t and chi-square distributions |
 | `complex(a, b)`, `re(z)`, `im(z)`, `conj(z)` | complex numbers |
 | `convert(amount, "from", "to")` | unit conversion, e.g. `convert(1, "km", "m")` → `1000` |
 

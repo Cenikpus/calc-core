@@ -780,6 +780,210 @@ pub fn lambertw_real(x: &Real, prec: Precision) -> Result<Real, CalcError> {
     Ok(w)
 }
 
+// ---------- Incomplete gamma / beta and inverse normal ----------
+
+/// Log-gamma via the same Lanczos approximation as `gamma_f64`.
+pub fn lgamma_f64(x: f64) -> Result<f64, CalcError> {
+    if x == x.trunc() && x <= 0.0 {
+        return Err(CalcError::DomainError(
+            "lgamma of non-positive integer".to_string(),
+        ));
+    }
+    if x < 0.5 {
+        // Reflection: Gamma(x) Gamma(1 - x) = pi / sin(pi x).
+        return Ok(std::f64::consts::PI.ln()
+            - (std::f64::consts::PI * x).sin().ln()
+            - lgamma_f64(1.0 - x)?);
+    }
+    let z = x - 1.0;
+    let mut a = LANCZOS[0];
+    for (k, c) in LANCZOS.iter().enumerate().skip(1) {
+        a += c / (z + k as f64);
+    }
+    let t = z + 7.5;
+    Ok((2.0 * std::f64::consts::PI).sqrt().ln() + (z + 0.5) * t.ln() - t + a.ln())
+}
+
+/// Regularized lower incomplete gamma P(a, x).
+pub fn incomplete_gamma_p(a: f64, x: f64) -> Result<f64, CalcError> {
+    if a <= 0.0 || x < 0.0 {
+        return Err(CalcError::DomainError(
+            "incomplete_gamma_p requires a > 0 and x >= 0".to_string(),
+        ));
+    }
+    if x == 0.0 {
+        return Ok(0.0);
+    }
+    if x < a + 1.0 {
+        // Series expansion.
+        let mut term = 1.0 / a;
+        let mut sum = term;
+        let mut ap = a;
+        for _ in 0..1000 {
+            ap += 1.0;
+            term *= x / ap;
+            sum += term;
+            if term.abs() < sum.abs() * 1e-15 {
+                break;
+            }
+        }
+        Ok(sum * (-x + a * x.ln() - lgamma_f64(a)?).exp())
+    } else {
+        // Continued fraction for Q(a, x); P = 1 - Q.
+        let mut b = x + 1.0 - a;
+        let mut c = 1.0 / 1e-300;
+        let mut d = 1.0 / b;
+        let mut h = d;
+        for i in 1..1000 {
+            let an = -(i as f64) * (i as f64 - a);
+            b += 2.0;
+            d = an * d + b;
+            if d.abs() < 1e-300 {
+                d = 1e-300;
+            }
+            c = b + an / c;
+            if c.abs() < 1e-300 {
+                c = 1e-300;
+            }
+            d = 1.0 / d;
+            let del = d * c;
+            h *= del;
+            if (del - 1.0).abs() < 1e-15 {
+                break;
+            }
+        }
+        Ok(1.0 - (-x + a * x.ln() - lgamma_f64(a)?).exp() * h)
+    }
+}
+
+/// Regularized incomplete beta I(x; a, b) via continued fraction.
+pub fn incomplete_beta_p(x: f64, a: f64, b: f64) -> Result<f64, CalcError> {
+    if a <= 0.0 || b <= 0.0 || !(0.0..=1.0).contains(&x) {
+        return Err(CalcError::DomainError(
+            "incomplete_beta_p requires a, b > 0 and 0 <= x <= 1".to_string(),
+        ));
+    }
+    if x == 0.0 {
+        return Ok(0.0);
+    }
+    if x == 1.0 {
+        return Ok(1.0);
+    }
+    let front =
+        (lgamma_f64(a + b)? - lgamma_f64(a)? - lgamma_f64(b)? + a * x.ln() + b * (1.0 - x).ln())
+            .exp();
+    let bt = front / a;
+    // Continued fraction (Numerical Recipes betacf).
+    let qab = a + b;
+    let qap = a + 1.0;
+    let qam = a - 1.0;
+    let mut c = 1.0;
+    let mut d = 1.0 - qab * x / qap;
+    if d.abs() < 1e-300 {
+        d = 1e-300;
+    }
+    d = 1.0 / d;
+    let mut h = d;
+    for m in 1..1000 {
+        let m2 = 2 * m;
+        let mut aa = m as f64 * (b - m as f64) * x / ((qam + m2 as f64) * (a + m2 as f64));
+        d = 1.0 + aa * d;
+        if d.abs() < 1e-300 {
+            d = 1e-300;
+        }
+        c = 1.0 + aa / c;
+        if c.abs() < 1e-300 {
+            c = 1e-300;
+        }
+        d = 1.0 / d;
+        h *= d * c;
+        aa = -(a + m as f64) * (qab + m as f64) * x / ((a + m2 as f64) * (qap + m2 as f64));
+        d = 1.0 + aa * d;
+        if d.abs() < 1e-300 {
+            d = 1e-300;
+        }
+        c = 1.0 + aa / c;
+        if c.abs() < 1e-300 {
+            c = 1e-300;
+        }
+        d = 1.0 / d;
+        let del = d * c;
+        h *= del;
+        if (del - 1.0).abs() < 1e-15 {
+            break;
+        }
+    }
+    let ib = bt * h;
+    Ok(if x < (a + 1.0) / (a + b + 2.0) {
+        ib
+    } else {
+        1.0 - ib
+    })
+}
+
+/// Inverse standard normal CDF (Acklam's approximation, refined by
+/// Newton steps against `erf_f64`).
+pub fn inv_norm_f64(p: f64) -> Result<f64, CalcError> {
+    if !(0.0..1.0).contains(&p) {
+        return Err(CalcError::DomainError(
+            "invNorm requires 0 < p < 1".to_string(),
+        ));
+    }
+    // Acklam's coefficients.
+    const A: [f64; 6] = [
+        -3.969683028665376e+01,
+        2.209460984245205e+02,
+        -2.759285104469687e+02,
+        1.383577518672690e+02,
+        -3.066479806614716e+01,
+        2.506628277459239e+00,
+    ];
+    const B: [f64; 5] = [
+        -5.447609879822406e+01,
+        1.615858368580409e+02,
+        -1.556989798598866e+02,
+        6.680131188771972e+01,
+        -1.328068155288572e+01,
+    ];
+    const C: [f64; 6] = [
+        -7.784894002430293e-03,
+        -3.223964580411365e-01,
+        -2.400758277161838e+00,
+        -2.549732539343734e+00,
+        4.374664141464968e+00,
+        2.938163982698783e+00,
+    ];
+    const D: [f64; 4] = [
+        7.784695709041462e-03,
+        3.224671290700398e-01,
+        2.445134137142996e+00,
+        3.754408661907416e+00,
+    ];
+    let plow = 0.02425;
+    let phigh = 1.0 - plow;
+    let mut x = if p < plow {
+        let q = (-2.0 * p.ln()).sqrt();
+        (((((C[0] * q + C[1]) * q + C[2]) * q + C[3]) * q + C[4]) * q + C[5])
+            / ((((D[0] * q + D[1]) * q + D[2]) * q + D[3]) * q + 1.0)
+    } else if p <= phigh {
+        let q = p - 0.5;
+        let r = q * q;
+        (((((A[0] * r + A[1]) * r + A[2]) * r + A[3]) * r + A[4]) * r + A[5]) * q
+            / (((((B[0] * r + B[1]) * r + B[2]) * r + B[3]) * r + B[4]) * r + 1.0)
+    } else {
+        let q = (-2.0 * (1.0 - p).ln()).sqrt();
+        -(((((C[0] * q + C[1]) * q + C[2]) * q + C[3]) * q + C[4]) * q + C[5])
+            / ((((D[0] * q + D[1]) * q + D[2]) * q + D[3]) * q + 1.0)
+    };
+    // Newton refinement: Phi(x) = 0.5 * (1 + erf(x / sqrt(2))).
+    for _ in 0..3 {
+        let cdf = 0.5 * (1.0 + erf_f64(x / std::f64::consts::SQRT_2));
+        let pdf = (-x * x / 2.0).exp() / (2.0 * std::f64::consts::PI).sqrt();
+        x -= (cdf - p) / pdf;
+    }
+    Ok(x)
+}
+
 // ---------- Gamma / digamma (Lanczos) ----------
 
 #[allow(clippy::excessive_precision)]

@@ -1750,6 +1750,75 @@ fn rng_uniform() -> f64 {
     (rng_next_u64() >> 11) as f64 / (1u64 << 53) as f64
 }
 
+/// Binomial probability mass at `k` in `f64`, via the log-gamma
+/// form so large `n` does not overflow intermediate factorials.
+fn binom_pmf_f64(n: i64, p: f64, k: i64) -> Result<f64, CalcError> {
+    if p == 0.0 {
+        return Ok(if k == 0 { 1.0 } else { 0.0 });
+    }
+    if p == 1.0 {
+        return Ok(if k == n { 1.0 } else { 0.0 });
+    }
+    let log_pmf = crate::special::lgamma_f64((n + 1) as f64)?
+        - crate::special::lgamma_f64((k + 1) as f64)?
+        - crate::special::lgamma_f64((n - k + 1) as f64)?
+        + k as f64 * p.ln()
+        + (n - k) as f64 * (1.0 - p).ln();
+    Ok(log_pmf.exp())
+}
+
+/// Student's t CDF via the regularized incomplete beta function.
+fn t_cdf_f64(x: f64, df: f64) -> Result<f64, CalcError> {
+    let xb = df / (df + x * x);
+    let ib = crate::special::incomplete_beta_p(xb, df / 2.0, 0.5)?;
+    Ok(if x >= 0.0 { 1.0 - 0.5 * ib } else { 0.5 * ib })
+}
+
+/// Inverse Student's t CDF by bisection.
+fn inv_t_f64(p: f64, df: f64) -> Result<f64, CalcError> {
+    let mut lo = -100.0;
+    let mut hi = 100.0;
+    while t_cdf_f64(lo, df)? > p {
+        lo *= 2.0;
+    }
+    while t_cdf_f64(hi, df)? < p {
+        hi *= 2.0;
+    }
+    for _ in 0..200 {
+        let mid = 0.5 * (lo + hi);
+        if t_cdf_f64(mid, df)? < p {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+        if hi - lo < 1e-12 {
+            break;
+        }
+    }
+    Ok(0.5 * (lo + hi))
+}
+
+/// Inverse chi-square CDF by bisection.
+fn inv_chi2_f64(p: f64, df: f64) -> Result<f64, CalcError> {
+    let mut lo = 0.0;
+    let mut hi = df.max(1.0);
+    while crate::special::incomplete_gamma_p(df / 2.0, hi / 2.0)? < p {
+        hi *= 2.0;
+    }
+    for _ in 0..200 {
+        let mid = 0.5 * (lo + hi);
+        if crate::special::incomplete_gamma_p(df / 2.0, mid / 2.0)? < p {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+        if hi - lo < 1e-12 {
+            break;
+        }
+    }
+    Ok(0.5 * (lo + hi))
+}
+
 /// The `places` argument of `round(x, n)`: an integer value.
 fn round_places(value: &Value) -> Result<i64, CalcError> {
     match value {
@@ -2302,7 +2371,9 @@ fn eval_call(
         }
         "complex" | "re" | "im" | "conj" | "det" | "inv" | "transpose" | "trace" | "convert"
         | "mean" | "variance" | "stddev" | "median" | "sum" | "product" | "normpdf" | "normcdf"
-        | "binompmf" | "poissonpmf" | "gcd" | "lcm" | "factorial" | "prime" | "pfact" => {
+        | "invNorm" | "binompmf" | "binomcdf" | "poissonpmf" | "poissoncdf" | "geometpdf"
+        | "geometcdf" | "expcdf" | "invExp" | "tcdf" | "invT" | "chi2cdf" | "invChi2" | "gcd"
+        | "lcm" | "factorial" | "prime" | "pfact" => {
             eval_extended_builtin(name, args, env, ctx, depth, bindings)
         }
         _ => {
@@ -2562,23 +2633,236 @@ fn eval_extended_builtin(
             Ok(Value::Real(Real::from_f64(out, ctx.precision)?))
         }
         "normpdf" => {
-            let v = eval_args(1)?;
-            let x = value_as_f64(&v[0])?;
+            let (x, mu, sigma) = if args.len() == 1 {
+                (
+                    value_as_f64(&eval_inner(&args[0], env, ctx, depth + 1, bindings)?)?,
+                    0.0,
+                    1.0,
+                )
+            } else if args.len() == 3 {
+                (
+                    value_as_f64(&eval_inner(&args[0], env, ctx, depth + 1, bindings)?)?,
+                    value_as_f64(&eval_inner(&args[1], env, ctx, depth + 1, bindings)?)?,
+                    value_as_f64(&eval_inner(&args[2], env, ctx, depth + 1, bindings)?)?,
+                )
+            } else {
+                return Err(arity_error("normpdf", 1, args.len()));
+            };
+            if !(sigma > 0.0) {
+                return Err(CalcError::DomainError(
+                    "normpdf requires sigma > 0".to_string(),
+                ));
+            }
+            let z = (x - mu) / sigma;
             Ok(Value::Real(Real::from_f64(
-                (-x * x / 2.0).exp() / (2.0 * std::f64::consts::PI).sqrt(),
+                (-z * z / 2.0).exp() / (sigma * (2.0 * std::f64::consts::PI).sqrt()),
                 ctx.precision,
             )?))
         }
         "normcdf" => {
-            let v = eval_args(1)?;
-            let x = to_real_value(&v[0])?;
+            let (x, mu, sigma) = if args.len() == 1 {
+                (
+                    to_real_value(&eval_inner(&args[0], env, ctx, depth + 1, bindings)?)?,
+                    Real::from_integer(0, ctx.precision),
+                    Real::from_integer(1, ctx.precision),
+                )
+            } else if args.len() == 3 {
+                let x = to_real_value(&eval_inner(&args[0], env, ctx, depth + 1, bindings)?)?;
+                let mu = to_real_value(&eval_inner(&args[1], env, ctx, depth + 1, bindings)?)?;
+                let sigma = to_real_value(&eval_inner(&args[2], env, ctx, depth + 1, bindings)?)?;
+                if sigma.is_negative() || sigma.is_zero() {
+                    return Err(CalcError::DomainError(
+                        "normcdf requires sigma > 0".to_string(),
+                    ));
+                }
+                (x, mu, sigma)
+            } else {
+                return Err(arity_error("normcdf", 1, args.len()));
+            };
             let sqrt_two = Real::from_integer(2, ctx.precision).sqrt(ctx.precision)?;
-            let erf_val =
-                crate::special::erf_real(&x.div(&sqrt_two, ctx.precision)?, ctx.precision)?;
+            let z = x
+                .sub(&mu, ctx.precision)?
+                .div(&sigma, ctx.precision)?
+                .div(&sqrt_two, ctx.precision)?;
+            let erf_val = crate::special::erf_real(&z, ctx.precision)?;
             let result = Real::from_integer(1, ctx.precision)
                 .add(&erf_val, ctx.precision)?
                 .div(&Real::from_integer(2, ctx.precision), ctx.precision)?;
             Ok(Value::Real(result))
+        }
+        "invNorm" => {
+            let (p, mu, sigma) = if args.len() == 1 {
+                (
+                    value_as_f64(&eval_inner(&args[0], env, ctx, depth + 1, bindings)?)?,
+                    0.0,
+                    1.0,
+                )
+            } else if args.len() == 3 {
+                (
+                    value_as_f64(&eval_inner(&args[0], env, ctx, depth + 1, bindings)?)?,
+                    value_as_f64(&eval_inner(&args[1], env, ctx, depth + 1, bindings)?)?,
+                    value_as_f64(&eval_inner(&args[2], env, ctx, depth + 1, bindings)?)?,
+                )
+            } else {
+                return Err(arity_error("invNorm", 1, args.len()));
+            };
+            if !(sigma > 0.0) {
+                return Err(CalcError::DomainError(
+                    "invNorm requires sigma > 0".to_string(),
+                ));
+            }
+            let z = crate::special::inv_norm_f64(p)?;
+            Ok(Value::Real(Real::from_f64(mu + sigma * z, ctx.precision)?))
+        }
+        "binomcdf" => {
+            let v = eval_args(3)?;
+            let n = value_as_integer(&v[0])?;
+            let p = value_as_f64(&v[1])?;
+            let x = value_as_integer(&v[2])?;
+            if n < 0 || n > 10_000 || !(0.0..=1.0).contains(&p) || x < 0 {
+                return Err(CalcError::DomainError(
+                    "binomcdf arguments out of range".to_string(),
+                ));
+            }
+            if x >= n {
+                return Ok(Value::Real(Real::from_integer(1, ctx.precision)));
+            }
+            let mut sum = 0.0;
+            for k in 0..=x {
+                sum += binom_pmf_f64(n, p, k)?;
+            }
+            Ok(Value::Real(Real::from_f64(sum, ctx.precision)?))
+        }
+        "poissoncdf" => {
+            let v = eval_args(2)?;
+            let lambda = value_as_f64(&v[0])?;
+            let x = value_as_integer(&v[1])?;
+            if !(lambda >= 0.0) || x < 0 {
+                return Err(CalcError::DomainError(
+                    "poissoncdf arguments out of range".to_string(),
+                ));
+            }
+            let mut term = (-lambda).exp();
+            let mut sum = term;
+            for k in 1..=x {
+                term *= lambda / k as f64;
+                sum += term;
+            }
+            Ok(Value::Real(Real::from_f64(sum, ctx.precision)?))
+        }
+        "geometpdf" => {
+            let v = eval_args(2)?;
+            let p = value_as_f64(&v[0])?;
+            let k = value_as_integer(&v[1])?;
+            if !(0.0..=1.0).contains(&p) || k < 1 {
+                return Err(CalcError::DomainError(
+                    "geometpdf requires 0 <= p <= 1 and k >= 1".to_string(),
+                ));
+            }
+            Ok(Value::Real(Real::from_f64(
+                (1.0 - p).powi((k - 1) as i32) * p,
+                ctx.precision,
+            )?))
+        }
+        "geometcdf" => {
+            let v = eval_args(2)?;
+            let p = value_as_f64(&v[0])?;
+            let k = value_as_integer(&v[1])?;
+            if !(0.0..=1.0).contains(&p) || k < 0 {
+                return Err(CalcError::DomainError(
+                    "geometcdf requires 0 <= p <= 1 and k >= 0".to_string(),
+                ));
+            }
+            Ok(Value::Real(Real::from_f64(
+                1.0 - (1.0 - p).powi(k as i32),
+                ctx.precision,
+            )?))
+        }
+        "expcdf" => {
+            let v = eval_args(2)?;
+            let lambda = value_as_f64(&v[0])?;
+            let x = value_as_f64(&v[1])?;
+            if !(lambda > 0.0) {
+                return Err(CalcError::DomainError(
+                    "expcdf requires lambda > 0".to_string(),
+                ));
+            }
+            let result = if x <= 0.0 {
+                0.0
+            } else {
+                1.0 - (-lambda * x).exp()
+            };
+            Ok(Value::Real(Real::from_f64(result, ctx.precision)?))
+        }
+        "invExp" => {
+            let v = eval_args(2)?;
+            let p = value_as_f64(&v[0])?;
+            let lambda = value_as_f64(&v[1])?;
+            if !(0.0..1.0).contains(&p) || !(lambda > 0.0) {
+                return Err(CalcError::DomainError(
+                    "invExp requires 0 < p < 1 and lambda > 0".to_string(),
+                ));
+            }
+            Ok(Value::Real(Real::from_f64(
+                -(1.0 - p).ln() / lambda,
+                ctx.precision,
+            )?))
+        }
+        "tcdf" => {
+            let v = eval_args(2)?;
+            let x = value_as_f64(&v[0])?;
+            let df = value_as_f64(&v[1])?;
+            if !(df > 0.0) {
+                return Err(CalcError::DomainError("tcdf requires df > 0".to_string()));
+            }
+            Ok(Value::Real(Real::from_f64(
+                t_cdf_f64(x, df)?,
+                ctx.precision,
+            )?))
+        }
+        "invT" => {
+            let v = eval_args(2)?;
+            let p = value_as_f64(&v[0])?;
+            let df = value_as_f64(&v[1])?;
+            if !(0.0..1.0).contains(&p) || !(df > 0.0) {
+                return Err(CalcError::DomainError(
+                    "invT requires 0 < p < 1 and df > 0".to_string(),
+                ));
+            }
+            Ok(Value::Real(Real::from_f64(
+                inv_t_f64(p, df)?,
+                ctx.precision,
+            )?))
+        }
+        "chi2cdf" => {
+            let v = eval_args(2)?;
+            let x = value_as_f64(&v[0])?;
+            let df = value_as_f64(&v[1])?;
+            if !(df > 0.0) {
+                return Err(CalcError::DomainError(
+                    "chi2cdf requires df > 0".to_string(),
+                ));
+            }
+            let result = if x <= 0.0 {
+                0.0
+            } else {
+                crate::special::incomplete_gamma_p(df / 2.0, x / 2.0)?
+            };
+            Ok(Value::Real(Real::from_f64(result, ctx.precision)?))
+        }
+        "invChi2" => {
+            let v = eval_args(2)?;
+            let p = value_as_f64(&v[0])?;
+            let df = value_as_f64(&v[1])?;
+            if !(0.0..1.0).contains(&p) || !(df > 0.0) {
+                return Err(CalcError::DomainError(
+                    "invChi2 requires 0 < p < 1 and df > 0".to_string(),
+                ));
+            }
+            Ok(Value::Real(Real::from_f64(
+                inv_chi2_f64(p, df)?,
+                ctx.precision,
+            )?))
         }
         "binompmf" => {
             let v = eval_args(3)?;
@@ -3115,6 +3399,50 @@ mod tests {
             (eval_f64(&parse("round(-2.5)").unwrap(), &b, AngleMode::Radians).unwrap() + 3.0).abs()
                 < 1e-12
         );
+    }
+
+    #[test]
+    fn distribution_cdfs_and_inverses() {
+        let close = |s: &str, expected: f64, tol: f64| {
+            let v = eval_str(s, &Env::new(), &ctx()).unwrap();
+            let f = match v {
+                Value::Real(r) => r.to_f64_lossy(),
+                other => panic!("expected Real, got {other:?}"),
+            };
+            assert!(
+                (f - expected).abs() < tol,
+                "{s} = {f}, expected {expected} ± {tol}"
+            );
+        };
+        // Normal (1-arg standard kept; 3-arg mu/sigma).
+        close("normcdf(0)", 0.5, 1e-12);
+        close("normcdf(1.96, 0, 1)", 0.975, 1e-4);
+        close("normcdf(70, 70, 10)", 0.5, 1e-12);
+        close("normpdf(0, 0, 1)", 0.3989422804, 1e-9);
+        close("invNorm(0.975)", 1.959964, 1e-6);
+        close("invNorm(0.5, 70, 10)", 70.0, 1e-9);
+        assert!(eval_str("invNorm(0)", &Env::new(), &ctx()).is_err());
+        assert!(eval_str("invNorm(1)", &Env::new(), &ctx()).is_err());
+        assert!(eval_str("normcdf(0, 0, 0)", &Env::new(), &ctx()).is_err());
+        // Discrete.
+        close("binomcdf(10, 0.5, 5)", 0.623046875, 1e-12);
+        close("poissoncdf(3, 3)", 0.647231, 1e-6);
+        close("geometpdf(0.2, 4)", 0.1024, 1e-12);
+        close("geometcdf(0.2, 4)", 0.5904, 1e-12);
+        assert!(eval_str("binomcdf(10, 1.5, 3)", &Env::new(), &ctx()).is_err());
+        assert!(eval_str("geometpdf(0.2, 0)", &Env::new(), &ctx()).is_err());
+        // Exponential.
+        close("expcdf(2, 1)", 0.8646647168, 1e-9);
+        close("invExp(0.5, 2)", 0.3465735903, 1e-9);
+        assert!(eval_str("invExp(1, 2)", &Env::new(), &ctx()).is_err());
+        // t and chi-square.
+        close("tcdf(2.228, 10)", 0.975, 1e-4);
+        close("tcdf(-2.228, 10)", 0.025, 1e-4);
+        close("invT(0.975, 10)", 2.228138, 1e-4);
+        close("chi2cdf(3.841, 1)", 0.95, 1e-4);
+        close("invChi2(0.95, 1)", 3.841459, 1e-4);
+        assert!(eval_str("tcdf(1, 0)", &Env::new(), &ctx()).is_err());
+        assert!(eval_str("invChi2(1.5, 2)", &Env::new(), &ctx()).is_err());
     }
 
     #[test]
