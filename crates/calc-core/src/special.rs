@@ -1000,8 +1000,8 @@ fn hankel_pq_f64(nu: f64, x: f64) -> (f64, f64) {
     for k in 1..=10 {
         prod *= mu - ((2 * k - 1) as f64).powi(2);
         fact *= k as f64;
-        p += if k % 2 == 1 { -1.0 } else { 1.0 } * prod / fact * inv_8x.powi(2 * k as i32);
-        q += if k % 2 == 1 { 1.0 } else { -1.0 } * prod / fact * inv_8x.powi((2 * k - 1) as i32);
+        p += if k % 2 == 1 { -1.0 } else { 1.0 } * prod / fact * inv_8x.powi(2 * k);
+        q += if k % 2 == 1 { 1.0 } else { -1.0 } * prod / fact * inv_8x.powi(2 * k - 1);
     }
     (p, q)
 }
@@ -1148,7 +1148,6 @@ fn bessel_y_real(nu: i64, x: &Real, prec: Precision) -> Result<Real, CalcError> 
         )?;
         return amp.mul(&Real::from_f64(p * chi.sin() + q * chi.cos(), prec)?, prec);
     }
-    let two_pi = Real::from_integer(2, prec).mul(&pi_real(prec)?, prec)?;
     let log_term = Real::from_integer(2, prec)
         .div(&pi_real(prec)?, prec)?
         .mul(
