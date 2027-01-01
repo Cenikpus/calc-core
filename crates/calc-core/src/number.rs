@@ -1,5 +1,5 @@
 use crate::error::CalcError;
-use malachite::base::num::arithmetic::traits::{Abs, Pow};
+use malachite::base::num::arithmetic::traits::{Abs, Ceiling, Floor, Pow};
 use malachite::base::num::basic::traits::{One, Zero};
 use malachite::base::num::conversion::traits::RoundingFrom;
 use malachite::base::rounding_modes::RoundingMode;
@@ -116,6 +116,13 @@ impl Real {
 
     pub fn neg(&self, prec: Precision) -> Result<Self, CalcError> {
         let mut value = -self.0.clone();
+        value.set_prec(prec_bits(prec));
+        ensure_finite(value)
+    }
+
+    /// Round to the nearest integer, ties away from zero.
+    pub fn round_to_integer_ties_away(&self, prec: Precision) -> Result<Self, CalcError> {
+        let (mut value, _, _) = self.0.round_to_integer_ties_away_ref();
         value.set_prec(prec_bits(prec));
         ensure_finite(value)
     }
@@ -482,6 +489,16 @@ impl Rational {
 
     pub fn to_real(&self, prec: Precision) -> Real {
         Real::from_rational(self, prec)
+    }
+
+    /// Round to the nearest integer, ties away from zero.
+    pub fn round_to_integer(&self) -> Self {
+        let half = Rational::from_i64(1, 2).expect("denominator 2 is non-zero");
+        if self.0 < malachite::Rational::ZERO {
+            Rational((&self.0 - &half.0).ceiling().into())
+        } else {
+            Rational((&self.0 + &half.0).floor().into())
+        }
     }
 }
 

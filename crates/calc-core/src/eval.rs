@@ -410,6 +410,43 @@ pub fn eval_f64(
                 }
             }
             Expr::Call { name, args } => match name.as_str() {
+                // `round(x)` / `round(x, n)`: nearest integer, or
+                // `n` decimal places (negative `n` = tens/hundreds).
+                // Ties go away from zero.
+                "round" => {
+                    if !(1..=2).contains(&args.len()) {
+                        return Err(arity_error("round", 1, args.len()));
+                    }
+                    let x = go(&args[0], bindings, angle, depth + 1)?;
+                    let places: i64 = if args.len() == 2 {
+                        let p = go(&args[1], bindings, angle, depth + 1)?;
+                        if !p.is_finite() || p.fract() != 0.0 {
+                            return Err(CalcError::DomainError(
+                                "round places must be an integer".to_string(),
+                            ));
+                        }
+                        p as i64
+                    } else {
+                        0
+                    };
+                    if !(-200..=200).contains(&places) {
+                        return Err(CalcError::DomainError(
+                            "round places out of range (-200..=200)".to_string(),
+                        ));
+                    }
+                    let factor = 10f64.powi(places as i32);
+                    let scaled = x * factor;
+                    let rounded = if scaled >= 0.0 {
+                        (scaled + 0.5).floor()
+                    } else {
+                        (scaled - 0.5).ceil()
+                    };
+                    let result = rounded / factor;
+                    if !result.is_finite() {
+                        return Err(CalcError::NonFiniteNumber);
+                    }
+                    Ok(result)
+                }
                 // `real(x)` is a no-op in f64: every value is real.
                 "real" => {
                     if args.len() != 1 {
@@ -1510,6 +1547,36 @@ fn matrix_inv(reals: &[Vec<Real>], ctx: &Context) -> Result<Vec<Vec<Real>>, Calc
     Ok(a.iter().map(|row| row[n..].to_vec()).collect())
 }
 
+/// The `places` argument of `round(x, n)`: an integer value.
+fn round_places(value: &Value) -> Result<i64, CalcError> {
+    match value {
+        Value::Rational(r) if r.is_integer() => r
+            .as_i64()
+            .ok_or_else(|| CalcError::DomainError("round places must be an integer".to_string())),
+        Value::Real(r) => {
+            let f = r.to_f64_lossy();
+            if f.is_finite() && f.fract() == 0.0 && f.abs() <= i64::MAX as f64 {
+                Ok(f as i64)
+            } else {
+                Err(CalcError::DomainError(
+                    "round places must be an integer".to_string(),
+                ))
+            }
+        }
+        _ => Err(CalcError::DomainError(
+            "round places must be an integer".to_string(),
+        )),
+    }
+}
+
+/// Round a rational to `places` decimal places, ties away from zero.
+fn round_rational(r: &Rational, places: i64) -> Result<Rational, CalcError> {
+    let scale = Rational::from_i64(10, 1)?.pow_int(places as i32)?;
+    let scaled = r.mul(&scale)?;
+    let rounded = scaled.round_to_integer();
+    rounded.div(&scale)
+}
+
 fn eval_call(
     name: &str,
     args: &[Expr],
@@ -1519,6 +1586,38 @@ fn eval_call(
     bindings: &[(&str, Value)],
 ) -> Result<Value, CalcError> {
     match name {
+        // `round(x)` rounds to the nearest integer; `round(x, n)`
+        // rounds to `n` decimal places (negative `n` rounds to
+        // tens/hundreds). Ties go away from zero. Rationals stay
+        // exact; Reals stay Real.
+        "round" => {
+            if !(1..=2).contains(&args.len()) {
+                return Err(arity_error("round", 1, args.len()));
+            }
+            let places: i64 = if args.len() == 2 {
+                round_places(&eval_inner(&args[1], env, ctx, depth + 1, bindings)?)?
+            } else {
+                0
+            };
+            if !(-200..=200).contains(&places) {
+                return Err(CalcError::DomainError(
+                    "round places out of range (-200..=200)".to_string(),
+                ));
+            }
+            match eval_inner(&args[0], env, ctx, depth + 1, bindings)? {
+                Value::Rational(r) => Ok(Value::Rational(round_rational(&r, places)?)),
+                Value::Real(r) => {
+                    let factor = Real::from_integer(10, ctx.precision)
+                        .pow(&Real::from_integer(places, ctx.precision), ctx.precision)?;
+                    let scaled = r.mul(&factor, ctx.precision)?;
+                    let rounded = scaled.round_to_integer_ties_away(ctx.precision)?;
+                    Ok(Value::Real(rounded.div(&factor, ctx.precision)?))
+                }
+                _ => Err(CalcError::DomainError(
+                    "round() expects a numeric value".to_string(),
+                )),
+            }
+        }
         // `real(x)` forces a numeric value into high-precision
         // decimal form, discarding exact rational representation.
         "real" => {
@@ -2448,6 +2547,72 @@ mod tests {
             eval_str("log10(-2)", &Env::new(), &ctx()),
             Err(CalcError::DomainError(_))
         ));
+    }
+
+    #[test]
+    fn round_to_decimal_places() {
+        // Rational inputs stay exact.
+        assert_eq!(
+            rational_str(eval_str("round(1/3, 2)", &Env::new(), &ctx()).unwrap()),
+            "33/100"
+        );
+        assert_eq!(
+            rational_str(eval_str("round(2/3, 2)", &Env::new(), &ctx()).unwrap()),
+            "67/100"
+        );
+        assert_eq!(
+            rational_str(eval_str("round(1/3)", &Env::new(), &ctx()).unwrap()),
+            "0"
+        );
+        assert_eq!(
+            rational_str(eval_str("round(2/3)", &Env::new(), &ctx()).unwrap()),
+            "1"
+        );
+        // Ties go away from zero.
+        assert_eq!(
+            rational_str(eval_str("round(5/2)", &Env::new(), &ctx()).unwrap()),
+            "3"
+        );
+        assert_eq!(
+            rational_str(eval_str("round(-5/2)", &Env::new(), &ctx()).unwrap()),
+            "-3"
+        );
+        // Negative places round to tens/hundreds.
+        assert_eq!(
+            rational_str(eval_str("round(123456, -2)", &Env::new(), &ctx()).unwrap()),
+            "123500"
+        );
+        assert_eq!(
+            rational_str(eval_str("round(123456, -3)", &Env::new(), &ctx()).unwrap()),
+            "123000"
+        );
+        // Real inputs stay Real.
+        let v = eval_str("round(sqrt(2), 4)", &Env::new(), &ctx()).unwrap();
+        assert!(
+            matches!(&v, Value::Real(r) if (r.to_f64_lossy() - 1.4142).abs() < 1e-12),
+            "{v}"
+        );
+        // Errors: non-numeric, non-integer places, out-of-range places, arity.
+        assert!(eval_str("round(\"x\")", &Env::new(), &ctx()).is_err());
+        assert!(eval_str("round(1, 1/2)", &Env::new(), &ctx()).is_err());
+        assert!(eval_str("round(1, 201)", &Env::new(), &ctx()).is_err());
+        assert!(eval_str("round()", &Env::new(), &ctx()).is_err());
+        assert!(eval_str("round(1, 2, 3)", &Env::new(), &ctx()).is_err());
+        // The f64 path agrees.
+        let b = HashMap::new();
+        assert!(
+            (eval_f64(&parse("round(1.234, 2)").unwrap(), &b, AngleMode::Radians).unwrap() - 1.23)
+                .abs()
+                < 1e-12
+        );
+        assert!(
+            (eval_f64(&parse("round(2.5)").unwrap(), &b, AngleMode::Radians).unwrap() - 3.0).abs()
+                < 1e-12
+        );
+        assert!(
+            (eval_f64(&parse("round(-2.5)").unwrap(), &b, AngleMode::Radians).unwrap() + 3.0).abs()
+                < 1e-12
+        );
     }
 
     #[test]

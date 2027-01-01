@@ -207,8 +207,8 @@ fn builtin_arity(name: &str) -> Option<usize> {
     Some(match name {
         // Unary numeric / special functions.
         "sin" | "cos" | "tan" | "sec" | "csc" | "cot" | "exp" | "ln" | "log" | "log10" | "sqrt"
-        | "abs" | "real" | "asin" | "acos" | "atan" | "arcsec" | "arccsc" | "arccot" | "sinh"
-        | "cosh" | "tanh" | "asinh" | "acosh" | "atanh" | "erf" | "erfi" | "fresnels"
+        | "abs" | "real" | "round" | "asin" | "acos" | "atan" | "arcsec" | "arccsc" | "arccot"
+        | "sinh" | "cosh" | "tanh" | "asinh" | "acosh" | "atanh" | "erf" | "erfi" | "fresnels"
         | "fresnelc" | "ei" | "ci" | "si" | "gamma" | "digamma" | "lambertw" => 1,
         // Unary extended builtins.
         "re" | "im" | "conj" | "det" | "inv" | "transpose" | "trace" | "factorial" | "prime"
