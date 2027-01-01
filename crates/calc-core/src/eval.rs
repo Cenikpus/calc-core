@@ -3393,7 +3393,7 @@ mod tests {
         );
         assert_eq!(
             rational_str(eval_str(r#"convert(1, "cup", "mL")"#, &Env::new(), &ctx()).unwrap()),
-            "473176473/2000"
+            "473176473/2000000"
         );
     }
 
