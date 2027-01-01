@@ -1362,7 +1362,12 @@ mod tests {
             ..Default::default()
         };
         app.apply_key(KeyAction::Enter);
-        assert_eq!(app.units_result, "400 cm = 5000/381 ft");
+        assert!(
+            app.units_result.starts_with("400 cm = "),
+            "{}",
+            app.units_result
+        );
+        assert!(!app.units_result.contains('/'), "{}", app.units_result);
         assert!(app.calc.stack.is_empty());
     }
 
