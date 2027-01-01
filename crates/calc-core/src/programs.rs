@@ -216,7 +216,7 @@ fn builtin_arity(name: &str) -> Option<usize> {
         | "pfact" | "normpdf" | "normcdf" => 1,
         // Binary extended builtins.
         "complex" | "gcd" | "lcm" | "binompmf" | "poissonpmf" | "remainder" | "mod" | "root"
-        | "percent" | "pctchg" => 2,
+        | "percent" | "pctchg" | "npr" | "ncr" | "perm" | "comb" => 2,
         // convert(value, from-unit Text, to-unit Text).
         "convert" => 3,
         _ => return None,
@@ -228,7 +228,7 @@ fn builtin_arity(name: &str) -> Option<usize> {
 fn is_variadic_builtin(name: &str) -> bool {
     matches!(
         name,
-        "mean" | "variance" | "stddev" | "median" | "sum" | "product"
+        "mean" | "variance" | "stddev" | "median" | "sum" | "product" | "min" | "max"
     )
 }
 

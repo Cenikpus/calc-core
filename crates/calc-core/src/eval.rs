@@ -410,6 +410,54 @@ pub fn eval_f64(
                 }
             }
             Expr::Call { name, args } => match name.as_str() {
+                "min" | "max" => {
+                    if args.len() < 2 {
+                        return Err(arity_error(name, 2, args.len()));
+                    }
+                    let mut best = go(&args[0], bindings, angle, depth + 1)?;
+                    for arg in &args[1..] {
+                        let v = go(arg, bindings, angle, depth + 1)?;
+                        if (name == "min" && v < best) || (name == "max" && v > best) {
+                            best = v;
+                        }
+                    }
+                    Ok(best)
+                }
+                "npr" | "perm" | "ncr" | "comb" => {
+                    if args.len() != 2 {
+                        return Err(arity_error(name, 2, args.len()));
+                    }
+                    let n = go(&args[0], bindings, angle, depth + 1)?;
+                    let r = go(&args[1], bindings, angle, depth + 1)?;
+                    if !n.is_finite()
+                        || !r.is_finite()
+                        || n.fract() != 0.0
+                        || r.fract() != 0.0
+                        || !(0.0..=200.0).contains(&n)
+                        || !(0.0..=n).contains(&r)
+                    {
+                        return Err(CalcError::DomainError(
+                            "nPr/nCr requires 0 <= r <= n <= 200".to_string(),
+                        ));
+                    }
+                    let (n, r) = (n as i64, r as i64);
+                    let mut acc = 1.0f64;
+                    if matches!(name.as_str(), "npr" | "perm") {
+                        for i in 0..r {
+                            acc *= (n - i) as f64;
+                        }
+                    } else {
+                        let r = r.min(n - r);
+                        for i in 1..=r {
+                            acc *= (n - r + i) as f64;
+                            acc /= i as f64;
+                        }
+                    }
+                    if !acc.is_finite() {
+                        return Err(CalcError::NonFiniteNumber);
+                    }
+                    Ok(acc)
+                }
                 "remainder" | "mod" => {
                     if args.len() != 2 {
                         return Err(arity_error(name, 2, args.len()));
@@ -1707,6 +1755,78 @@ fn eval_call(
     bindings: &[(&str, Value)],
 ) -> Result<Value, CalcError> {
     match name {
+        // `npr`/`perm` and `ncr`/`comb`: exact integer counts,
+        // domain 0 <= r <= n <= 200 (factorial's cap).
+        "npr" | "perm" | "ncr" | "comb" => {
+            if args.len() != 2 {
+                return Err(arity_error(name, 2, args.len()));
+            }
+            let n = value_as_integer(&eval_inner(&args[0], env, ctx, depth + 1, bindings)?)?;
+            let r = value_as_integer(&eval_inner(&args[1], env, ctx, depth + 1, bindings)?)?;
+            if !(0..=200).contains(&n) || !(0..=n).contains(&r) {
+                return Err(CalcError::DomainError(
+                    "nPr/nCr requires 0 <= r <= n <= 200".to_string(),
+                ));
+            }
+            let mut acc = Rational::from_i64(1, 1).unwrap();
+            if matches!(name, "npr" | "perm") {
+                for i in 0..r {
+                    acc = acc.mul(&Rational::from_i64(n - i, 1).unwrap())?;
+                }
+            } else {
+                let r = r.min(n - r);
+                for i in 1..=r {
+                    acc = acc.mul(&Rational::from_i64(n - r + i, 1).unwrap())?;
+                    acc = acc.div(&Rational::from_i64(i, 1).unwrap())?;
+                }
+            }
+            Ok(Value::Rational(acc))
+        }
+        // `min`/`max`: 2+ numeric arguments; rationals stay exact.
+        "min" | "max" => {
+            if args.len() < 2 {
+                return Err(arity_error(name, 2, args.len()));
+            }
+            let mut values = Vec::with_capacity(args.len());
+            for arg in args {
+                values.push(eval_inner(arg, env, ctx, depth + 1, bindings)?);
+            }
+            if values.iter().all(|v| matches!(v, Value::Rational(_))) {
+                let mut best = match &values[0] {
+                    Value::Rational(r) => r.clone(),
+                    _ => unreachable!(),
+                };
+                for v in &values[1..] {
+                    let r = match v {
+                        Value::Rational(r) => r,
+                        _ => unreachable!(),
+                    };
+                    if (name == "min" && r < &best) || (name == "max" && r > &best) {
+                        best = r.clone();
+                    }
+                }
+                return Ok(Value::Rational(best));
+            }
+            let mut best: Option<Real> = None;
+            for v in &values {
+                let r = value_to_real(v, ctx)?;
+                let take = match &best {
+                    None => true,
+                    Some(b) => {
+                        let diff = r.sub(b, ctx.precision)?;
+                        if name == "min" {
+                            diff.is_negative()
+                        } else {
+                            !diff.is_negative() && !diff.is_zero()
+                        }
+                    }
+                };
+                if take {
+                    best = Some(r);
+                }
+            }
+            Ok(Value::Real(best.unwrap()))
+        }
         // `remainder`/`mod`: a - b * floor(a / b) (sign of divisor).
         "remainder" | "mod" => {
             if args.len() != 2 {
@@ -2891,6 +3011,76 @@ mod tests {
         );
         assert!(
             (eval_f64(&parse("round(-2.5)").unwrap(), &b, AngleMode::Radians).unwrap() + 3.0).abs()
+                < 1e-12
+        );
+    }
+
+    #[test]
+    fn min_max_and_npr_ncr() {
+        assert_eq!(
+            rational_str(eval_str("min(3, 1, 2)", &Env::new(), &ctx()).unwrap()),
+            "1"
+        );
+        assert_eq!(
+            rational_str(eval_str("max(3, 1, 2)", &Env::new(), &ctx()).unwrap()),
+            "3"
+        );
+        assert_eq!(
+            rational_str(eval_str("min(-1, 0)", &Env::new(), &ctx()).unwrap()),
+            "-1"
+        );
+        assert!(eval_str("min(5)", &Env::new(), &ctx()).is_err());
+        assert!(eval_str("max()", &Env::new(), &ctx()).is_err());
+        assert!(eval_str("min(1, \"x\")", &Env::new(), &ctx()).is_err());
+        // nPr / nCr exact.
+        assert_eq!(
+            rational_str(eval_str("npr(10, 3)", &Env::new(), &ctx()).unwrap()),
+            "720"
+        );
+        assert_eq!(
+            rational_str(eval_str("ncr(10, 3)", &Env::new(), &ctx()).unwrap()),
+            "120"
+        );
+        assert_eq!(
+            rational_str(eval_str("npr(5, 0)", &Env::new(), &ctx()).unwrap()),
+            "1"
+        );
+        assert_eq!(
+            rational_str(eval_str("ncr(0, 0)", &Env::new(), &ctx()).unwrap()),
+            "1"
+        );
+        assert_eq!(
+            rational_str(eval_str("ncr(10, 10)", &Env::new(), &ctx()).unwrap()),
+            "1"
+        );
+        assert_eq!(
+            rational_str(eval_str("npr(5, 5)", &Env::new(), &ctx()).unwrap()),
+            "120"
+        );
+        assert_eq!(
+            rational_str(eval_str("perm(5, 2)", &Env::new(), &ctx()).unwrap()),
+            "20"
+        );
+        assert_eq!(
+            rational_str(eval_str("comb(5, 2)", &Env::new(), &ctx()).unwrap()),
+            "10"
+        );
+        // Domain errors.
+        assert!(eval_str("ncr(5, 6)", &Env::new(), &ctx()).is_err());
+        assert!(eval_str("npr(-1, 2)", &Env::new(), &ctx()).is_err());
+        assert!(eval_str("ncr(5, -1)", &Env::new(), &ctx()).is_err());
+        assert!(eval_str("ncr(201, 2)", &Env::new(), &ctx()).is_err());
+        assert!(eval_str("ncr(5.5, 2)", &Env::new(), &ctx()).is_err());
+        // f64 path.
+        let b = HashMap::new();
+        assert!(
+            (eval_f64(&parse("ncr(10, 3)").unwrap(), &b, AngleMode::Radians).unwrap() - 120.0)
+                .abs()
+                < 1e-9
+        );
+        assert!(
+            (eval_f64(&parse("min(3, 1, 2)").unwrap(), &b, AngleMode::Radians).unwrap() - 1.0)
+                .abs()
                 < 1e-12
         );
     }
