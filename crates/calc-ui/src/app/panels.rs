@@ -679,8 +679,10 @@ impl CalcApp {
             self.units_result = "Error: enter an amount".to_string();
             return;
         }
+        // Display decimals, not exact fractions: the Units tab is a
+        // convenience converter, unlike entry-line `convert`.
         let expr = format!(
-            "convert({amount}, \"{}\", \"{}\")",
+            "real(convert({amount}, \"{}\", \"{}\"))",
             self.units_from, self.units_to
         );
         match calc_core::eval::eval_str(&expr, &self.calc.env, &self.calc.ctx) {
@@ -1306,6 +1308,20 @@ mod tests {
     use super::*;
     use calc_core::eval::Value;
 
+    fn units_value(result: &str) -> f64 {
+        // "1 km = 1000.000... m" -> the numeric part.
+        result
+            .split('=')
+            .nth(1)
+            .unwrap()
+            .trim()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    }
+
     #[test]
     fn convert_units_length_and_temperature() {
         let mut app = CalcApp {
@@ -1315,7 +1331,13 @@ mod tests {
             ..Default::default()
         };
         app.convert_units();
-        assert_eq!(app.units_result, "1 km = 1000 m");
+        assert!(
+            app.units_result.starts_with("1 km = "),
+            "{}",
+            app.units_result
+        );
+        assert!(!app.units_result.contains('/'), "{}", app.units_result);
+        assert!((units_value(&app.units_result) - 1000.0).abs() < 1e-9);
 
         let mut app = CalcApp {
             units_amount: "32".to_string(),
@@ -1324,7 +1346,12 @@ mod tests {
             ..Default::default()
         };
         app.convert_units();
-        assert_eq!(app.units_result, "32 F = 0 C");
+        assert!(
+            app.units_result.starts_with("32 F = "),
+            "{}",
+            app.units_result
+        );
+        assert!((units_value(&app.units_result)).abs() < 1e-9);
     }
 
     #[test]
@@ -1336,7 +1363,13 @@ mod tests {
             ..Default::default()
         };
         app.convert_units();
-        assert_eq!(app.units_result, "400 cm = 5000/381 ft");
+        assert!(
+            app.units_result.starts_with("400 cm = "),
+            "{}",
+            app.units_result
+        );
+        assert!(!app.units_result.contains('/'), "{}", app.units_result);
+        assert!((units_value(&app.units_result) - 5000.0 / 381.0).abs() < 1e-9);
     }
 
     #[test]

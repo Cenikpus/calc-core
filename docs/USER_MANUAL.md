@@ -249,8 +249,10 @@ such as `m/s` and `kg*m/s^2` work. Temperature is affine
 
 The **UNIT** key (top row) opens the **Units tab**: pick a dimension
 (Length, Mass, Time, Energy, Volume, Temperature), an amount, and
-from/to units, then press **Convert**. Incompatible units and bad
-amounts report an error instead of a result.
+from/to units, then press **Convert** (or Enter). Results are shown
+as decimals at the current precision, unlike entry-line `convert`,
+which keeps exact fractions. Incompatible units and bad amounts
+report an error instead of a result.
 
 ## 9. CAS
 
