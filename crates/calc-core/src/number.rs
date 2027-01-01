@@ -1,5 +1,5 @@
 use crate::error::CalcError;
-use malachite::base::num::arithmetic::traits::{Abs, Pow};
+use malachite::base::num::arithmetic::traits::{Abs, Ceiling, Floor, Pow};
 use malachite::base::num::basic::traits::{One, Zero};
 use malachite::base::num::conversion::traits::RoundingFrom;
 use malachite::base::rounding_modes::RoundingMode;
@@ -11,7 +11,7 @@ use std::str::FromStr;
 ///
 /// `Double` is IEEE double precision (53 bits of significand). `Digits(n)`
 /// requests roughly `n` decimal digits of precision.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Precision {
     Double,
     Digits(u32),
@@ -83,6 +83,14 @@ impl Real {
         f64::rounding_from(&self.0, RoundingMode::Nearest).0
     }
 
+    pub fn is_zero(&self) -> bool {
+        self.0.is_zero()
+    }
+
+    pub fn is_negative(&self) -> bool {
+        self.0.is_sign_negative()
+    }
+
     pub fn add(&self, other: &Self, prec: Precision) -> Result<Self, CalcError> {
         let (value, _) = self.0.add_prec_ref_ref(&other.0, prec_bits(prec));
         ensure_finite(value)
@@ -108,6 +116,34 @@ impl Real {
 
     pub fn neg(&self, prec: Precision) -> Result<Self, CalcError> {
         let mut value = -self.0.clone();
+        value.set_prec(prec_bits(prec));
+        ensure_finite(value)
+    }
+
+    /// Round to the nearest integer, ties away from zero.
+    pub fn round_to_integer_ties_away(&self, prec: Precision) -> Result<Self, CalcError> {
+        let (mut value, _, _) = self.0.round_to_integer_ties_away_ref();
+        value.set_prec(prec_bits(prec));
+        ensure_finite(value)
+    }
+
+    /// Greatest integer not greater than `self`.
+    pub fn floor(&self, prec: Precision) -> Result<Self, CalcError> {
+        let (mut value, _, _) = self.0.round_to_integer_round_ref(RoundingMode::Floor);
+        value.set_prec(prec_bits(prec));
+        ensure_finite(value)
+    }
+
+    /// Smallest integer not less than `self`.
+    pub fn ceil(&self, prec: Precision) -> Result<Self, CalcError> {
+        let (mut value, _, _) = self.0.round_to_integer_round_ref(RoundingMode::Ceiling);
+        value.set_prec(prec_bits(prec));
+        ensure_finite(value)
+    }
+
+    /// Integer part, toward zero.
+    pub fn trunc(&self, prec: Precision) -> Result<Self, CalcError> {
+        let (mut value, _, _) = self.0.round_to_integer_round_ref(RoundingMode::Down);
         value.set_prec(prec_bits(prec));
         ensure_finite(value)
     }
@@ -189,6 +225,69 @@ impl Real {
 
     pub fn tan(&self, prec: Precision) -> Result<Self, CalcError> {
         let (value, _) = self.0.tan_prec_ref(prec_bits(prec));
+        ensure_finite(value)
+    }
+
+    pub fn asin(&self, prec: Precision) -> Result<Self, CalcError> {
+        if self.0 < -malachite::Float::ONE || self.0 > malachite::Float::ONE {
+            return Err(CalcError::DomainError(
+                "asin argument out of range".to_string(),
+            ));
+        }
+        let (value, _) = self.0.asin_prec_ref(prec_bits(prec));
+        ensure_finite(value)
+    }
+
+    pub fn acos(&self, prec: Precision) -> Result<Self, CalcError> {
+        if self.0 < -malachite::Float::ONE || self.0 > malachite::Float::ONE {
+            return Err(CalcError::DomainError(
+                "acos argument out of range".to_string(),
+            ));
+        }
+        let (value, _) = self.0.acos_prec_ref(prec_bits(prec));
+        ensure_finite(value)
+    }
+
+    pub fn atan(&self, prec: Precision) -> Result<Self, CalcError> {
+        let (value, _) = self.0.atan_prec_ref(prec_bits(prec));
+        ensure_finite(value)
+    }
+
+    pub fn sinh(&self, prec: Precision) -> Result<Self, CalcError> {
+        let (value, _) = self.0.sinh_prec_ref(prec_bits(prec));
+        ensure_finite(value)
+    }
+
+    pub fn cosh(&self, prec: Precision) -> Result<Self, CalcError> {
+        let (value, _) = self.0.cosh_prec_ref(prec_bits(prec));
+        ensure_finite(value)
+    }
+
+    pub fn tanh(&self, prec: Precision) -> Result<Self, CalcError> {
+        let (value, _) = self.0.tanh_prec_ref(prec_bits(prec));
+        ensure_finite(value)
+    }
+
+    pub fn asinh(&self, prec: Precision) -> Result<Self, CalcError> {
+        let (value, _) = self.0.asinh_prec_ref(prec_bits(prec));
+        ensure_finite(value)
+    }
+
+    pub fn acosh(&self, prec: Precision) -> Result<Self, CalcError> {
+        if self.0 < malachite::Float::ONE {
+            return Err(CalcError::DomainError("acosh argument < 1".to_string()));
+        }
+        let (value, _) = self.0.acosh_prec_ref(prec_bits(prec));
+        ensure_finite(value)
+    }
+
+    pub fn atanh(&self, prec: Precision) -> Result<Self, CalcError> {
+        if self.0 <= -malachite::Float::ONE || self.0 >= malachite::Float::ONE {
+            return Err(CalcError::DomainError(
+                "atanh argument out of range".to_string(),
+            ));
+        }
+        let (value, _) = self.0.atanh_prec_ref(prec_bits(prec));
         ensure_finite(value)
     }
 
@@ -346,26 +445,36 @@ impl Rational {
     }
 
     pub fn add(&self, other: &Self) -> Result<Self, CalcError> {
-        Ok(Rational(self.0.clone() + other.0.clone()))
+        // Malachite implements arithmetic for `&Rational`, so no clone
+        // of either operand is needed.
+        Ok(Rational(&self.0 + &other.0))
     }
 
     pub fn sub(&self, other: &Self) -> Result<Self, CalcError> {
-        Ok(Rational(self.0.clone() - other.0.clone()))
+        Ok(Rational(&self.0 - &other.0))
     }
 
     pub fn mul(&self, other: &Self) -> Result<Self, CalcError> {
-        Ok(Rational(self.0.clone() * other.0.clone()))
+        Ok(Rational(&self.0 * &other.0))
     }
 
     pub fn div(&self, other: &Self) -> Result<Self, CalcError> {
         if other.0 == malachite::Rational::ZERO {
             return Err(CalcError::DivisionByZero);
         }
-        Ok(Rational(self.0.clone() / other.0.clone()))
+        Ok(Rational(&self.0 / &other.0))
     }
 
     pub fn neg(&self) -> Self {
-        Rational(-self.0.clone())
+        Rational(-&self.0)
+    }
+
+    pub fn abs(&self) -> Self {
+        if self.0 < malachite::Rational::ZERO {
+            Rational(-&self.0)
+        } else {
+            self.clone()
+        }
     }
 
     pub fn pow_int(&self, exp: i32) -> Result<Self, CalcError> {
@@ -377,21 +486,77 @@ impl Rational {
                 return Err(CalcError::DivisionByZero);
             }
         }
-        Ok(Rational(self.0.clone().pow(exp as i64)))
+        Ok(Rational((&self.0).pow(exp as i64)))
     }
 
     pub fn is_integer(&self) -> bool {
         *self.0.denominator_ref() == 1
     }
 
+    pub fn is_zero(&self) -> bool {
+        self.0 == malachite::Rational::ZERO
+    }
+
+    pub fn is_one(&self) -> bool {
+        self.0 == malachite::Rational::ONE
+    }
+
+    /// Exact value as an `i64`, or `None` when the rational is not an
+    /// integer representable in `i64`. Uses malachite's `TryFrom`
+    /// conversion directly instead of formatting and re-parsing.
+    pub fn as_i64(&self) -> Option<i64> {
+        i64::try_from(&self.0).ok()
+    }
+
     pub fn to_real(&self, prec: Precision) -> Real {
         Real::from_rational(self, prec)
+    }
+
+    /// Round to the nearest integer, ties away from zero.
+    pub fn round_to_integer(&self) -> Self {
+        let half = Rational::from_i64(1, 2).expect("denominator 2 is non-zero");
+        if self.0 < malachite::Rational::ZERO {
+            Rational((&self.0 - &half.0).ceiling().into())
+        } else {
+            Rational((&self.0 + &half.0).floor().into())
+        }
+    }
+
+    /// Greatest integer not greater than `self`.
+    pub fn floor(&self) -> Self {
+        Rational(self.0.clone().floor().into())
+    }
+
+    /// Smallest integer not less than `self`.
+    pub fn ceil(&self) -> Self {
+        Rational(self.0.clone().ceiling().into())
+    }
+
+    /// Integer part, toward zero.
+    pub fn trunc(&self) -> Self {
+        if self.0 < malachite::Rational::ZERO {
+            self.ceil()
+        } else {
+            self.floor()
+        }
     }
 }
 
 impl fmt::Display for Rational {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(&self.0, f)
+    }
+}
+
+impl PartialOrd for Rational {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Rational {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.cmp(&other.0)
     }
 }
 
@@ -608,6 +773,25 @@ mod tests {
         let slightly_above_one = Rational::from_decimal_str(&decimal).unwrap().to_real(prec);
         assert_ne!(one, slightly_above_one);
         assert!(one.approx_eq(&slightly_above_one, 30));
+    }
+
+    #[test]
+    fn rational_is_one_and_as_i64() {
+        assert!(Rational::from_i64(1, 1).unwrap().is_one());
+        assert!(Rational::from_i64(2, 2).unwrap().is_one());
+        assert!(!Rational::from_i64(0, 1).unwrap().is_one());
+        assert!(!Rational::from_i64(-1, 1).unwrap().is_one());
+        assert!(!Rational::from_i64(1, 2).unwrap().is_one());
+        assert_eq!(Rational::from_i64(-42, 1).unwrap().as_i64(), Some(-42));
+        assert_eq!(Rational::from_i64(1, 2).unwrap().as_i64(), None);
+        assert_eq!(Rational::from_i64(2, 2).unwrap().as_i64(), Some(1));
+        // Out of i64 range: no truncation.
+        assert_eq!(
+            Rational::from_decimal_str("99999999999999999999999999")
+                .unwrap()
+                .as_i64(),
+            None
+        );
     }
 
     #[test]

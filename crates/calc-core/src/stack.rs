@@ -1,13 +1,14 @@
 use crate::error::CalcError;
-use crate::eval::{eval, eval_str, Context, Env, Value};
+use crate::eval::{eval_str, eval_with_bindings, Context, Env, Value};
 use crate::expr::{BinOp, Expr};
 use crate::parser::parse_function_definition;
 
-// Operand names used only in the cloned `Env` handed to `eval` for
-// `binary`/`unary`. `Expr` has no `Real`/`Text`/`Bool` literal, so the
-// popped values are bound as variables (shadowing any user variable of
-// the same name in the clone) and the operation is evaluated as an
-// ordinary expression. The caller's `env` is never modified.
+// Operand names used only in the temporary bindings handed to
+// `eval_with_bindings` for `binary`/`unary`. `Expr` has no
+// `Real`/`Text`/`Bool` literal, so the popped values are bound as
+// variables (shadowing any user variable of the same name) and the
+// operation is evaluated as an ordinary expression. The caller's
+// `env` is never modified and is not cloned.
 const LHS_VAR: &str = "__calc_lhs";
 const RHS_VAR: &str = "__calc_rhs";
 const ARG_VAR: &str = "__calc_arg";
@@ -84,15 +85,17 @@ impl Calculator {
         let len = self.stack.len();
         let rhs = self.stack[len - 1].clone();
         let lhs = self.stack[len - 2].clone();
-        let mut eval_env = self.env.clone();
-        eval_env.define_variable(LHS_VAR, lhs);
-        eval_env.define_variable(RHS_VAR, rhs);
         let expr = Expr::BinOp {
             op,
             lhs: Box::new(Expr::Variable(LHS_VAR.to_string())),
             rhs: Box::new(Expr::Variable(RHS_VAR.to_string())),
         };
-        let result = eval(&expr, &eval_env, &self.ctx)?;
+        let result = eval_with_bindings(
+            &expr,
+            &self.env,
+            &self.ctx,
+            &[(LHS_VAR, lhs), (RHS_VAR, rhs)],
+        )?;
         self.stack.pop();
         self.stack.pop();
         self.stack.push(result.clone());
@@ -106,13 +109,11 @@ impl Calculator {
         let Some(arg) = self.stack.last().cloned() else {
             return Err(CalcError::StackUnderflow);
         };
-        let mut eval_env = self.env.clone();
-        eval_env.define_variable(ARG_VAR, arg);
         let expr = Expr::Call {
             name: name.to_string(),
             args: vec![Expr::Variable(ARG_VAR.to_string())],
         };
-        let result = eval(&expr, &eval_env, &self.ctx)?;
+        let result = eval_with_bindings(&expr, &self.env, &self.ctx, &[(ARG_VAR, arg)])?;
         self.stack.pop();
         self.stack.push(result.clone());
         Ok(result)
@@ -122,6 +123,12 @@ impl Calculator {
     /// user-defined function. On a parse error nothing is stored.
     pub fn define_function_from_str(&mut self, input: &str) -> Result<(), CalcError> {
         let func = parse_function_definition(input)?;
+        if crate::eval::is_builtin_name(&func.name) {
+            return Err(CalcError::DomainError(format!(
+                "cannot redefine built-in function {}",
+                func.name
+            )));
+        }
         self.env.define_function(func);
         Ok(())
     }
@@ -130,7 +137,7 @@ impl Calculator {
     /// On a parse error nothing is stored.
     pub fn define_program_from_str(&mut self, input: &str) -> Result<(), CalcError> {
         let program = crate::programs::parse_program(input)?;
-        self.env.define_program(program);
+        self.env.define_program_with_source(program, input);
         Ok(())
     }
 
@@ -147,7 +154,15 @@ impl Calculator {
     /// Pop the top of the stack and store it as variable `name`. On
     /// underflow nothing is defined.
     pub fn store(&mut self, name: &str) -> Result<(), CalcError> {
-        let value = self.pop()?;
+        if name.trim().is_empty() {
+            return Err(CalcError::DomainError("variable name is empty".to_string()));
+        }
+        // HP-48 STO stores a copy and leaves the stack unchanged.
+        let value = self
+            .stack
+            .last()
+            .cloned()
+            .ok_or(CalcError::StackUnderflow)?;
         self.env.define_variable(name, value);
         Ok(())
     }
@@ -359,7 +374,8 @@ mod tests {
         let mut calc = Calculator::new();
         calc.enter_expr("2.5").unwrap();
         calc.store("x").unwrap();
-        assert!(calc.stack.is_empty());
+        // HP-48 STO stores a copy and leaves the stack unchanged.
+        assert_eq!(calc.stack.len(), 1);
         let result = calc.enter_expr("x * 2").unwrap();
         assert_eq!(display(&result), "5");
         assert_eq!(top(&calc), "5");

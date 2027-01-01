@@ -23,6 +23,8 @@ enum Token {
     RParen,
     LBracket,
     RBracket,
+    LBrace,
+    RBrace,
     Comma,
     Eq,
 }
@@ -79,6 +81,14 @@ fn tokenize(input: &str) -> Result<Vec<(Token, usize)>, CalcError> {
             }
             ']' => {
                 tokens.push((Token::RBracket, pos));
+                i += 1;
+            }
+            '{' => {
+                tokens.push((Token::LBrace, pos));
+                i += 1;
+            }
+            '}' => {
+                tokens.push((Token::RBrace, pos));
                 i += 1;
             }
             '"' => {
@@ -176,6 +186,9 @@ struct Parser {
     index: usize,
     end_pos: usize,
     depth: usize,
+    /// Inside a matrix row, juxtaposition separates elements instead
+    /// of meaning implicit multiplication, so commas are optional.
+    no_implicit_mul: bool,
 }
 
 impl Parser {
@@ -185,6 +198,7 @@ impl Parser {
             index: 0,
             end_pos,
             depth: 0,
+            no_implicit_mul: false,
         }
     }
 
@@ -244,14 +258,31 @@ impl Parser {
         Ok(lhs)
     }
 
-    // term := unary (('*' | '/') unary)*
+    // term := unary (('*' | '/') unary | unary)*
+    // Juxtaposition is implicit multiplication: `2x`, `2(x+1)`,
+    // `x y` all mean a product, as on the HP-48.
     fn parse_term(&mut self) -> Result<Expr, CalcError> {
         let mut lhs = self.parse_unary()?;
-        while matches!(self.peek_token(), Some(Token::Star) | Some(Token::Slash)) {
-            let op = if self.next().map(|(token, _)| token) == Some(Token::Star) {
-                BinOp::Mul
-            } else {
-                BinOp::Div
+        loop {
+            let op = match self.peek_token() {
+                Some(Token::Star) => {
+                    self.next();
+                    BinOp::Mul
+                }
+                Some(Token::Slash) => {
+                    self.next();
+                    BinOp::Div
+                }
+                Some(Token::Number(_))
+                | Some(Token::Ident(_))
+                | Some(Token::LParen)
+                | Some(Token::LBracket)
+                | Some(Token::LBrace)
+                    if !self.no_implicit_mul =>
+                {
+                    BinOp::Mul
+                }
+                _ => break,
             };
             let rhs = self.parse_unary()?;
             lhs = Expr::BinOp {
@@ -297,9 +328,82 @@ impl Parser {
         }
     }
 
-    // postfix := primary (no implicit multiplication in Plan 1)
+    // postfix := primary (juxtaposition is handled in parse_term)
+    /// Matrix literal with rows delimited by `open`/`close`:
+    /// `[[expr, ...], [expr, ...]]` or `{{expr, ...}, {expr, ...}}`.
+    /// Commas between elements and rows are optional: juxtaposition
+    /// separates elements (implicit multiplication is disabled while
+    /// parsing a row), and a row opening separates rows.
+    fn parse_matrix(&mut self, open: Token, close: Token) -> Result<Expr, CalcError> {
+        let (open_label, close_label) = match open {
+            Token::LBracket => ("'[', ", "']'"),
+            _ => ("'{', ", "'}'"),
+        };
+        let mut rows: Vec<Vec<Expr>> = Vec::new();
+        loop {
+            self.expect(&open, &format!("{open_label}starting matrix row"))?;
+            let saved = self.no_implicit_mul;
+            self.no_implicit_mul = true;
+            let row_result = self.parse_matrix_row(close.clone(), close_label);
+            self.no_implicit_mul = saved;
+            rows.push(row_result?);
+            match self.peek_token() {
+                Some(Token::Comma) => {
+                    self.next();
+                }
+                Some(t) if *t == close => {
+                    self.next();
+                    break;
+                }
+                Some(Token::LBracket) | Some(Token::LBrace) => {}
+                _ => {
+                    return Err(parse_error(
+                        self.peek_pos(),
+                        format!("expected ',' or {close_label} after matrix row"),
+                    ));
+                }
+            }
+        }
+        Ok(Expr::Matrix(rows))
+    }
+
+    /// One matrix row: comma-separated or juxtaposed elements up to
+    /// `close`. Caller has set `no_implicit_mul`.
+    fn parse_matrix_row(
+        &mut self,
+        close: Token,
+        close_label: &str,
+    ) -> Result<Vec<Expr>, CalcError> {
+        let mut row = Vec::new();
+        loop {
+            row.push(self.parse_expr()?);
+            match self.peek_token() {
+                Some(Token::Comma) => {
+                    self.next();
+                }
+                Some(t) if *t == close => {
+                    self.next();
+                    break;
+                }
+                Some(Token::Number(_))
+                | Some(Token::Ident(_))
+                | Some(Token::LParen)
+                | Some(Token::LBracket)
+                | Some(Token::LBrace)
+                | Some(Token::Minus) => {}
+                _ => {
+                    return Err(parse_error(
+                        self.peek_pos(),
+                        format!("expected ',' or {close_label} in matrix row"),
+                    ));
+                }
+            }
+        }
+        Ok(row)
+    }
+
     fn parse_primary(&mut self) -> Result<Expr, CalcError> {
-        match self.next() {
+        let result = match self.next() {
             Some((Token::Number(text), pos)) => Rational::from_decimal_str(&text)
                 .map(Expr::Number)
                 .map_err(|_| parse_error(pos, format!("invalid number {text:?}"))),
@@ -324,48 +428,72 @@ impl Parser {
                             }
                         }
                     }
+                    // `log` follows the math/programming convention:
+                    // natural log, optionally to a given base. Rewrite
+                    // to `ln` here so eval and the CAS see one form.
+                    if name == "log" {
+                        match args.len() {
+                            1 => {
+                                return Ok(Expr::Call {
+                                    name: "ln".to_string(),
+                                    args,
+                                });
+                            }
+                            2 => {
+                                let mut args = args.into_iter();
+                                let x = args.next().unwrap();
+                                let base = args.next().unwrap();
+                                return Ok(Expr::BinOp {
+                                    op: BinOp::Div,
+                                    lhs: Box::new(Expr::Call {
+                                        name: "ln".to_string(),
+                                        args: vec![x],
+                                    }),
+                                    rhs: Box::new(Expr::Call {
+                                        name: "ln".to_string(),
+                                        args: vec![base],
+                                    }),
+                                });
+                            }
+                            _ => {}
+                        }
+                    }
                     Ok(Expr::Call { name, args })
                 } else {
                     match name.as_str() {
                         "pi" => Ok(Expr::Constant(Constant::Pi)),
                         "e" => Ok(Expr::Constant(Constant::E)),
+                        "c" => Ok(Expr::Constant(Constant::SpeedOfLight)),
+                        "h" => Ok(Expr::Constant(Constant::Planck)),
+                        "hbar" => Ok(Expr::Constant(Constant::ReducedPlanck)),
+                        "G" => Ok(Expr::Constant(Constant::Gravitational)),
+                        "kB" => Ok(Expr::Constant(Constant::Boltzmann)),
+                        "qe" => Ok(Expr::Constant(Constant::ElementaryCharge)),
+                        "NA" => Ok(Expr::Constant(Constant::Avogadro)),
+                        "eps0" => Ok(Expr::Constant(Constant::VacuumPermittivity)),
+                        "mu0" => Ok(Expr::Constant(Constant::VacuumPermeability)),
+                        "me" => Ok(Expr::Constant(Constant::ElectronMass)),
                         _ => Ok(Expr::Variable(name)),
                     }
                 }
             }
             Some((Token::Text(text), _)) => Ok(Expr::Text(text)),
-            Some((Token::LBracket, _)) => {
-                // Matrix literal: [[expr, ...], [expr, ...]]
-                let mut rows: Vec<Vec<Expr>> = Vec::new();
-                loop {
-                    self.expect(&Token::LBracket, "'[' starting matrix row")?;
-                    let mut row = Vec::new();
-                    loop {
-                        row.push(self.parse_expr()?);
-                        match self.next() {
-                            Some((Token::Comma, _)) => {}
-                            Some((Token::RBracket, _)) => break,
-                            _ => {
-                                return Err(parse_error(
-                                    self.peek_pos(),
-                                    "expected ',' or ']' in matrix row",
-                                ));
-                            }
-                        }
-                    }
-                    rows.push(row);
-                    match self.next() {
-                        Some((Token::Comma, _)) => {}
-                        Some((Token::RBracket, _)) => break,
-                        _ => {
-                            return Err(parse_error(
-                                self.peek_pos(),
-                                "expected ',' or ']' after matrix row",
-                            ));
-                        }
-                    }
+            Some((Token::LBracket, _)) => self.parse_matrix(Token::LBracket, Token::RBracket),
+            Some((Token::LBrace, _)) => {
+                // Brace matrix literal: {{expr, ...}, {expr, ...}} or a
+                // single row {expr, ...}.
+                if matches!(
+                    self.peek_token(),
+                    Some(Token::LBrace) | Some(Token::LBracket)
+                ) {
+                    self.parse_matrix(Token::LBrace, Token::RBrace)
+                } else {
+                    let saved = self.no_implicit_mul;
+                    self.no_implicit_mul = true;
+                    let result = self.parse_matrix_row(Token::RBrace, "'}'");
+                    self.no_implicit_mul = saved;
+                    Ok(Expr::Matrix(vec![result?]))
                 }
-                Ok(Expr::Matrix(rows))
             }
             Some((Token::LParen, _)) => {
                 let inner = self.parse_expr()?;
@@ -374,8 +502,72 @@ impl Parser {
             }
             Some((_, pos)) => Err(parse_error(pos, "expected expression")),
             None => Err(parse_error(self.end_pos, "expected expression")),
+        }?;
+        // Unit suffix: `5_m`, `(2 + 3)_cm` — an identifier starting
+        // with `_` immediately after a primary expression.
+        if let Some(Token::Ident(name)) = self.peek_token().cloned() {
+            if let Some(unit) = name.strip_prefix('_') {
+                if !unit.is_empty() {
+                    self.next();
+                    let mut unit = unit.to_string();
+                    // Compound units: `2_m/s` parses as one unit.
+                    while matches!(self.peek_token(), Some(Token::Slash)) {
+                        let after = self.tokens.get(self.index + 1);
+                        match after {
+                            Some((Token::Ident(next), _)) if crate::units::is_known_unit(next) => {
+                                let next = next.clone();
+                                self.next(); // '/'
+                                self.next(); // unit name
+                                unit.push('/');
+                                unit.push_str(&next);
+                            }
+                            _ => break,
+                        }
+                    }
+                    return Ok(Expr::Unit(Box::new(result), unit));
+                }
+            }
+        }
+        Ok(result)
+    }
+}
+
+/// Cap on total AST depth. The `MAX_PARSE_DEPTH` guard only limits
+/// nesting through `parse_unary`; a flat chain `1 + 1 + ...` builds a
+/// left-deep tree whose depth grows with the number of terms, so a
+/// post-parse iterative depth check is needed to stop evaluation /
+/// CAS traversals overflowing the stack on such trees.
+const MAX_AST_DEPTH: usize = 64;
+
+fn check_ast_depth(expr: &Expr) -> Result<(), CalcError> {
+    let mut stack: Vec<(&Expr, usize)> = vec![(expr, 0)];
+    while let Some((node, depth)) = stack.pop() {
+        if depth > MAX_AST_DEPTH {
+            return Err(parse_error(0, "expression too deep"));
+        }
+        match node {
+            Expr::Neg(inner) => stack.push((inner, depth + 1)),
+            Expr::BinOp { lhs, rhs, .. } => {
+                stack.push((lhs, depth + 1));
+                stack.push((rhs, depth + 1));
+            }
+            Expr::Call { args, .. } => {
+                for arg in args {
+                    stack.push((arg, depth + 1));
+                }
+            }
+            Expr::Matrix(rows) => {
+                for row in rows {
+                    for cell in row {
+                        stack.push((cell, depth + 1));
+                    }
+                }
+            }
+            Expr::Unit(amount, _) => stack.push((amount, depth + 1)),
+            _ => {}
         }
     }
+    Ok(())
 }
 
 /// Parse an algebraic expression into an `Expr`.
@@ -383,6 +575,7 @@ pub fn parse(input: &str) -> Result<Expr, CalcError> {
     let mut parser = Parser::new(tokenize(input)?, input.len());
     let expr = parser.parse_expr()?;
     parser.expect_eof()?;
+    check_ast_depth(&expr)?;
     Ok(expr)
 }
 
@@ -397,7 +590,15 @@ pub fn parse_function_definition(input: &str) -> Result<UserFunction, CalcError>
     let mut params = Vec::new();
     loop {
         match parser.next() {
-            Some((Token::Ident(param), _)) => params.push(param),
+            Some((Token::Ident(param), _)) => {
+                if params.contains(&param) {
+                    return Err(parse_error(
+                        parser.peek_pos(),
+                        format!("duplicate parameter {param}"),
+                    ));
+                }
+                params.push(param);
+            }
             _ => return Err(parse_error(parser.peek_pos(), "expected parameter name")),
         }
         match parser.next() {
@@ -414,6 +615,7 @@ pub fn parse_function_definition(input: &str) -> Result<UserFunction, CalcError>
     parser.expect(&Token::Eq, "'='")?;
     let body = parser.parse_expr()?;
     parser.expect_eof()?;
+    check_ast_depth(&body)?;
     Ok(UserFunction { name, params, body })
 }
 
@@ -425,6 +627,70 @@ mod tests {
     #[test]
     fn multiplication_binds_tighter() {
         assert_eq!(parse("2 + 3 * 4").unwrap().to_string(), "2 + 3 * 4");
+    }
+
+    #[test]
+    fn physical_constants_parse() {
+        assert_eq!(parse("c").unwrap(), Expr::Constant(Constant::SpeedOfLight));
+        assert_eq!(parse("h").unwrap(), Expr::Constant(Constant::Planck));
+        assert_eq!(
+            parse("hbar").unwrap(),
+            Expr::Constant(Constant::ReducedPlanck)
+        );
+        assert_eq!(parse("G").unwrap(), Expr::Constant(Constant::Gravitational));
+        assert_eq!(parse("kB").unwrap(), Expr::Constant(Constant::Boltzmann));
+        assert_eq!(
+            parse("qe").unwrap(),
+            Expr::Constant(Constant::ElementaryCharge)
+        );
+        assert_eq!(parse("NA").unwrap(), Expr::Constant(Constant::Avogadro));
+        assert_eq!(
+            parse("eps0").unwrap(),
+            Expr::Constant(Constant::VacuumPermittivity)
+        );
+        assert_eq!(
+            parse("mu0").unwrap(),
+            Expr::Constant(Constant::VacuumPermeability)
+        );
+        assert_eq!(parse("me").unwrap(), Expr::Constant(Constant::ElectronMass));
+    }
+
+    #[test]
+    fn matrix_commas_optional() {
+        assert_eq!(
+            parse("[[1 2][3 4]]").unwrap().to_string(),
+            "[[1, 2], [3, 4]]"
+        );
+        assert_eq!(
+            parse("[[1, 2] [3, 4]]").unwrap().to_string(),
+            "[[1, 2], [3, 4]]"
+        );
+        assert_eq!(parse("{1 2}").unwrap().to_string(), "[[1, 2]]");
+        assert_eq!(
+            parse("{{1 2} {3 4}}").unwrap().to_string(),
+            "[[1, 2], [3, 4]]"
+        );
+        // Expressions inside rows still work; juxtaposition separates
+        // elements instead of multiplying.
+        assert_eq!(
+            parse("[[1 + 2 3 * 4][-x 5]]").unwrap().to_string(),
+            "[[1 + 2, 3 * 4], [-x, 5]]"
+        );
+        // Implicit multiplication outside matrices is unchanged.
+        assert_eq!(parse("2x").unwrap().to_string(), "2 * x");
+        assert_eq!(parse("1 2").unwrap().to_string(), "1 * 2");
+    }
+
+    #[test]
+    fn brace_matrix_literals() {
+        // {{...}, {...}} and single-row { ... } are matrix aliases.
+        assert_eq!(
+            parse("{{1, 2}, {3, 4}}").unwrap().to_string(),
+            "[[1, 2], [3, 4]]"
+        );
+        assert_eq!(parse("{1, 2}").unwrap().to_string(), "[[1, 2]]");
+        assert!(parse("{1, 2").is_err());
+        assert!(parse("{{1, 2}, {3, 4}").is_err());
     }
 
     #[test]
@@ -458,8 +724,17 @@ mod tests {
     }
 
     #[test]
+    fn implicit_multiplication() {
+        assert_eq!(parse("2x").unwrap().to_string(), "2 * x");
+        assert_eq!(parse("2(x + 1)").unwrap().to_string(), "2 * (x + 1)");
+        assert_eq!(parse("sin(2x + 3)").unwrap().to_string(), "sin(2 * x + 3)");
+        // `xy` is a single identifier, not a product.
+        assert_eq!(parse("xy").unwrap().to_string(), "xy");
+    }
+
+    #[test]
     fn errors_have_positions() {
-        for input in ["", "2 +", "(1", "2 x"] {
+        for input in ["", "2 +", "(1"] {
             let err = parse(input).unwrap_err();
             assert!(
                 matches!(err, CalcError::Parse { .. }),
@@ -530,10 +805,25 @@ mod tests {
     }
 
     #[test]
+    fn log_normalizes_to_ln() {
+        // log(x) is the natural log; log(x, base) is ln(x)/ln(base).
+        assert_eq!(parse("log(100)").unwrap().to_string(), "ln(100)");
+        assert_eq!(parse("log(x)").unwrap().to_string(), "ln(x)");
+        assert_eq!(
+            parse("log(100, 10)").unwrap().to_string(),
+            "ln(100) / ln(10)"
+        );
+        assert_eq!(parse("log(x, 2)").unwrap().to_string(), "ln(x) / ln(2)");
+        // Other arities stay as `log` so eval reports an arity error.
+        assert_eq!(parse("log()").unwrap().to_string(), "log()");
+        assert_eq!(parse("log(1, 2, 3)").unwrap().to_string(), "log(1, 2, 3)");
+    }
+
+    #[test]
     fn malformed_inputs_are_parse_errors() {
         for input in [
-            "2x", "2 3", "(1 + 2", "1 + 2)", "()", "+1", "sin(x,)", "sin(,x)", "sin(x", "1e",
-            "1e+", "2 $ 3", "f(x) = ", ".",
+            "(1 + 2", "1 + 2)", "()", "+1", "sin(x,)", "sin(,x)", "sin(x", "1e", "1e+", "2 $ 3",
+            "f(x) = ", ".",
         ] {
             let err = parse(input).unwrap_err();
             assert!(
