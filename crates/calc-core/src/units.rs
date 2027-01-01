@@ -41,9 +41,15 @@ pub fn base_info(name: &str) -> Option<(&'static str, &'static str, Rational, bo
         "cal" => ("energy", "J", r(527, 125)?, false),
         "kcal" => ("energy", "J", r(4184, 1)?, false),
         "Wh" => ("energy", "J", r(3600, 1)?, false),
-        // Volume, base litre.
+        // Volume, base litre. US customary units are exact by
+        // definition: 1 gal = 231 in^3, 1 in = 2.54 cm exactly.
         "mL" => ("volume", "L", r(1, 1000)?, false),
         "L" => ("volume", "L", r(1, 1)?, false),
+        "floz" => ("volume", "L", r(473_176_473, 16_000_000_000)?, false),
+        "cup" => ("volume", "L", r(473_176_473, 2_000_000_000)?, false),
+        "pt" => ("volume", "L", r(473_176_473, 1_000_000_000)?, false),
+        "qt" => ("volume", "L", r(473_176_473, 500_000_000)?, false),
+        "gal" => ("volume", "L", r(473_176_473, 125_000_000)?, false),
         // Temperature (affine; converted by callers).
         "K" => ("temperature", "K", r(1, 1)?, true),
         "C" => ("temperature", "K", r(1, 1)?, true),

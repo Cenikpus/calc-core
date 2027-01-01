@@ -3377,6 +3377,27 @@ mod tests {
     }
 
     #[test]
+    fn convert_us_volume_units() {
+        // 1 US gallon = 231 cubic inches exactly = 3.785411784 L.
+        assert_eq!(
+            rational_str(eval_str(r#"convert(1, "gal", "L")"#, &Env::new(), &ctx()).unwrap()),
+            "473176473/125000000"
+        );
+        assert_eq!(
+            rational_str(eval_str(r#"convert(1, "qt", "pt")"#, &Env::new(), &ctx()).unwrap()),
+            "2"
+        );
+        assert_eq!(
+            rational_str(eval_str(r#"convert(16, "floz", "cup")"#, &Env::new(), &ctx()).unwrap()),
+            "1"
+        );
+        assert_eq!(
+            rational_str(eval_str(r#"convert(1, "cup", "mL")"#, &Env::new(), &ctx()).unwrap()),
+            "473176473/2000"
+        );
+    }
+
+    #[test]
     fn convert_temperature_is_exact() {
         // 25 C = 298.15 K exactly (5963/20), not 298.149999...
         assert_eq!(

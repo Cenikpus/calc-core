@@ -232,7 +232,7 @@ Supported units:
 | Mass | mg, g, kg, t, oz, lb |
 | Time | ms, s, min, h, d |
 | Energy | J, kJ, cal, kcal, Wh |
-| Volume | mL, L |
+| Volume | mL, L, floz, cup, pt, qt, gal |
 | Temperature | K, C, F |
 
 Units of the same dimension add and convert exactly; compound units
