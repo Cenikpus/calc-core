@@ -382,4 +382,132 @@ mod tests {
         assert_eq!(keypad().len(), 11);
         assert_eq!(keypad()[0].len(), 6);
     }
+
+    #[test]
+    fn every_row_spans_six_columns() {
+        // The wide ENTER occupies two columns, so its row has five
+        // keys but still spans six.
+        for (i, row) in keypad().iter().enumerate() {
+            let span: usize = row.iter().map(|k| 1 + usize::from(k.wide)).sum();
+            assert_eq!(span, 6, "row {i} spans {span} columns");
+        }
+        assert_eq!(
+            keypad().iter().filter(|r| r.iter().any(|k| k.wide)).count(),
+            1
+        );
+        assert_eq!(
+            keypad().iter().flatten().filter(|k| k.wide).count(),
+            1,
+            "exactly one wide key"
+        );
+    }
+
+    #[test]
+    fn unique_singleton_keys_and_all_digits_once() {
+        let all: Vec<&Key> = keypad().iter().flatten().collect();
+        let count = |pred: &dyn Fn(&Key) -> bool| all.iter().filter(|k| pred(k)).count();
+        assert_eq!(count(&|k| k.action == KeyAction::Enter), 1);
+        assert_eq!(count(&|k| k.action == KeyAction::Power), 1);
+        assert_eq!(count(&|k| k.action == KeyAction::ShiftF), 1);
+        assert_eq!(count(&|k| k.action == KeyAction::ShiftG), 1);
+        assert_eq!(count(&|k| k.action == KeyAction::Alpha), 1);
+        assert_eq!(count(&|k| matches!(k.action, KeyAction::AppNoop(_))), 1);
+        for d in '0'..='9' {
+            assert_eq!(
+                count(&|k| k.action == KeyAction::Digit(d)),
+                1,
+                "digit {d} must appear exactly once"
+            );
+        }
+    }
+
+    #[test]
+    fn primary_actions_are_unique_except_exp() {
+        // `EXP` and `e^x` both evaluate Exp by design; every other
+        // primary action must be unique so a key swap cannot
+        // silently duplicate a function.
+        let mut seen: Vec<(KeyAction, &str)> = Vec::new();
+        for key in keypad().iter().flatten() {
+            if key.action == KeyAction::Exp {
+                continue;
+            }
+            assert!(
+                !seen.iter().any(|(action, _)| *action == key.action),
+                "duplicate primary action {:?} on keys {:?} and {:?}",
+                key.action,
+                seen.iter().find(|(action, _)| *action == key.action),
+                key.label
+            );
+            seen.push((key.action.clone(), key.label));
+        }
+        assert_eq!(
+            keypad()
+                .iter()
+                .flatten()
+                .filter(|k| k.action == KeyAction::Exp)
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn shift_legends_and_alpha_letters_are_unique() {
+        let mut f_labels = std::collections::HashSet::new();
+        let mut g_labels = std::collections::HashSet::new();
+        let mut alphas = std::collections::HashSet::new();
+        for key in keypad().iter().flatten() {
+            if let Some((label, _)) = key.f {
+                assert!(f_labels.insert(label), "duplicate f legend {label:?}");
+                assert_ne!(label, key.label, "f legend duplicates primary on {label:?}");
+            }
+            if let Some((label, _)) = key.g {
+                assert!(g_labels.insert(label), "duplicate g legend {label:?}");
+                assert_ne!(label, key.label, "g legend duplicates primary on {label:?}");
+            }
+            if let Some(alpha) = key.alpha {
+                assert!(alphas.insert(alpha), "duplicate alpha letter {alpha}");
+            }
+        }
+        assert!(!f_labels.is_empty() && !g_labels.is_empty());
+        let mut letters: Vec<char> = alphas.into_iter().collect();
+        letters.sort_unstable();
+        assert_eq!(
+            letters,
+            vec![
+                'A', 'B', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T',
+                'U', 'V', 'W'
+            ]
+        );
+    }
+
+    #[test]
+    fn shift_armed_key_without_legend_is_noop() {
+        let sin = keypad()
+            .iter()
+            .flatten()
+            .find(|k| k.label == "sin")
+            .expect("sin key");
+        assert_eq!(sin.resolve(ShiftMode::None), Some(KeyAction::Sin));
+        assert_eq!(sin.resolve(ShiftMode::F), None);
+        assert_eq!(sin.resolve(ShiftMode::G), None);
+        let paren = keypad()
+            .iter()
+            .flatten()
+            .find(|k| k.label == "(")
+            .expect("( key");
+        assert_eq!(paren.resolve(ShiftMode::F), Some(KeyAction::LBracket));
+        assert_eq!(paren.resolve(ShiftMode::G), Some(KeyAction::LBrace));
+    }
+
+    #[test]
+    fn soft_menu_next_cycles_all_pages() {
+        let mut seen = Vec::new();
+        let mut menu = SoftMenu::Calc;
+        for _ in 0..6 {
+            assert!(!seen.contains(&menu), "soft menu {menu:?} repeated early");
+            seen.push(menu);
+            menu = menu.next();
+        }
+        assert_eq!(menu, SoftMenu::Calc);
+    }
 }

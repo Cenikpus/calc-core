@@ -1438,6 +1438,66 @@ mod tests {
     }
 
     #[test]
+    fn zoom_halves_and_doubles_span_about_centre() {
+        let mut app = CalcApp::default();
+        app.zoom(0.5);
+        assert_eq!(
+            (
+                app.viewport.xmin,
+                app.viewport.xmax,
+                app.viewport.ymin,
+                app.viewport.ymax
+            ),
+            (-5.0, 5.0, -5.0, 5.0)
+        );
+        app.zoom(2.0);
+        assert_eq!(
+            (
+                app.viewport.xmin,
+                app.viewport.xmax,
+                app.viewport.ymin,
+                app.viewport.ymax
+            ),
+            (-10.0, 10.0, -10.0, 10.0)
+        );
+        app.zoom(1.0);
+        assert_eq!(app.viewport, Viewport::default());
+    }
+
+    #[test]
+    fn zoom_preserves_nonzero_centre() {
+        let mut app = CalcApp {
+            viewport: Viewport {
+                xmin: 2.0,
+                xmax: 6.0,
+                ymin: -4.0,
+                ymax: 0.0,
+            },
+            ..Default::default()
+        };
+        app.zoom(0.5);
+        assert_eq!(
+            (
+                app.viewport.xmin,
+                app.viewport.xmax,
+                app.viewport.ymin,
+                app.viewport.ymax
+            ),
+            (3.0, 5.0, -3.0, -1.0)
+        );
+    }
+
+    #[test]
+    fn zoom_clears_root_markers() {
+        let mut app = CalcApp {
+            root_markers: vec![(0, 1.5), (1, -2.5)],
+            ..Default::default()
+        };
+        app.zoom(0.5);
+        assert!(app.root_markers.is_empty());
+    }
+
+    #[test]
     fn recall_undefined_variable_preserves_entry() {
         let mut app = CalcApp {
             entry: "undefined_var_xyz".to_string(),

@@ -362,4 +362,119 @@ mod tests {
             Err(CalcError::Io(_))
         ));
     }
+
+    fn write_and_load(tag: &str, contents: &str) -> Result<Calculator, CalcError> {
+        let path = temp_path(tag);
+        fs::write(&path, contents).unwrap();
+        let result = load_workspace(&path).map(|(calc, _, _)| calc);
+        let _ = fs::remove_file(&path);
+        result
+    }
+
+    const EMPTY_WS: &str = r#"{"stack":[],"variables":{},"functions":{},"programs":{},"plots":[],"precision_digits":34,"angle_mode":"Radians"}"#;
+
+    #[test]
+    fn load_rejects_invalid_json_syntax() {
+        for (tag, contents) in [
+            ("badjson", "{not json"),
+            ("empty", ""),
+            ("truncated", r#"{"stack":[],"variables":"#),
+            (
+                "trailing",
+                r#"{"stack":[],"variables":{},"functions":{},"programs":{},"plots":[],"precision_digits":34,"angle_mode":"Radians"} garbage"#,
+            ),
+        ] {
+            assert!(
+                write_and_load(tag, contents).is_err(),
+                "expected load error for {tag}: {contents:?}"
+            );
+        }
+        assert!(write_and_load("valid_empty", EMPTY_WS).is_ok());
+    }
+
+    #[test]
+    fn load_rejects_wrong_field_types_and_missing_fields() {
+        for (tag, contents) in [
+            (
+                "stack_string",
+                r#"{"stack":"1","variables":{},"functions":{},"programs":{},"plots":[],"precision_digits":34,"angle_mode":"Radians"}"#,
+            ),
+            (
+                "precision_string",
+                r#"{"stack":[],"variables":{},"functions":{},"programs":{},"plots":[],"precision_digits":"34","angle_mode":"Radians"}"#,
+            ),
+            (
+                "missing_plots",
+                r#"{"stack":[],"variables":{},"functions":{},"programs":{},"precision_digits":34,"angle_mode":"Radians"}"#,
+            ),
+            (
+                "unknown_variant",
+                r#"{"stack":[{"Nope":"1"}],"variables":{},"functions":{},"programs":{},"plots":[],"precision_digits":34,"angle_mode":"Radians"}"#,
+            ),
+        ] {
+            assert!(
+                write_and_load(tag, contents).is_err(),
+                "expected load error for {tag}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_rejects_out_of_range_precision() {
+        for digits in [201, 99999] {
+            let contents = format!(
+                r#"{{"stack":[],"variables":{{}},"functions":{{}},"programs":{{}},"plots":[],"precision_digits":{digits},"angle_mode":"Radians"}}"#
+            );
+            assert!(
+                matches!(
+                    write_and_load(&format!("prec{digits}"), &contents),
+                    Err(CalcError::PrecisionOutOfRange(_))
+                ),
+                "precision_digits {digits} must be PrecisionOutOfRange"
+            );
+        }
+    }
+
+    #[test]
+    fn load_rejects_malformed_stored_values_and_sources() {
+        for (tag, contents) in [
+            (
+                "rational_div_zero",
+                r#"{"stack":[{"Rational":"1/0"}],"variables":{},"functions":{},"programs":{},"plots":[],"precision_digits":34,"angle_mode":"Radians"}"#,
+            ),
+            (
+                "rational_garbage",
+                r#"{"stack":[{"Rational":"abc"}],"variables":{},"functions":{},"programs":{},"plots":[],"precision_digits":34,"angle_mode":"Radians"}"#,
+            ),
+            (
+                "bad_function",
+                r#"{"stack":[],"variables":{},"functions":{"f":"not a definition"},"programs":{},"plots":[],"precision_digits":34,"angle_mode":"Radians"}"#,
+            ),
+            (
+                "bad_program",
+                r#"{"stack":[],"variables":{},"functions":{},"programs":{"p":"p: FOR"},"plots":[],"precision_digits":34,"angle_mode":"Radians"}"#,
+            ),
+        ] {
+            assert!(
+                write_and_load(tag, contents).is_err(),
+                "expected load error for {tag}"
+            );
+        }
+    }
+
+    #[test]
+    fn load_unknown_angle_mode_falls_back_to_radians() {
+        let contents = EMPTY_WS.replace("Radians", "Grads");
+        let calc = write_and_load("angle_grads", &contents).unwrap();
+        assert_eq!(calc.ctx.angle_mode, AngleMode::Radians);
+    }
+
+    #[test]
+    fn save_to_missing_directory_is_io_error() {
+        let calc = Calculator::new();
+        assert!(matches!(
+            save_workspace("definitely-no-such-dir-xyz/ws.json", &calc, &[]),
+            Err(CalcError::Io(_))
+        ));
+    }
 }

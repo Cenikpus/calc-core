@@ -720,6 +720,11 @@ pub fn lambertw_f64(x: f64) -> Result<f64, CalcError> {
     } else {
         x
     };
+    if w == -1.0 {
+        // Exactly at the branch point: Newton would divide 0/0
+        // (f = fp = 0 at w = -1), so return the known root.
+        return Ok(-1.0);
+    }
     for _ in 0..50 {
         let ew = w.exp();
         let f = w * ew - x;
@@ -818,12 +823,8 @@ pub fn gamma_real(x: &Real, prec: Precision) -> Result<Real, CalcError> {
     }
     if xf < 0.5 {
         let one_minus = int_real(1, prec).sub(x, prec)?;
-        let denom = gamma_real(&one_minus, prec)?.mul(
-            &pi_real(prec)?
-                .mul(&x.mul(&pi_real(prec)?, prec)?, prec)?
-                .sin(prec)?,
-            prec,
-        )?;
+        let denom =
+            gamma_real(&one_minus, prec)?.mul(&x.mul(&pi_real(prec)?, prec)?.sin(prec)?, prec)?;
         return pi_real(prec)?.div(&denom, prec);
     }
     // Stirling series at z = x + shift, with exact-rational
@@ -1002,6 +1003,61 @@ mod tests {
                 .unwrap()
                 .to_real(prec);
         assert!(digamma_real(&one, prec).unwrap().approx_eq(&expected, 45));
+    }
+
+    #[test]
+    fn gamma_negative_non_integers_match_closed_forms() {
+        // Hand-derived from Gamma(1/2) = sqrt(pi) and Gamma(z+1) = z*Gamma(z):
+        //   Gamma(-1/2) = -2*sqrt(pi), Gamma(-3/2) = 4*sqrt(pi)/3,
+        //   Gamma(-5/2) = -8*sqrt(pi)/15.
+        let prec = Precision::Digits(34);
+        let close = |x: f64, expected: f64| {
+            let got = gamma_real(&Real::from_f64(x, prec).unwrap(), prec)
+                .unwrap()
+                .to_f64_lossy();
+            assert!(
+                (got - expected).abs() < 1e-12,
+                "gamma({x}) = {got}, expected {expected}"
+            );
+        };
+        close(-0.5, -3.5449077018110318);
+        close(-1.5, 2.363271801207354);
+        close(-2.5, -0.9453087204829419);
+        assert!((gamma_f64(-0.5).unwrap() + 3.5449077018110318).abs() < 1e-12);
+        assert!((gamma_f64(-1.5).unwrap() - 2.363271801207354).abs() < 1e-12);
+    }
+
+    #[test]
+    fn special_function_poles_are_domain_errors() {
+        let prec = Precision::Digits(34);
+        let at = |x: f64| Real::from_f64(x, prec).unwrap();
+        assert!(gamma_real(&at(0.0), prec).is_err());
+        assert!(gamma_real(&at(-1.0), prec).is_err());
+        assert!(gamma_real(&at(-2.0), prec).is_err());
+        assert!(gamma_f64(0.0).is_err());
+        assert!(gamma_f64(-3.0).is_err());
+        assert!(digamma_real(&at(0.0), prec).is_err());
+        assert!(digamma_real(&at(-1.0), prec).is_err());
+        assert!(digamma_f64(-2.0).is_err());
+        assert!(lambertw_f64(-1.0).is_err());
+        assert!(lambertw_real(&at(-1.0), prec).is_err());
+        assert!(ei_real(&at(0.0), prec).is_err());
+        assert!(ci_real(&at(0.0), prec).is_err());
+        assert!(ci_f64(0.0).is_err());
+        // Branch point: W(-1/e) = -1.
+        assert!((lambertw_f64(-1.0 / std::f64::consts::E).unwrap() + 1.0).abs() < 1e-6);
+        assert!(
+            (lambertw_real(&at(-1.0 / std::f64::consts::E), prec)
+                .unwrap()
+                .to_f64_lossy()
+                + 1.0)
+                .abs()
+                < 1e-6
+        );
+        // Si(0) = 0 and erf saturates at +-1 for large arguments.
+        assert!((si_real(&at(0.0), prec).unwrap().to_f64_lossy()).abs() < 1e-12);
+        assert!((erf_real(&at(10.0), prec).unwrap().to_f64_lossy() - 1.0).abs() < 1e-12);
+        assert!((erf_real(&at(-10.0), prec).unwrap().to_f64_lossy() + 1.0).abs() < 1e-12);
     }
 
     #[test]
