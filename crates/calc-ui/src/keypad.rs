@@ -291,8 +291,8 @@ fn build_keypad() -> Vec<Vec<Key>> {
         ],
         vec![
             k("e^x", Exp, Normal, None, None),
-            k("=", Equals, Normal, None, None),
             k("π", Pi, Normal, None, None),
+            k("=", Equals, Normal, None, None),
             {
                 let mut key = k("'", Quote, Normal, Some(("\"", DoubleQuote)), None);
                 key.alpha = Some('A');
