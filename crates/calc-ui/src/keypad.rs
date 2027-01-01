@@ -270,7 +270,7 @@ fn build_keypad() -> Vec<Vec<Key>> {
             ),
             k("DEF", Define, Normal, None, None),
             k("real", Real, Normal, None, None),
-            k("=", Equals, Normal, None, None),
+            k("EEX", Eex, Normal, None, None),
             ka("EVAL", Eval, Normal, 'B'),
         ],
         vec![
@@ -290,7 +290,7 @@ fn build_keypad() -> Vec<Vec<Key>> {
             k("ABS", Abs, Normal, None, None),
         ],
         vec![
-            k("EEX", Eex, Normal, None, None),
+            k("=", Equals, Normal, None, None),
             k("e^x", Exp, Normal, None, None),
             k("π", Pi, Normal, None, None),
             {
