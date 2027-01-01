@@ -341,6 +341,37 @@ fn build_keypad() -> Vec<Vec<Key>> {
             k("SAVE", SaveKey, Normal, None, None),
         ],
     ];
+    // Alpha letters: assigned in alphabetical order starting at
+    // row 3, skipping ENTER, alpha, f, g, and ON. The alphabet
+    // runs out after 26 keys, so later keys have no alpha letter.
+    for row in rows.iter_mut() {
+        for key in row.iter_mut() {
+            key.alpha = None;
+        }
+    }
+    let mut next = b'A';
+    for row in rows.iter_mut().skip(2) {
+        for key in row.iter_mut() {
+            if matches!(
+                key.action,
+                KeyAction::Enter
+                    | KeyAction::Alpha
+                    | KeyAction::ShiftF
+                    | KeyAction::ShiftG
+                    | KeyAction::Power
+            ) {
+                continue;
+            }
+            if next > b'Z' {
+                break;
+            }
+            key.alpha = Some(next as char);
+            next += 1;
+        }
+        if next > b'Z' {
+            break;
+        }
+    }
     rows
 }
 
@@ -479,13 +510,26 @@ mod tests {
         assert!(!f_labels.is_empty() && !g_labels.is_empty());
         let mut letters: Vec<char> = alphas.into_iter().collect();
         letters.sort_unstable();
-        assert_eq!(
-            letters,
-            vec![
-                'A', 'B', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T',
-                'U', 'V', 'W'
-            ]
-        );
+        // A-Z in row order from row 3; the alphabet runs out
+        // before the last rows, so exactly 26 keys have letters.
+        assert_eq!(letters, ('A'..='Z').collect::<Vec<_>>());
+        // Spot-check the assignment order.
+        let find = |label: &str| {
+            keypad()
+                .iter()
+                .flatten()
+                .find(|k| k.label == label)
+                .unwrap_or_else(|| panic!("missing key {label}"))
+        };
+        assert_eq!(find("(").alpha, Some('A'));
+        assert_eq!(find("EVAL").alpha, Some('F'));
+        assert_eq!(find("sin").alpha, Some('G'));
+        assert_eq!(find("SWAP").alpha, Some('X'));
+        assert_eq!(find("+/-").alpha, Some('Y'));
+        assert_eq!(find("DEL").alpha, Some('Z'));
+        assert_eq!(find("CLEAR").alpha, None);
+        assert_eq!(find("7").alpha, None);
+        assert_eq!(find("GRAPH").alpha, None);
     }
 
     #[test]
@@ -531,7 +575,7 @@ mod tests {
         assert_eq!(quote.resolve(ShiftMode::None), Some(KeyAction::Quote));
         assert_eq!(quote.resolve(ShiftMode::F), Some(KeyAction::DoubleQuote));
         assert_eq!(quote.resolve(ShiftMode::G), None);
-        assert_eq!(quote.alpha, Some('A'));
+        assert_eq!(quote.alpha, Some('V'));
     }
 
     #[test]

@@ -114,9 +114,11 @@ in the TRIG soft menu (§3.1).
 `alpha` cycles **off → one-shot → locked → off**. In alpha mode,
 pressing a key with an alpha letter (shown on the key's right) types
 that letter instead of its normal action; one-shot turns off after
-one letter. Letters available: A, B, G, H, I, J, K, L, M, N, O, P,
-Q, R, S, T, U, V, W. Use alpha for variable names in STO/RCL and
-program/function definitions.
+one letter. Letters are assigned A–Z in row order starting at row 3
+(`(` is A, `)` is B, …), skipping ENTER, alpha, `f`, `g`, and ON.
+The alphabet runs out before the last rows, so CLEAR, DROP, the
+digit keys, and the bottom rows have no alpha letter. Use alpha for
+variable names in STO/RCL and program/function definitions.
 
 ### Soft menu
 
