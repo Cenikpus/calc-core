@@ -240,7 +240,7 @@ fn build_keypad() -> Vec<Vec<Key>> {
             k("HISTORY", HistoryKey, Normal, None, None),
             k("MODES", Modes, Normal, None, None),
             k("CONST", SoftMenuAction::Const.into(), Normal, None, None),
-            k(">", Cursor(CursorDir::Right), Normal, None, None),
+            k("", AppNoop(""), Normal, None, None),
         ],
         vec![
             k("MTH", SoftMenuAction::Trig.into(), Normal, None, None),
@@ -266,7 +266,7 @@ fn build_keypad() -> Vec<Vec<Key>> {
                 Some(("}", RBrace)),
             ),
             k("DEF", Define, Normal, None, None),
-            k("", AppNoop(""), Normal, None, None),
+            k(">", Cursor(CursorDir::Right), Normal, None, None),
             ka("STO", Store, Normal, 'N'),
             ka("EVAL", Eval, Normal, 'B'),
         ],
