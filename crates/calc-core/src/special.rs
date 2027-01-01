@@ -985,6 +985,255 @@ pub fn inv_norm_f64(p: f64) -> Result<f64, CalcError> {
     Ok(x)
 }
 
+// ---------- Bessel functions of the first and second kind ----------
+
+/// Hankel asymptotic coefficients P and Q for order `nu` at `x > 0`:
+/// P = Σ (-1)^k Π_{j≤k}(4ν²−(2j−1)²) / (k! (8x)^{2k}),
+/// Q = Σ (-1)^{k−1} Π_{j≤k}(4ν²−(2j−1)²) / (k! (8x)^{2k−1}).
+fn hankel_pq_f64(nu: f64, x: f64) -> (f64, f64) {
+    let mu = 4.0 * nu * nu;
+    let inv_8x = 1.0 / (8.0 * x);
+    let mut p = 1.0;
+    let mut q = 0.0;
+    let mut prod = 1.0;
+    let mut fact = 1.0;
+    for k in 1..=10 {
+        prod *= mu - ((2 * k - 1) as f64).powi(2);
+        fact *= k as f64;
+        p += if k % 2 == 1 { -1.0 } else { 1.0 } * prod / fact * inv_8x.powi(2 * k as i32);
+        q += if k % 2 == 1 { 1.0 } else { -1.0 } * prod / fact * inv_8x.powi((2 * k - 1) as i32);
+    }
+    (p, q)
+}
+
+fn bessel_j_f64(nu: f64, x: f64) -> f64 {
+    if x.abs() > 20.0 {
+        let (p, q) = hankel_pq_f64(nu, x.abs());
+        let chi = x.abs() - nu * std::f64::consts::FRAC_PI_2 - std::f64::consts::FRAC_PI_4;
+        let amp = (2.0 / (std::f64::consts::PI * x.abs())).sqrt();
+        let v = amp * (p * chi.cos() - q * chi.sin());
+        if x < 0.0 && nu == 1.0 {
+            -v
+        } else {
+            v
+        }
+    } else {
+        let half_x_sq = -(x * x / 4.0);
+        let mut term = if nu == 0.0 { 1.0 } else { x / 2.0 };
+        let mut sum = term;
+        for k in 1..1000 {
+            term *= half_x_sq / (k as f64 * (k as f64 + nu));
+            sum += term;
+            if term.abs() < sum.abs() * 1e-16 {
+                break;
+            }
+        }
+        sum
+    }
+}
+
+fn bessel_y_f64(nu: f64, x: f64) -> Result<f64, CalcError> {
+    if x <= 0.0 {
+        return Err(CalcError::DomainError(
+            "Bessel Y of non-positive argument".to_string(),
+        ));
+    }
+    if x > 20.0 {
+        let (p, q) = hankel_pq_f64(nu, x);
+        let chi = x - nu * std::f64::consts::FRAC_PI_2 - std::f64::consts::FRAC_PI_4;
+        let amp = (2.0 / (std::f64::consts::PI * x)).sqrt();
+        return Ok(amp * (p * chi.sin() + q * chi.cos()));
+    }
+    // Series with harmonic numbers; gamma is Euler's constant.
+    let gamma = std::f64::consts::EULER_GAMMA;
+    let log_term = (2.0 / std::f64::consts::PI) * ((x / 2.0).ln() + gamma);
+    let j = bessel_j_f64(nu, x);
+    if nu == 0.0 {
+        let mut sum = 0.0;
+        let mut term = 1.0; // (-1)^k (x^2/4)^k / (k!)^2
+        let mut harmonic = 0.0;
+        for k in 1..1000 {
+            harmonic += 1.0 / k as f64;
+            term *= -(x * x / 4.0) / (k as f64 * k as f64);
+            sum += harmonic * term;
+            if term.abs() < sum.abs() * 1e-16 && k > 2 {
+                break;
+            }
+        }
+        Ok(log_term * j - (2.0 / std::f64::consts::PI) * sum)
+    } else {
+        // Y1 = -Y0'(x), differentiated term-by-term from the Y0
+        // series: -(2/pi)(1/x) J0 + (2/pi)(ln(x/2)+gamma) J1
+        //       + (2/pi) * sum_{k>=1} (-1)^k H_k (x/2)^(2k-1)
+        //                        / ((k-1)! k!)
+        let j0 = bessel_j_f64(0.0, x);
+        let mut sum = 0.0;
+        let mut term = -x / 2.0; // k = 1 term, H_1 folded in
+        let mut harmonic = 1.0;
+        for k in 1..1000 {
+            sum += term;
+            let next_harmonic = harmonic + 1.0 / (k as f64 + 1.0);
+            term *= -(x * x / 4.0) * (next_harmonic / harmonic) / ((k as f64) * (k as f64 + 1.0));
+            harmonic = next_harmonic;
+            if term.abs() < sum.abs() * 1e-16 && k > 2 {
+                break;
+            }
+        }
+        Ok(log_term * j - (2.0 / std::f64::consts::PI) * j0 / x
+            + (2.0 / std::f64::consts::PI) * sum)
+    }
+}
+
+pub fn bessel_j0_f64(x: f64) -> f64 {
+    bessel_j_f64(0.0, x)
+}
+pub fn bessel_j1_f64(x: f64) -> f64 {
+    bessel_j_f64(1.0, x)
+}
+pub fn bessel_y0_f64(x: f64) -> Result<f64, CalcError> {
+    bessel_y_f64(0.0, x)
+}
+pub fn bessel_y1_f64(x: f64) -> Result<f64, CalcError> {
+    bessel_y_f64(1.0, x)
+}
+
+fn bessel_j_real(nu: i64, x: &Real, prec: Precision) -> Result<Real, CalcError> {
+    let xf = x.to_f64_lossy();
+    if xf.abs() > 20.0 {
+        let (p, q) = hankel_pq_f64(nu as f64, xf.abs());
+        let chi = xf.abs() - nu as f64 * std::f64::consts::FRAC_PI_2 - std::f64::consts::FRAC_PI_4;
+        let amp = Real::from_f64((2.0 / (std::f64::consts::PI * xf.abs())).sqrt(), prec)?;
+        let v = amp.mul(&Real::from_f64(p * chi.cos() - q * chi.sin(), prec)?, prec)?;
+        return Ok(if x.is_negative() && nu == 1 {
+            v.neg(prec)?
+        } else {
+            v
+        });
+    }
+    let half_x_sq = x
+        .mul(x, prec)?
+        .neg(prec)?
+        .div(&Real::from_integer(4, prec), prec)?;
+    let mut term = if nu == 0 {
+        Real::from_integer(1, prec)
+    } else {
+        x.div(&Real::from_integer(2, prec), prec)?
+    };
+    let mut sum = term.clone();
+    for k in 1..1000 {
+        let denom = Real::from_integer(k * (k + nu), prec);
+        term = term.mul(&half_x_sq, prec)?.div(&denom, prec)?;
+        sum = sum.add(&term, prec)?;
+        if term.to_f64_lossy().abs() < series_eps(prec) {
+            break;
+        }
+    }
+    Ok(sum)
+}
+
+fn bessel_y_real(nu: i64, x: &Real, prec: Precision) -> Result<Real, CalcError> {
+    if x.is_negative() || x.is_zero() {
+        return Err(CalcError::DomainError(
+            "Bessel Y of non-positive argument".to_string(),
+        ));
+    }
+    if x.to_f64_lossy() > 20.0 {
+        let (p, q) = hankel_pq_f64(nu as f64, x.to_f64_lossy());
+        let chi = x.to_f64_lossy()
+            - nu as f64 * std::f64::consts::FRAC_PI_2
+            - std::f64::consts::FRAC_PI_4;
+        let amp = Real::from_f64(
+            (2.0 / (std::f64::consts::PI * x.to_f64_lossy())).sqrt(),
+            prec,
+        )?;
+        return amp.mul(&Real::from_f64(p * chi.sin() + q * chi.cos(), prec)?, prec);
+    }
+    let two_pi = Real::from_integer(2, prec).mul(&pi_real(prec)?, prec)?;
+    let log_term = Real::from_integer(2, prec)
+        .div(&pi_real(prec)?, prec)?
+        .mul(
+            &x.div(&Real::from_integer(2, prec), prec)?
+                .ln(prec)?
+                .add(&euler_gamma_real(prec)?, prec)?,
+            prec,
+        )?;
+    let j = bessel_j_real(nu, x, prec)?;
+    if nu == 0 {
+        let mut sum = Real::from_integer(0, prec);
+        let mut term = Real::from_integer(1, prec);
+        let mut harmonic = Real::from_integer(0, prec);
+        for k in 1..1000 {
+            harmonic = harmonic.add(
+                &Real::from_integer(1, prec).div(&Real::from_integer(k, prec), prec)?,
+                prec,
+            )?;
+            term = term
+                .mul(
+                    &x.mul(x, prec)?
+                        .neg(prec)?
+                        .div(&Real::from_integer(4, prec), prec)?,
+                    prec,
+                )?
+                .div(&Real::from_integer(k * k, prec), prec)?;
+            sum = sum.add(&harmonic.mul(&term, prec)?, prec)?;
+            if term.to_f64_lossy().abs() < series_eps(prec) && k > 2 {
+                break;
+            }
+        }
+        return log_term.mul(&j, prec)?.sub(
+            &Real::from_integer(2, prec)
+                .div(&pi_real(prec)?, prec)?
+                .mul(&sum, prec)?,
+            prec,
+        );
+    }
+    // Y1 = -Y0'(x): -(2/pi)(1/x) J0 + (2/pi)(ln(x/2)+gamma) J1
+    //       + (2/pi) * sum_{k>=1} (-1)^k H_k (x/2)^(2k-1)
+    //                        / ((k-1)! k!)
+    let j0 = bessel_j_real(0, x, prec)?;
+    let mut sum = Real::from_integer(0, prec);
+    let mut term = x.div(&Real::from_integer(2, prec), prec)?.neg(prec)?;
+    let mut harmonic = Real::from_integer(1, prec); // H_1
+    for k in 1..1000 {
+        sum = sum.add(&term, prec)?;
+        let next_harmonic = harmonic.add(
+            &Real::from_integer(1, prec).div(&Real::from_integer(k + 1, prec), prec)?,
+            prec,
+        )?;
+        term = term
+            .mul(
+                &x.mul(x, prec)?
+                    .neg(prec)?
+                    .div(&Real::from_integer(4, prec), prec)?,
+                prec,
+            )?
+            .mul(&next_harmonic.div(&harmonic, prec)?, prec)?
+            .div(&Real::from_integer(k * (k + 1), prec), prec)?;
+        harmonic = next_harmonic;
+        if term.to_f64_lossy().abs() < series_eps(prec) && k > 2 {
+            break;
+        }
+    }
+    let two_over_pi = Real::from_integer(2, prec).div(&pi_real(prec)?, prec)?;
+    log_term
+        .mul(&j, prec)?
+        .sub(&two_over_pi.div(x, prec)?.mul(&j0, prec)?, prec)?
+        .add(&two_over_pi.mul(&sum, prec)?, prec)
+}
+
+pub fn bessel_j0_real(x: &Real, prec: Precision) -> Result<Real, CalcError> {
+    bessel_j_real(0, x, prec)
+}
+pub fn bessel_j1_real(x: &Real, prec: Precision) -> Result<Real, CalcError> {
+    bessel_j_real(1, x, prec)
+}
+pub fn bessel_y0_real(x: &Real, prec: Precision) -> Result<Real, CalcError> {
+    bessel_y_real(0, x, prec)
+}
+pub fn bessel_y1_real(x: &Real, prec: Precision) -> Result<Real, CalcError> {
+    bessel_y_real(1, x, prec)
+}
+
 // ---------- Gamma / digamma (Lanczos) ----------
 
 #[allow(clippy::excessive_precision)]
@@ -1140,6 +1389,17 @@ pub fn digamma_real(x: &Real, prec: Precision) -> Result<Real, CalcError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn probe_y1_paths() {
+        let prec = Precision::Digits(34);
+        let one = Real::from_integer(1, prec);
+        println!("y1_f64(1) = {}", bessel_y1_f64(1.0).unwrap());
+        println!("y1_real(1) = {}", bessel_y1_real(&one, prec).unwrap());
+        println!("y0_real(1) = {}", bessel_y0_real(&one, prec).unwrap());
+        println!("j0_real(1) = {}", bessel_j0_real(&one, prec).unwrap());
+        println!("j1_real(1) = {}", bessel_j1_real(&one, prec).unwrap());
+    }
 
     #[test]
     fn fresnel_large_argument_f64() {

@@ -596,7 +596,8 @@ pub fn eval_f64(
                 | "abs" | "floor" | "ceil" | "trunc" | "sign" | "ipart" | "fpart" | "lpn1"
                 | "asin" | "acos" | "atan" | "arcsec" | "arccsc" | "arccot" | "sinh" | "cosh"
                 | "tanh" | "asinh" | "acosh" | "atanh" | "erf" | "erfi" | "fresnels"
-                | "fresnelc" | "ei" | "ci" | "si" | "gamma" | "digamma" | "lambertw" => {
+                | "fresnelc" | "ei" | "ci" | "si" | "gamma" | "digamma" | "lambertw" | "j0"
+                | "j1" | "y0" | "y1" => {
                     if args.len() != 1 {
                         return Err(arity_error(name, 1, args.len()));
                     }
@@ -752,6 +753,10 @@ pub fn eval_f64(
                         "gamma" => crate::special::gamma_f64(arg)?,
                         "lambertw" => crate::special::lambertw_f64(arg)?,
                         "digamma" => crate::special::digamma_f64(arg)?,
+                        "j0" => crate::special::bessel_j0_f64(arg),
+                        "j1" => crate::special::bessel_j1_f64(arg),
+                        "y0" => crate::special::bessel_y0_f64(arg)?,
+                        "y1" => crate::special::bessel_y1_f64(arg)?,
                         _ => unreachable!(),
                     };
                     let result = if matches!(
@@ -2167,7 +2172,7 @@ fn eval_call(
         | "floor" | "ceil" | "trunc" | "sign" | "ipart" | "fpart" | "lpn1" | "asin" | "acos"
         | "atan" | "arcsec" | "arccsc" | "arccot" | "sinh" | "cosh" | "tanh" | "asinh"
         | "acosh" | "atanh" | "erf" | "erfi" | "fresnels" | "fresnelc" | "ei" | "ci" | "si"
-        | "gamma" | "digamma" | "lambertw" => {
+        | "gamma" | "digamma" | "lambertw" | "j0" | "j1" | "y0" | "y1" => {
             if args.len() != 1 {
                 return Err(arity_error(name, 1, args.len()));
             }
@@ -2183,6 +2188,10 @@ fn eval_call(
                     | "gamma"
                     | "digamma"
                     | "lambertw"
+                    | "j0"
+                    | "j1"
+                    | "y0"
+                    | "y1"
             ) {
                 let arg =
                     value_to_real(&eval_inner(&args[0], env, ctx, depth + 1, bindings)?, ctx)?;
@@ -2197,6 +2206,10 @@ fn eval_call(
                     "gamma" => crate::special::gamma_real(&arg, ctx.precision)?,
                     "digamma" => crate::special::digamma_real(&arg, ctx.precision)?,
                     "lambertw" => crate::special::lambertw_real(&arg, ctx.precision)?,
+                    "j0" => crate::special::bessel_j0_real(&arg, ctx.precision)?,
+                    "j1" => crate::special::bessel_j1_real(&arg, ctx.precision)?,
+                    "y0" => crate::special::bessel_y0_real(&arg, ctx.precision)?,
+                    "y1" => crate::special::bessel_y1_real(&arg, ctx.precision)?,
                     _ => unreachable!(),
                 };
                 return Ok(Value::Real(result));
@@ -3397,6 +3410,47 @@ mod tests {
         );
         assert!(
             (eval_f64(&parse("round(-2.5)").unwrap(), &b, AngleMode::Radians).unwrap() + 3.0).abs()
+                < 1e-12
+        );
+    }
+
+    #[test]
+    fn bessel_functions() {
+        let close = |s: &str, expected: f64| {
+            let v = eval_str(s, &Env::new(), &ctx()).unwrap();
+            let f = match v {
+                Value::Real(r) => r.to_f64_lossy(),
+                other => panic!("expected Real, got {other:?}"),
+            };
+            assert!(
+                (f - expected).abs() < 1e-9,
+                "{s} = {f}, expected {expected}"
+            );
+        };
+        close("j0(0)", 1.0);
+        close("j1(0)", 0.0);
+        close("j0(1)", 0.7651976865579666);
+        close("j1(1)", 0.4400505857449335);
+        close("y0(1)", 0.08825696421567697);
+        close("y1(1)", -0.78121282130129);
+        close("j0(10)", -0.2459357644513483);
+        close("j1(10)", 0.04347274616886144);
+        close("y0(10)", 0.0556711672835994);
+        close("y1(10)", 0.2490154242069539);
+        assert!(eval_str("y0(0)", &Env::new(), &ctx()).is_err());
+        assert!(eval_str("y1(-1)", &Env::new(), &ctx()).is_err());
+        // f64 path agrees.
+        let b = HashMap::new();
+        assert!(
+            (eval_f64(&parse("j0(1)").unwrap(), &b, AngleMode::Radians).unwrap()
+                - 0.7651976865579666)
+                .abs()
+                < 1e-12
+        );
+        assert!(
+            (eval_f64(&parse("y1(1)").unwrap(), &b, AngleMode::Radians).unwrap()
+                + 0.7812128213002889)
+                .abs()
                 < 1e-12
         );
     }

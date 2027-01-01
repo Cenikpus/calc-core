@@ -226,6 +226,7 @@ Other math:
 | `normpdf(x)`, `normpdf(x, mu, sigma)`, `normcdf(x)`, `normcdf(x, mu, sigma)`, `invNorm(p)`, `invNorm(p, mu, sigma)` | normal density / CDF / inverse CDF |
 | `binomcdf(n, p, x)`, `poissoncdf(lambda, x)`, `geometpdf(p, k)`, `geometcdf(p, k)`, `expcdf(lambda, x)`, `invExp(p, lambda)` | binomial, Poisson, geometric, exponential distributions |
 | `tcdf(x, df)`, `invT(p, df)`, `chi2cdf(x, df)`, `invChi2(p, df)` | Student's t and chi-square distributions |
+| `j0(x)`, `j1(x)`, `y0(x)`, `y1(x)` | Bessel functions of the first and second kind (Y of non-positive argument is an error) |
 | `complex(a, b)`, `re(z)`, `im(z)`, `conj(z)` | complex numbers |
 | `convert(amount, "from", "to")` | unit conversion, e.g. `convert(1, "km", "m")` → `1000` |
 
