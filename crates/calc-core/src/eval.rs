@@ -2449,7 +2449,8 @@ fn eval_call(
         | "mean" | "variance" | "stddev" | "median" | "sum" | "product" | "normpdf" | "normcdf"
         | "invNorm" | "binompmf" | "binomcdf" | "poissonpmf" | "poissoncdf" | "geometpdf"
         | "geometcdf" | "expcdf" | "invExp" | "tcdf" | "invT" | "chi2cdf" | "invChi2" | "gcd"
-        | "lcm" | "factorial" | "prime" | "pfact" | "fnInt" | "nDeriv" | "fMin" | "fMax" => {
+        | "lcm" | "factorial" | "prime" | "pfact" | "fnInt" | "nDeriv" | "fMin" | "fMax"
+        | "identity" | "dim" | "row" | "col" | "eigenvalues" => {
             eval_extended_builtin(name, args, env, ctx, depth, bindings)
         }
         _ => {
@@ -3087,6 +3088,95 @@ fn eval_extended_builtin(
                 }
             }
         }
+        "identity" => {
+            let v = eval_args(1)?;
+            let n = value_as_integer(&v[0])?;
+            if !(0..=100).contains(&n) {
+                return Err(CalcError::DomainError(
+                    "identity requires 0 <= n <= 100".to_string(),
+                ));
+            }
+            let one = Rational::from_i64(1, 1).unwrap();
+            let zero = Rational::from_i64(0, 1).unwrap();
+            let rows = (0..n)
+                .map(|i| {
+                    (0..n)
+                        .map(|j| Value::Rational(if i == j { one.clone() } else { zero.clone() }))
+                        .collect()
+                })
+                .collect();
+            Ok(Value::Matrix(rows))
+        }
+        "dim" => {
+            let v = eval_args(1)?;
+            match &v[0] {
+                Value::Matrix(rows) => Ok(Value::Matrix(vec![vec![
+                    Value::Rational(Rational::from_i64(rows.len() as i64, 1)?),
+                    Value::Rational(Rational::from_i64(
+                        rows.first().map_or(0, Vec::len) as i64,
+                        1,
+                    )?),
+                ]])),
+                _ => Err(CalcError::DomainError("dim expects a matrix".to_string())),
+            }
+        }
+        "row" | "col" => {
+            let v = eval_args(2)?;
+            let rows = match &v[0] {
+                Value::Matrix(rows) => rows,
+                _ => {
+                    return Err(CalcError::DomainError(
+                        "row/col expects a matrix".to_string(),
+                    ))
+                }
+            };
+            let index = value_as_integer(&v[1])?;
+            if name == "row" {
+                if !(1..=rows.len() as i64).contains(&index) {
+                    return Err(CalcError::DomainError("row index out of range".to_string()));
+                }
+                Ok(Value::Matrix(vec![rows[(index - 1) as usize].clone()]))
+            } else {
+                let width = rows.first().map_or(0, Vec::len) as i64;
+                if !(1..=width).contains(&index) {
+                    return Err(CalcError::DomainError(
+                        "column index out of range".to_string(),
+                    ));
+                }
+                Ok(Value::Matrix(vec![rows
+                    .iter()
+                    .map(|row| row[(index - 1) as usize].clone())
+                    .collect()]))
+            }
+        }
+        "eigenvalues" => {
+            let v = eval_args(1)?;
+            let reals = match &v[0] {
+                Value::Matrix(rows) => matrix_to_reals(rows, ctx)?,
+                _ => {
+                    return Err(CalcError::DomainError(
+                        "eigenvalues expects a matrix".to_string(),
+                    ))
+                }
+            };
+            let f64s: Vec<Vec<f64>> = reals
+                .iter()
+                .map(|row| row.iter().map(|r| r.to_f64_lossy()).collect())
+                .collect();
+            let values = crate::cas::eigenvalues(&f64s)?;
+            let mut row = Vec::with_capacity(values.len());
+            for c in &values {
+                if c.im == 0.0 {
+                    row.push(Value::Real(Real::from_f64(c.re, ctx.precision)?));
+                } else {
+                    row.push(Value::Complex(
+                        Real::from_f64(c.re, ctx.precision)?,
+                        Real::from_f64(c.im, ctx.precision)?,
+                    ));
+                }
+            }
+            Ok(Value::Matrix(vec![row]))
+        }
         "pfact" => {
             let v = eval_args(1)?;
             let n = value_as_integer(&v[0])?;
@@ -3524,6 +3614,65 @@ mod tests {
             (eval_f64(&parse("round(-2.5)").unwrap(), &b, AngleMode::Radians).unwrap() + 3.0).abs()
                 < 1e-12
         );
+    }
+
+    #[test]
+    fn matrix_extras() {
+        assert_eq!(
+            eval_str("identity(2)", &Env::new(), &ctx())
+                .unwrap()
+                .to_string(),
+            "[[1, 0], [0, 1]]"
+        );
+        assert_eq!(
+            eval_str("identity(0)", &Env::new(), &ctx())
+                .unwrap()
+                .to_string(),
+            "[]"
+        );
+        assert!(eval_str("identity(-1)", &Env::new(), &ctx()).is_err());
+        assert_eq!(
+            eval_str("dim([[1, 2], [3, 4]])", &Env::new(), &ctx())
+                .unwrap()
+                .to_string(),
+            "[[2, 2]]"
+        );
+        assert_eq!(
+            eval_str("row([[1, 2], [3, 4]], 2)", &Env::new(), &ctx())
+                .unwrap()
+                .to_string(),
+            "[[3, 4]]"
+        );
+        assert_eq!(
+            eval_str("col([[1, 2], [3, 4]], 1)", &Env::new(), &ctx())
+                .unwrap()
+                .to_string(),
+            "[[1, 3]]"
+        );
+        assert!(eval_str("row([[1, 2], [3, 4]], 3)", &Env::new(), &ctx()).is_err());
+        assert!(eval_str("col([[1, 2], [3, 4]], 0)", &Env::new(), &ctx()).is_err());
+        // Diagonal matrix: eigenvalues are the diagonal entries.
+        let v = eval_str("eigenvalues([[2, 0], [0, 3]])", &Env::new(), &ctx()).unwrap();
+        match v {
+            Value::Matrix(rows) => {
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].len(), 2);
+                let mut vals: Vec<f64> = rows[0]
+                    .iter()
+                    .map(|cell| match cell {
+                        Value::Real(r) => r.to_f64_lossy(),
+                        Value::Rational(r) => r.to_real(Precision::Double).to_f64_lossy(),
+                        Value::Complex(re, _) => re.to_f64_lossy(),
+                        other => panic!("expected numeric eigenvalue, got {other:?}"),
+                    })
+                    .collect();
+                vals.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                assert!((vals[0] - 2.0).abs() < 1e-9, "vals = {vals:?}");
+                assert!((vals[1] - 3.0).abs() < 1e-9, "vals = {vals:?}");
+            }
+            other => panic!("expected Matrix, got {other:?}"),
+        }
+        assert!(eval_str("eigenvalues([[1, 2, 3], [4, 5, 6]])", &Env::new(), &ctx()).is_err());
     }
 
     #[test]

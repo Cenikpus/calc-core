@@ -231,7 +231,7 @@ Other math:
 | `complex(a, b)`, `re(z)`, `im(z)`, `conj(z)` | complex numbers |
 | `convert(amount, "from", "to")` | unit conversion, e.g. `convert(1, "km", "m")` → `1000` |
 
-Matrices (see §7.1): `det`, `inv`, `transpose`, `trace`.
+Matrices (see §7.1): `det`, `inv`, `transpose`, `trace`, `identity`, `dim`, `row`, `col`, `eigenvalues`.
 
 The LOG key inserts `log10(` and its `f` shift inserts `ln(`; type
 `log` for the natural log (or `log(x, base)` for another base).

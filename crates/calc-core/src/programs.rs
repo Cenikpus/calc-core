@@ -214,12 +214,12 @@ fn builtin_arity(name: &str) -> Option<usize> {
         | "lambertw" => 1,
         // Unary extended builtins.
         "re" | "im" | "conj" | "det" | "inv" | "transpose" | "trace" | "factorial" | "prime"
-        | "pfact" | "normpdf" | "normcdf" | "invNorm" => 1,
+        | "pfact" | "normpdf" | "normcdf" | "invNorm" | "identity" | "dim" | "eigenvalues" => 1,
         // Binary extended builtins.
         "complex" | "gcd" | "lcm" | "binompmf" | "poissonpmf" | "remainder" | "mod" | "root"
         | "percent" | "pctchg" | "npr" | "ncr" | "perm" | "comb" | "randInt" | "randNorm"
         | "randBinom" | "binomcdf" | "poissoncdf" | "geometpdf" | "geometcdf" | "expcdf"
-        | "invExp" | "tcdf" | "invT" | "chi2cdf" | "invChi2" => 2,
+        | "invExp" | "tcdf" | "invT" | "chi2cdf" | "invChi2" | "row" | "col" => 2,
         "rand" => 0,
         // convert(value, from-unit Text, to-unit Text).
         "convert" => 3,
