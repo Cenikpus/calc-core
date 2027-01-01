@@ -3453,6 +3453,24 @@ mod tests {
     }
 
     #[test]
+    fn convert_yard_and_calorie_factors() {
+        // 1 yd = 0.9144 m exactly; 400 m = 500000/1143 yd.
+        assert_eq!(
+            rational_str(eval_str(r#"convert(400, "m", "yd")"#, &Env::new(), &ctx()).unwrap()),
+            "500000/1143"
+        );
+        assert_eq!(
+            rational_str(eval_str(r#"convert(1, "yd", "m")"#, &Env::new(), &ctx()).unwrap()),
+            "1143/1250"
+        );
+        // Thermochemical calorie: 1 cal = 4.184 J exactly.
+        assert_eq!(
+            rational_str(eval_str(r#"convert(1, "cal", "J")"#, &Env::new(), &ctx()).unwrap()),
+            "523/125"
+        );
+    }
+
+    #[test]
     fn convert_temperature_is_exact() {
         // 25 C = 298.15 K exactly (5963/20), not 298.149999...
         assert_eq!(

@@ -20,7 +20,7 @@ pub fn base_info(name: &str) -> Option<(&'static str, &'static str, Rational, bo
         "km" => ("length", "m", r(1000, 1)?, false),
         "in" => ("length", "m", r(127, 5000)?, false),
         "ft" => ("length", "m", r(381, 1250)?, false),
-        "yd" => ("length", "m", r(914, 3125)?, false),
+        "yd" => ("length", "m", r(1143, 1250)?, false),
         "mi" => ("length", "m", r(201_168, 125)?, false),
         // Mass, base kilogram.
         "mg" => ("mass", "kg", r(1, 1_000_000)?, false),
@@ -38,7 +38,7 @@ pub fn base_info(name: &str) -> Option<(&'static str, &'static str, Rational, bo
         // Energy, base joule.
         "J" => ("energy", "J", r(1, 1)?, false),
         "kJ" => ("energy", "J", r(1000, 1)?, false),
-        "cal" => ("energy", "J", r(527, 125)?, false),
+        "cal" => ("energy", "J", r(523, 125)?, false),
         "kcal" => ("energy", "J", r(4184, 1)?, false),
         "Wh" => ("energy", "J", r(3600, 1)?, false),
         // Volume, base litre. US customary units are exact by
@@ -240,7 +240,7 @@ mod tests {
 
     #[test]
     fn base_info_conversion_factors() {
-        assert_eq!(factor("yd"), Rational::from_i64(914, 3125).unwrap());
+        assert_eq!(factor("yd"), Rational::from_i64(1143, 1250).unwrap());
         assert_eq!(factor("Wh"), Rational::from_i64(3600, 1).unwrap());
         assert_eq!(factor("kcal"), Rational::from_i64(4184, 1).unwrap());
         assert_eq!(factor("mL"), Rational::from_i64(1, 1000).unwrap());
@@ -260,7 +260,7 @@ mod tests {
             factor("lb"),
             Rational::from_i64(45_359_237, 100_000_000).unwrap()
         );
-        assert_eq!(factor("cal"), Rational::from_i64(527, 125).unwrap());
+        assert_eq!(factor("cal"), Rational::from_i64(523, 125).unwrap());
         assert_eq!(factor("m"), Rational::from_i64(1, 1).unwrap());
         assert_eq!(factor("kg"), Rational::from_i64(1, 1).unwrap());
         assert!(base_info("foo").is_none());
