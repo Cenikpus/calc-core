@@ -835,10 +835,10 @@ mod tests {
 
     #[test]
     fn program_convert_builtin() {
-        // 1 yd = 914/3125 m exactly (0.9144).
+        // 1 yd = 1143/1250 m exactly (0.9144).
         let calc = run(r#"p: 1 "yd" "m" convert"#);
         match calc.stack.last().unwrap() {
-            Value::Rational(r) => assert_eq!(r.to_string(), "914/3125"),
+            Value::Rational(r) => assert_eq!(r.to_string(), "1143/1250"),
             other => panic!("expected Rational, got {other:?}"),
         }
         // 25 C = 5963/20 K exactly.

@@ -3391,7 +3391,7 @@ mod tests {
         // old f64-only table.
         assert_eq!(
             rational_str(eval_str(r#"convert(1, "yd", "m")"#, &Env::new(), &ctx()).unwrap()),
-            "914/3125"
+            "1143/1250"
         );
         assert_eq!(
             rational_str(eval_str(r#"convert(1, "Wh", "J")"#, &Env::new(), &ctx()).unwrap()),
