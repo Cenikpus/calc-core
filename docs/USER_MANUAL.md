@@ -231,6 +231,9 @@ Other math:
 | `npv(rate, cf0, cf1, …)`, `irr(cf0, cf1, …)` | net present value / internal rate of return (rate as a decimal) |
 | `pmt(principal, rate, n)`, `fv(principal, rate, n)`, `pv(payment, rate, n)` | level payment, lump-sum future value, annuity present value |
 | `dms(d, m, s)`, `todms(x)` | decimal degrees from degrees/minutes/seconds; `D°MM'SS"` text |
+| `list(...)`, `length`, `get`, `put`, `append`, `concat`, `sort`, `reverse`, `seq("expr", a, b, step)` | one-dimensional lists `{1, 2, 3}` (1-based indexing); `sum`/`mean`/`min`/`max`/… accept a single list |
+| `linreg`, `quadreg`, `expreg`, `lnreg`, `logreg`, `powreg` | regressions on two lists, returning a single-row matrix of coefficients (plus `r`, `r²` for `linreg`) |
+| `ztest(mu0, sigma, xs)`, `ttest(mu0, xs)`, `chisqtest(observed, expected)` | hypothesis tests returning `[statistic, p-value]` (plus `df` for `ttest`/`chisqtest`) |
 | `tobase(n, base)`, `frombase(text, base)` | integer ↔ digit string, bases 2–36 |
 | `band`, `bor`, `bxor`, `bnot`, `shl`, `shr` | bitwise operations on integers (shifts 0–63) |
 | `complex(a, b)`, `re(z)`, `im(z)`, `conj(z)` | complex numbers |

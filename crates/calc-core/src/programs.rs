@@ -216,13 +216,15 @@ fn builtin_arity(name: &str) -> Option<usize> {
         "re" | "im" | "conj" | "det" | "inv" | "transpose" | "trace" | "factorial" | "prime"
         | "pfact" | "normpdf" | "normcdf" | "invNorm" | "identity" | "dim" | "eigenvalues"
         | "bnot" | "todms" | "length" | "sort" | "reverse" => 1,
+        "ztest" => 3,
         // Binary extended builtins.
         "complex" | "gcd" | "lcm" | "binompmf" | "poissonpmf" | "remainder" | "mod" | "root"
         | "percent" | "pctchg" | "npr" | "ncr" | "perm" | "comb" | "randInt" | "randNorm"
         | "randBinom" | "binomcdf" | "poissoncdf" | "geometpdf" | "geometcdf" | "expcdf"
         | "invExp" | "tcdf" | "invT" | "chi2cdf" | "invChi2" | "row" | "col" | "pmt" | "fv"
         | "pv" | "dms" | "tobase" | "frombase" | "band" | "bor" | "bxor" | "shl" | "shr"
-        | "get" | "append" | "concat" => 2,
+        | "get" | "append" | "concat" | "linreg" | "quadreg" | "expreg" | "lnreg" | "logreg"
+        | "powreg" | "ttest" | "chisqtest" => 2,
         "rand" => 0,
         "put" => 3,
         // convert(value, from-unit Text, to-unit Text).

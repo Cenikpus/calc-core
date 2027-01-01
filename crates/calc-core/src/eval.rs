@@ -1900,6 +1900,96 @@ fn golden_extremum(
     f(0.5 * (a + b))
 }
 
+/// Numeric elements of a `List` value, for regressions and tests.
+fn list_numbers(value: &Value, ctx: &Context) -> Result<Vec<f64>, CalcError> {
+    match value {
+        Value::List(items) => items
+            .iter()
+            .map(|item| value_to_real(item, ctx).map(|r| r.to_f64_lossy()))
+            .collect(),
+        _ => Err(CalcError::DomainError("expected a list".to_string())),
+    }
+}
+
+/// Least-squares line through `(xs, ys)`; returns `(slope, intercept)`.
+fn least_squares_line(xs: &[f64], ys: &[f64]) -> Result<(f64, f64), CalcError> {
+    let n = xs.len() as f64;
+    let mean_x = xs.iter().sum::<f64>() / n;
+    let mean_y = ys.iter().sum::<f64>() / n;
+    let mut sxy = 0.0;
+    let mut sxx = 0.0;
+    for (x, y) in xs.iter().zip(ys) {
+        sxy += (x - mean_x) * (y - mean_y);
+        sxx += (x - mean_x) * (x - mean_x);
+    }
+    if sxx == 0.0 {
+        return Err(CalcError::DomainError(
+            "regression requires varying x values".to_string(),
+        ));
+    }
+    let slope = sxy / sxx;
+    Ok((slope, mean_y - slope * mean_x))
+}
+
+/// Pearson correlation coefficient and its square.
+fn correlation(xs: &[f64], ys: &[f64]) -> Result<(f64, f64), CalcError> {
+    let n = xs.len() as f64;
+    let mean_x = xs.iter().sum::<f64>() / n;
+    let mean_y = ys.iter().sum::<f64>() / n;
+    let mut sxy = 0.0;
+    let mut sxx = 0.0;
+    let mut syy = 0.0;
+    for (x, y) in xs.iter().zip(ys) {
+        sxy += (x - mean_x) * (y - mean_y);
+        sxx += (x - mean_x) * (x - mean_x);
+        syy += (y - mean_y) * (y - mean_y);
+    }
+    if sxx == 0.0 || syy == 0.0 {
+        return Err(CalcError::DomainError(
+            "correlation requires varying x and y values".to_string(),
+        ));
+    }
+    let r = sxy / (sxx * syy).sqrt();
+    Ok((r, r * r))
+}
+
+/// Solve a small dense linear system by Gaussian elimination with
+/// partial pivoting.
+fn solve_linear_system(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Result<Vec<f64>, CalcError> {
+    let n = b.len();
+    for col in 0..n {
+        let pivot = (col..n)
+            .max_by(|&r1, &r2| a[r1][col].abs().partial_cmp(&a[r2][col].abs()).unwrap())
+            .ok_or_else(|| CalcError::DomainError("singular system".to_string()))?;
+        if a[pivot][col] == 0.0 {
+            return Err(CalcError::DomainError("singular system".to_string()));
+        }
+        a.swap(col, pivot);
+        b.swap(col, pivot);
+        for row in (col + 1)..n {
+            let factor = a[row][col] / a[col][col];
+            for j in col..n {
+                a[row][j] -= factor * a[col][j];
+            }
+            b[row] -= factor * b[col];
+        }
+    }
+    let mut x = vec![0.0; n];
+    for i in (0..n).rev() {
+        let mut sum = b[i];
+        for j in (i + 1)..n {
+            sum -= a[i][j] * x[j];
+        }
+        x[i] = sum / a[i][i];
+    }
+    Ok(x)
+}
+
+/// Standard normal CDF in `f64`.
+fn normal_cdf_f64(x: f64) -> f64 {
+    0.5 * (1.0 + crate::special::erf_f64(x / std::f64::consts::SQRT_2))
+}
+
 /// The `places` argument of `round(x, n)`: an integer value.
 fn round_places(value: &Value) -> Result<i64, CalcError> {
     match value {
@@ -2476,7 +2566,10 @@ fn eval_call(
         | "identity" | "dim" | "row" | "col" | "eigenvalues" | "npv" | "irr" | "pmt" | "fv"
         | "pv" | "dms" | "todms" | "tobase" | "frombase" | "band" | "bor" | "bxor" | "bnot"
         | "shl" | "shr" | "list" | "length" | "get" | "put" | "append" | "concat" | "sort"
-        | "reverse" | "seq" => eval_extended_builtin(name, args, env, ctx, depth, bindings),
+        | "reverse" | "seq" | "linreg" | "quadreg" | "expreg" | "lnreg" | "logreg" | "powreg"
+        | "ztest" | "ttest" | "chisqtest" => {
+            eval_extended_builtin(name, args, env, ctx, depth, bindings)
+        }
         _ => {
             let func = match env.lookup_function(name) {
                 Some(func) => func.clone(),
@@ -3459,6 +3552,148 @@ fn eval_extended_builtin(
             }
             Ok(Value::List(items))
         }
+        "linreg" | "quadreg" | "expreg" | "lnreg" | "logreg" | "powreg" => {
+            let v = eval_args(2)?;
+            let xs = list_numbers(&v[0], ctx)?;
+            let ys = list_numbers(&v[1], ctx)?;
+            if xs.len() != ys.len() || xs.len() < 2 {
+                return Err(CalcError::DomainError(
+                    "regression requires two lists of equal length >= 2".to_string(),
+                ));
+            }
+            let result: Vec<f64> = match name {
+                "linreg" => {
+                    let (slope, intercept) = least_squares_line(&xs, &ys)?;
+                    let (r, r2) = correlation(&xs, &ys)?;
+                    vec![slope, intercept, r, r2]
+                }
+                "quadreg" => {
+                    if xs.len() < 3 {
+                        return Err(CalcError::DomainError(
+                            "quadreg requires at least 3 points".to_string(),
+                        ));
+                    }
+                    let mut a = vec![vec![0.0; 3]; 3];
+                    let mut b = vec![0.0; 3];
+                    for (x, y) in xs.iter().zip(&ys) {
+                        let powers = [x * x, *x, 1.0];
+                        for i in 0..3 {
+                            for j in 0..3 {
+                                a[i][j] += powers[i] * powers[j];
+                            }
+                            b[i] += powers[i] * y;
+                        }
+                    }
+                    solve_linear_system(a, b)?
+                }
+                "expreg" => {
+                    if ys.iter().any(|y| *y <= 0.0) {
+                        return Err(CalcError::DomainError(
+                            "expreg requires positive y values".to_string(),
+                        ));
+                    }
+                    let ly: Vec<f64> = ys.iter().map(|y| y.ln()).collect();
+                    let (_, intercept, slope, _) = {
+                        let (slope, intercept) = least_squares_line(&xs, &ly)?;
+                        (slope, intercept, slope, 0.0)
+                    };
+                    vec![intercept.exp(), slope.exp()]
+                }
+                "lnreg" | "logreg" => {
+                    if xs.iter().any(|x| *x <= 0.0) {
+                        return Err(CalcError::DomainError(
+                            "lnreg/logreg require positive x values".to_string(),
+                        ));
+                    }
+                    let lx: Vec<f64> = if name == "lnreg" {
+                        xs.iter().map(|x| x.ln()).collect()
+                    } else {
+                        xs.iter().map(|x| x.log10()).collect()
+                    };
+                    let (slope, intercept) = least_squares_line(&lx, &ys)?;
+                    vec![intercept, slope]
+                }
+                _ => {
+                    // powreg: ln y = ln a + b ln x.
+                    if xs.iter().any(|x| *x <= 0.0) || ys.iter().any(|y| *y <= 0.0) {
+                        return Err(CalcError::DomainError(
+                            "powreg requires positive x and y values".to_string(),
+                        ));
+                    }
+                    let lx: Vec<f64> = xs.iter().map(|x| x.ln()).collect();
+                    let ly: Vec<f64> = ys.iter().map(|y| y.ln()).collect();
+                    let (slope, intercept) = least_squares_line(&lx, &ly)?;
+                    vec![intercept.exp(), slope]
+                }
+            };
+            let mut row = Vec::with_capacity(result.len());
+            for r in &result {
+                row.push(Value::Real(Real::from_f64(*r, ctx.precision)?));
+            }
+            Ok(Value::Matrix(vec![row]))
+        }
+        "ztest" | "ttest" => {
+            let v = eval_args(if name == "ztest" { 3 } else { 2 })?;
+            let mu0 = value_as_f64(&v[0])?;
+            let xs = list_numbers(&v[if name == "ztest" { 2 } else { 1 }], ctx)?;
+            if xs.len() < 2 {
+                return Err(CalcError::DomainError(
+                    "hypothesis test requires at least 2 observations".to_string(),
+                ));
+            }
+            let mean = xs.iter().sum::<f64>() / xs.len() as f64;
+            if name == "ztest" {
+                let sigma = value_as_f64(&v[1])?;
+                if !(sigma > 0.0) {
+                    return Err(CalcError::DomainError(
+                        "ztest requires sigma > 0".to_string(),
+                    ));
+                }
+                let z = (mean - mu0) / (sigma / (xs.len() as f64).sqrt());
+                let p = 2.0 * (1.0 - normal_cdf_f64(z.abs()));
+                Ok(Value::Matrix(vec![vec![
+                    Value::Real(Real::from_f64(z, ctx.precision)?),
+                    Value::Real(Real::from_f64(p, ctx.precision)?),
+                ]]))
+            } else {
+                let var =
+                    xs.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / (xs.len() - 1) as f64;
+                let df = (xs.len() - 1) as f64;
+                let t = (mean - mu0) / ((var / xs.len() as f64).sqrt());
+                let p = 2.0 * (1.0 - t_cdf_f64(t.abs(), df)?);
+                Ok(Value::Matrix(vec![vec![
+                    Value::Real(Real::from_f64(t, ctx.precision)?),
+                    Value::Real(Real::from_f64(p, ctx.precision)?),
+                    Value::Real(Real::from_f64(df, ctx.precision)?),
+                ]]))
+            }
+        }
+        "chisqtest" => {
+            let v = eval_args(2)?;
+            let observed = list_numbers(&v[0], ctx)?;
+            let expected = list_numbers(&v[1], ctx)?;
+            if observed.len() != expected.len() || observed.len() < 2 {
+                return Err(CalcError::DomainError(
+                    "chisqtest requires two lists of equal length >= 2".to_string(),
+                ));
+            }
+            let mut chi2 = 0.0;
+            for (o, e) in observed.iter().zip(&expected) {
+                if *e <= 0.0 {
+                    return Err(CalcError::DomainError(
+                        "chisqtest requires positive expected values".to_string(),
+                    ));
+                }
+                chi2 += (o - e).powi(2) / e;
+            }
+            let df = (observed.len() - 1) as f64;
+            let p = 1.0 - crate::special::incomplete_gamma_p(df / 2.0, chi2 / 2.0)?;
+            Ok(Value::Matrix(vec![vec![
+                Value::Real(Real::from_f64(chi2, ctx.precision)?),
+                Value::Real(Real::from_f64(p, ctx.precision)?),
+                Value::Real(Real::from_f64(df, ctx.precision)?),
+            ]]))
+        }
         "identity" => {
             let v = eval_args(1)?;
             let n = value_as_integer(&v[0])?;
@@ -3985,6 +4220,70 @@ mod tests {
             (eval_f64(&parse("round(-2.5)").unwrap(), &b, AngleMode::Radians).unwrap() + 3.0).abs()
                 < 1e-12
         );
+    }
+
+    #[test]
+    fn regressions_and_hypothesis_tests() {
+        let matrix_row = |s: &str| -> Vec<f64> {
+            match eval_str(s, &Env::new(), &ctx()).unwrap() {
+                Value::Matrix(rows) => rows[0]
+                    .iter()
+                    .map(|cell| match cell {
+                        Value::Real(r) => r.to_f64_lossy(),
+                        Value::Rational(r) => r.to_real(Precision::Double).to_f64_lossy(),
+                        other => panic!("expected numeric, got {other:?}"),
+                    })
+                    .collect(),
+                other => panic!("expected Matrix, got {other:?}"),
+            }
+        };
+        let close = |got: &[f64], expected: &[f64]| {
+            assert_eq!(got.len(), expected.len(), "got {got:?}");
+            for (g, e) in got.iter().zip(expected) {
+                assert!((g - e).abs() < 1e-9, "got {got:?}, expected {expected:?}");
+            }
+        };
+        close(
+            &matrix_row("linreg(list(1, 2, 3), list(2, 4, 6))"),
+            &[2.0, 0.0, 1.0, 1.0],
+        );
+        close(
+            &matrix_row("quadreg(list(0, 1, 2), list(1, 2, 5))"),
+            &[1.0, 0.0, 1.0],
+        );
+        close(
+            &matrix_row("expreg(list(0, 1, 2), list(2, 4, 8))"),
+            &[2.0, 2.0],
+        );
+        close(
+            &matrix_row("lnreg(list(1, 2, 4), list(1, 2, 3))"),
+            &[1.0, 1.4426950408889634],
+        );
+        close(
+            &matrix_row("logreg(list(1, 10, 100), list(0, 1, 2))"),
+            &[0.0, 1.0],
+        );
+        close(
+            &matrix_row("powreg(list(1, 2, 4), list(1, 4, 16))"),
+            &[1.0, 2.0],
+        );
+        // ztest: sample mean 1/15, sigma 1, n 3 -> z = 0.11547.
+        let z = matrix_row("ztest(0, 1, list(0.1, -0.1, 0.2))");
+        assert_eq!(z.len(), 2);
+        assert!((z[0] - 0.11547005383792514).abs() < 1e-9, "z = {z:?}");
+        assert!((z[1] - 0.9081).abs() < 1e-3, "p = {z:?}");
+        // ttest: mean 2.5, df 3.
+        let t = matrix_row("ttest(0, list(1, 2, 3, 4))");
+        assert_eq!(t.len(), 3);
+        assert!((t[2] - 3.0).abs() < 1e-12, "df = {t:?}");
+        // chisqtest: (10-15)^2/15 + (20-15)^2/15 = 10/3.
+        let c = matrix_row("chisqtest(list(10, 20), list(15, 15))");
+        assert_eq!(c.len(), 3);
+        assert!((c[0] - 10.0 / 3.0).abs() < 1e-9, "chi2 = {c:?}");
+        assert!((c[2] - 1.0).abs() < 1e-12, "df = {c:?}");
+        // Mismatched lengths and non-lists error.
+        assert!(eval_str("linreg(list(1, 2), list(1))", &Env::new(), &ctx()).is_err());
+        assert!(eval_str("linreg(1, 2)", &Env::new(), &ctx()).is_err());
     }
 
     #[test]
