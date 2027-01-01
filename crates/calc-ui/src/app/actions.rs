@@ -363,6 +363,10 @@ impl CalcApp {
                 self.insert_entry_char('\'');
                 self.mark_dirty();
             }
+            KeyAction::DoubleQuote => {
+                self.insert_entry_char('"');
+                self.mark_dirty();
+            }
             KeyAction::Eval => {
                 self.flush_entry();
                 self.mark_dirty();
@@ -1228,7 +1232,8 @@ impl CalcApp {
                 (egui::Key::Space, _) => self.apply_key(KeyAction::Space),
                 (egui::Key::Equals, _) => self.apply_key(KeyAction::Equals),
                 (egui::Key::Colon, _) => self.apply_key(KeyAction::Colon),
-                (egui::Key::Quote, _) => self.apply_key(KeyAction::Quote),
+                (egui::Key::Quote, true) => self.apply_key(KeyAction::DoubleQuote),
+                (egui::Key::Quote, false) => self.apply_key(KeyAction::Quote),
                 (egui::Key::Comma, _) => {
                     self.insert_entry_char(',');
                     self.mark_dirty();
@@ -1515,6 +1520,15 @@ mod tests {
         assert_eq!(app.entry, "");
         assert_eq!(app.calc.stack_snapshot().len(), 1);
         assert_eq!(app.status, "42");
+    }
+
+    #[test]
+    fn double_quote_key_inserts_double_quote() {
+        let mut app = CalcApp::default();
+        app.apply_key(KeyAction::DoubleQuote);
+        assert_eq!(app.entry, "\"");
+        app.apply_key(KeyAction::Quote);
+        assert_eq!(app.entry, "\"'");
     }
 
     #[test]

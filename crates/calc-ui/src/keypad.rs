@@ -69,6 +69,7 @@ pub enum KeyAction {
     ShiftG,
     Alpha,
     Quote,
+    DoubleQuote,
     Eex,
     Eval,
     Space,
@@ -291,7 +292,11 @@ fn build_keypad() -> Vec<Vec<Key>> {
             k("EEX", Eex, Normal, None, None),
             k("e^x", Exp, Normal, None, None),
             k("π", Pi, Normal, None, None),
-            ka("'", Quote, Normal, 'A'),
+            {
+                let mut key = k("'", Quote, Normal, Some(("\"", DoubleQuote)), None);
+                key.alpha = Some('A');
+                key
+            },
             k("x", VarX, Normal, None, None),
             k("SWAP", SwapKey, Normal, None, None),
         ],
@@ -498,6 +503,19 @@ mod tests {
         assert_eq!(find("sin").resolve(ShiftMode::G), None);
         assert_eq!(find("cos").resolve(ShiftMode::G), None);
         assert_eq!(find("tan").resolve(ShiftMode::G), None);
+    }
+
+    #[test]
+    fn quote_key_f_shift_is_double_quote() {
+        let quote = keypad()
+            .iter()
+            .flatten()
+            .find(|k| k.label == "'")
+            .expect("quote key");
+        assert_eq!(quote.resolve(ShiftMode::None), Some(KeyAction::Quote));
+        assert_eq!(quote.resolve(ShiftMode::F), Some(KeyAction::DoubleQuote));
+        assert_eq!(quote.resolve(ShiftMode::G), None);
+        assert_eq!(quote.alpha, Some('A'));
     }
 
     #[test]

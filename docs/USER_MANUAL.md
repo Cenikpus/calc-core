@@ -102,6 +102,7 @@ Shifted legends:
 | `)` | `]` | `}` |
 | `y^x` | `10^x` | — |
 | LOG | `ln(` | — |
+| `'` | `"` (double quote) | — |
 | CLEAR | `C` (clear entry) | — |
 
 `sin`/`cos`/`tan` have no shifts; hyperbolic and inverse trig live
@@ -145,7 +146,8 @@ The physical keyboard mirrors the keypad when no text field has focus:
 - Letters type lowercase, or uppercase when Shift is held or alpha
   mode is on (one-shot alpha turns off after one letter).
 - `Shift+8` = `*`, `Shift+7` = `/`, `Shift+9` = `(`, `Shift+0` = `)`,
-  `Shift+1`…`Shift+5` = `! @ # $ %`; `^`, `{`, `}` type directly.
+  `Shift+1`…`Shift+5` = `! @ # $ %`, `Shift+'` = `"`; `^`, `{`, `}`
+  type directly.
 - Arrow keys: with a non-empty entry, `←`/`→` move the cursor and
   `↑`/`↓` jump to the start/end. With an empty entry on the Graph
   tab, they pan the viewport by 10%.
