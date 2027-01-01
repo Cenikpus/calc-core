@@ -76,8 +76,8 @@ Rows (left to right). The first column holds the shift keys.
 | Row | Keys |
 |---|---|
 | 1 | GRAPH, CAS, HISTORY, MODES, CONST, UNIT |
-| 2 | MTH, PRG, RCL, VAR, `^`, `=` |
-| 3 | `(`, `)`, DEF, real, STO, EVAL |
+| 2 | MTH, PRG, RCL, VAR, STO, `=` |
+| 3 | `(`, `)`, DEF, real, `^`, EVAL |
 | 4 | sin, cos, tan, `1/x`, `y^x`, EXP |
 | 5 | `x²`, `x³`, sqrt, cubrt, LOG, ABS |
 | 6 | EEX, `e^x`, π, `'`, `x`, SWAP |

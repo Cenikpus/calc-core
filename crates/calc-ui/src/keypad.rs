@@ -250,7 +250,7 @@ fn build_keypad() -> Vec<Vec<Key>> {
             k("PRG", SoftMenuAction::Programs.into(), Normal, None, None),
             k("RCL", Recall, Normal, None, None),
             k("VAR", SoftMenuAction::Calc.into(), Normal, None, None),
-            k("^", Cursor(CursorDir::Up), Normal, None, None),
+            ka("STO", Store, Normal, 'N'),
             k("=", Equals, Normal, None, None),
         ],
         vec![
@@ -270,7 +270,7 @@ fn build_keypad() -> Vec<Vec<Key>> {
             ),
             k("DEF", Define, Normal, None, None),
             k("real", Real, Normal, None, None),
-            ka("STO", Store, Normal, 'N'),
+            k("^", Cursor(CursorDir::Up), Normal, None, None),
             ka("EVAL", Eval, Normal, 'B'),
         ],
         vec![
