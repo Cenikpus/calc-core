@@ -21,9 +21,10 @@ arithmetic, a CAS, graphing, units, and stack programs.
 
 - **Left panel (keypad):** the LCD stack display (four levels plus the
   entry line) and the keypad, with a soft-menu row above the keys.
-- **Right panel:** tabs for **Graph**, **CAS**, **History**, and
-  **MODES**, plus a **Path:** field naming the workspace file used by
-  Save/Load/autosave (default `workspace.json`).
+- **Right panel:** tabs for **Graph**, **CAS**, **History**,
+  **MODES**, **Units**, and **Equations**, plus a **Path:** field
+  naming the workspace file used by Save/Load/autosave (default
+  `workspace.json`).
 - **History tab:** lists successful evaluations as
   `expression = result`, newest first. Plotted functions and failed
   evaluations are not recorded.
@@ -76,7 +77,7 @@ Rows (left to right). The first column holds the shift keys.
 | Row | Keys |
 |---|---|
 | 1 | GRAPH, CAS, HISTORY, MODES, CONST, UNIT |
-| 2 | MTH, PRG, VAR, STO, RCL, *(blank)* |
+| 2 | MTH, PRG, VAR, STO, RCL, EQNS |
 | 3 | `(`, `)`, DEF, REAL, EEX, EVAL |
 | 4 | sin, cos, tan, `1/x`, `y^x`, EXP |
 | 5 | `x²`, `x³`, sqrt, cubrt, LOG, ABS |
@@ -385,3 +386,13 @@ Errors appear in the status line and never destroy the entry line.
 | `unsupported CAS operation: …` | The CAS cannot handle this form; try a different formulation. |
 | `step limit exceeded` | A program ran past 100,000 steps (usually an infinite loop). |
 | `io error: …` | Save/load failed (missing file, bad path, corrupt workspace). |
+
+## 15. Equation library
+
+The **EQNS** key (top row) opens the **Equations tab**: pick a
+category — Math, Geometry, Trigonometry, Physics, Chemistry,
+Finance, Statistics, Electrical, Fluids — and press an equation to
+insert its formula into the entry line at the cursor. Variables are
+left as written (`a`, `b`, `m`, `v`, …); substitute values or use
+STO/RCL, then press ENTER. Equations insert as expressions, not
+`=` statements, so they evaluate rather than defining anything.

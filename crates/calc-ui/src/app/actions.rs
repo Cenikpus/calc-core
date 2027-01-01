@@ -651,6 +651,7 @@ impl CalcApp {
             KeyAction::HistoryKey => self.tab = Tab::History,
             KeyAction::Modes => self.tab = Tab::Modes,
             KeyAction::Units => self.tab = Tab::Units,
+            KeyAction::Equations => self.tab = Tab::Equations,
             KeyAction::NextMenu => self.select_soft_menu(self.soft_menu.next()),
             KeyAction::Define => match define_dispatch(&self.entry) {
                 Some(DefineKind::Fn) => self.apply_key(KeyAction::DefineFn),
@@ -1379,6 +1380,13 @@ mod tests {
             "cas_result was {:?}",
             app.cas_result
         );
+    }
+
+    #[test]
+    fn equations_key_selects_equations_tab() {
+        let mut app = CalcApp::default();
+        app.apply_key(KeyAction::Equations);
+        assert_eq!(app.tab, Tab::Equations);
     }
 
     #[test]

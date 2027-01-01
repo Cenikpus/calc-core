@@ -90,6 +90,7 @@ pub enum KeyAction {
     HistoryKey,
     Modes,
     Units,
+    Equations,
     NextMenu,
     Define,
     /// Placeholder for a blanked-out key slot (temporarily unused).
@@ -251,7 +252,7 @@ fn build_keypad() -> Vec<Vec<Key>> {
             k("VAR", SoftMenuAction::Calc.into(), Normal, None, None),
             ka("STO", Store, Normal, 'N'),
             k("RCL", Recall, Normal, None, None),
-            k("", AppNoop(""), Normal, None, None),
+            k("EQNS", Equations, Normal, None, None),
         ],
         vec![
             k(

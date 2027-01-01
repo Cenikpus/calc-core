@@ -534,12 +534,14 @@ impl CalcApp {
             ui.selectable_value(&mut self.tab, Tab::History, "History");
             ui.selectable_value(&mut self.tab, Tab::Modes, "MODES");
             ui.selectable_value(&mut self.tab, Tab::Units, "Units");
+            ui.selectable_value(&mut self.tab, Tab::Equations, "Equations");
         });
         match self.tab {
             Tab::Graph => self.graph_panel(ui),
             Tab::Cas => self.cas_panel(ui),
             Tab::Modes => self.modes_panel(ui),
             Tab::Units => self.units_panel(ui),
+            Tab::Equations => self.equations_panel(ui),
             Tab::History => {
                 for line in self.history.iter().rev() {
                     ui.label(line);
@@ -643,6 +645,170 @@ impl CalcApp {
         });
         if !self.units_result.is_empty() {
             ui.label(&self.units_result);
+        }
+    }
+
+    /// Equation library: (category, [(name, formula), ...]).
+    /// Formulas insert into the entry line as written; variables
+    /// are left for the user to substitute or store.
+    pub(crate) const EQUATIONS: &[(&str, &[(&str, &str)])] = &[
+        (
+            "Math",
+            &[
+                (
+                    "Quadratic formula (positive root)",
+                    "(-b + sqrt(b ^ 2 - 4 * a * c)) / (2 * a)",
+                ),
+                ("Discriminant", "b ^ 2 - 4 * a * c"),
+                ("Slope", "(y2 - y1) / (x2 - x1)"),
+                ("Sum of first n integers", "n * (n + 1) / 2"),
+                ("Sum of squares", "n * (n + 1) * (2 * n + 1) / 6"),
+                ("Arithmetic series sum", "n / 2 * (a + l)"),
+                ("Geometric series sum", "a * (1 - r ^ n) / (1 - r)"),
+                ("Golden ratio", "(1 + sqrt(5)) / 2"),
+            ],
+        ),
+        (
+            "Geometry",
+            &[
+                ("Circle area", "pi * r ^ 2"),
+                ("Circumference", "2 * pi * r"),
+                ("Triangle area", "1/2 * b * h"),
+                ("Sphere volume", "4/3 * pi * r ^ 3"),
+                ("Sphere surface area", "4 * pi * r ^ 2"),
+                ("Cylinder volume", "pi * r ^ 2 * h"),
+                ("Cone volume", "1/3 * pi * r ^ 2 * h"),
+                ("Annulus area", "pi * (R ^ 2 - r ^ 2)"),
+                ("Pythagorean (hypotenuse)", "sqrt(a ^ 2 + b ^ 2)"),
+            ],
+        ),
+        (
+            "Trigonometry",
+            &[
+                (
+                    "Law of cosines (side a)",
+                    "sqrt(b ^ 2 + c ^ 2 - 2 * b * c * cos(A))",
+                ),
+                ("Law of sines (side a)", "b * sin(A) / sin(B)"),
+                ("Triangle area via sine", "1/2 * a * b * sin(C)"),
+                ("Degrees to radians", "deg * pi / 180"),
+                ("Radians to degrees", "rad * 180 / pi"),
+                ("Double-angle sin", "2 * sin(x) * cos(x)"),
+                ("Double-angle cos", "cos(x) ^ 2 - sin(x) ^ 2"),
+            ],
+        ),
+        (
+            "Physics",
+            &[
+                ("Newton's second law", "m * a"),
+                ("Kinetic energy", "1/2 * m * v ^ 2"),
+                ("Gravitational potential energy", "m * g * h"),
+                ("Momentum", "m * v"),
+                ("Work", "F * d"),
+                ("Power", "W / t"),
+                ("Gravitational force", "G * m1 * m2 / r ^ 2"),
+                ("Escape velocity", "sqrt(2 * G * M / r)"),
+            ],
+        ),
+        (
+            "Chemistry",
+            &[
+                ("Ideal gas law (pressure)", "n * R * T / V"),
+                ("Molarity", "n / V"),
+                ("Density", "m / V"),
+                ("pH", "-log10(h)"),
+                ("Radioactive decay", "N * exp(-lambda * t)"),
+                ("Arrhenius", "A * exp(-Ea / (R * T))"),
+                ("Dilution", "M1 * V1 / V2"),
+                ("Percent yield", "actual / theoretical * 100"),
+            ],
+        ),
+        (
+            "Finance",
+            &[
+                ("Compound interest", "P * (1 + r / n) ^ (n * t)"),
+                ("Simple interest", "P * r * t"),
+                ("Future value of annuity", "PMT * ((1 + r) ^ n - 1) / r"),
+                (
+                    "Mortgage payment",
+                    "P * r * (1 + r) ^ n / ((1 + r) ^ n - 1)",
+                ),
+                ("CAGR", "(EV / BV) ^ (1 / n) - 1"),
+                ("Rule of 72 (years to double)", "72 / r"),
+                ("ROI (%)", "(gain - cost) / cost * 100"),
+                ("Discount factor", "1 / (1 + r) ^ n"),
+            ],
+        ),
+        (
+            "Statistics",
+            &[
+                ("Z-score", "(x - mu) / sigma"),
+                ("Standard error", "sigma / sqrt(n)"),
+                ("Sample variance", "sum_sq_dev / (n - 1)"),
+                (
+                    "Normal density",
+                    "exp(-(x - mu) ^ 2 / (2 * sigma ^ 2)) / (sigma * sqrt(2 * pi))",
+                ),
+                (
+                    "Binomial coefficient",
+                    "factorial(n) / (factorial(k) * factorial(n - k))",
+                ),
+            ],
+        ),
+        (
+            "Electrical",
+            &[
+                ("Ohm's law", "I * R"),
+                ("Power", "V * I"),
+                ("Parallel resistance", "1 / (1 / R1 + 1 / R2)"),
+                ("Voltage divider", "Vin * R2 / (R1 + R2)"),
+                ("Capacitor energy", "1/2 * C * V ^ 2"),
+                ("Decibels (power ratio)", "10 * log10(P / P0)"),
+            ],
+        ),
+        (
+            "Fluids",
+            &[
+                ("Bernoulli pressure", "P + 1/2 * rho * v ^ 2 + rho * g * h"),
+                ("Reynolds number", "rho * v * D / mu"),
+                ("Continuity (velocity 2)", "A1 * v1 / A2"),
+                ("Hydrostatic pressure", "rho * g * h"),
+            ],
+        ),
+    ];
+
+    pub(crate) fn equations_for(category: &str) -> &'static [(&'static str, &'static str)] {
+        Self::EQUATIONS
+            .iter()
+            .find(|(name, _)| *name == category)
+            .map(|(_, entries)| *entries)
+            .unwrap_or(&[])
+    }
+
+    /// Insert a library formula into the entry line at the cursor.
+    pub(crate) fn insert_equation(&mut self, formula: &str) {
+        self.insert_entry_str(formula);
+        self.mark_dirty();
+    }
+
+    fn equations_panel(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label("Category:");
+            egui::ComboBox::from_id_salt("equations_category")
+                .selected_text(&self.equations_category)
+                .show_ui(ui, |ui| {
+                    for (name, _) in Self::EQUATIONS {
+                        if ui.button(*name).clicked() {
+                            self.equations_category = name.to_string();
+                        }
+                    }
+                });
+        });
+        let entries: Vec<(&str, &str)> = Self::equations_for(&self.equations_category).to_vec();
+        for (name, formula) in entries {
+            if ui.button(format!("{name}  —  {formula}")).clicked() {
+                self.insert_equation(formula);
+            }
         }
     }
 
@@ -1062,6 +1228,38 @@ mod tests {
         assert_eq!(app.units_dimension, "Mass");
         assert_eq!(app.units_from, "mg");
         assert_eq!(app.units_to, "g");
+    }
+
+    #[test]
+    fn equations_table_is_well_formed() {
+        let mut names = std::collections::HashSet::new();
+        let mut total = 0;
+        for (category, entries) in CalcApp::EQUATIONS {
+            assert!(!entries.is_empty(), "category {category} is empty");
+            for (name, formula) in *entries {
+                assert!(
+                    names.insert((*category, *name)),
+                    "duplicate {category}/{name}"
+                );
+                assert!(
+                    calc_core::parser::parse(formula).is_ok(),
+                    "formula for {category}/{name} does not parse: {formula}"
+                );
+                total += 1;
+            }
+        }
+        assert!(total >= 60, "expected ~63 equations, got {total}");
+        assert_eq!(CalcApp::equations_for("Math").len(), 8);
+        assert_eq!(CalcApp::equations_for("Fluids").len(), 4);
+        assert!(CalcApp::equations_for("Nope").is_empty());
+    }
+
+    #[test]
+    fn insert_equation_inserts_formula_at_cursor() {
+        let mut app = CalcApp::default();
+        app.insert_equation("pi * r ^ 2");
+        assert_eq!(app.entry, "pi * r ^ 2");
+        assert_eq!(app.entry_cursor, app.entry.len());
     }
 
     #[test]
