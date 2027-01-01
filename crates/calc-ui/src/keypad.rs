@@ -236,7 +236,7 @@ fn build_keypad() -> Vec<Vec<Key>> {
             wide: true,
         }
     }
-    let rows = vec![
+    let mut rows = vec![
         vec![
             k("GRAPH", SoftMenuAction::Graph.into(), Normal, None, None),
             k("CAS", SoftMenuAction::Cas.into(), Normal, None, None),
