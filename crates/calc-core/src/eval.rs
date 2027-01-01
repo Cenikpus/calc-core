@@ -3388,7 +3388,7 @@ mod tests {
             "2"
         );
         assert_eq!(
-            rational_str(eval_str(r#"convert(16, "floz", "cup")"#, &Env::new(), &ctx()).unwrap()),
+            rational_str(eval_str(r#"convert(8, "floz", "cup")"#, &Env::new(), &ctx()).unwrap()),
             "1"
         );
         assert_eq!(
