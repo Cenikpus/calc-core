@@ -410,6 +410,13 @@ pub fn eval_f64(
                 }
             }
             Expr::Call { name, args } => match name.as_str() {
+                // `real(x)` is a no-op in f64: every value is real.
+                "real" => {
+                    if args.len() != 1 {
+                        return Err(arity_error("real", 1, args.len()));
+                    }
+                    go(&args[0], bindings, angle, depth + 1)
+                }
                 // `log`: natural log, optionally to a given base.
                 // (The parser rewrites `log(...)` to `ln`; this arm
                 // covers directly-constructed expressions.)
@@ -1512,6 +1519,20 @@ fn eval_call(
     bindings: &[(&str, Value)],
 ) -> Result<Value, CalcError> {
     match name {
+        // `real(x)` forces a numeric value into high-precision
+        // decimal form, discarding exact rational representation.
+        "real" => {
+            if args.len() != 1 {
+                return Err(arity_error("real", 1, args.len()));
+            }
+            match eval_inner(&args[0], env, ctx, depth + 1, bindings)? {
+                Value::Real(r) => Ok(Value::Real(r)),
+                Value::Rational(r) => Ok(Value::Real(r.to_real(ctx.precision))),
+                _ => Err(CalcError::DomainError(
+                    "real() expects a numeric value".to_string(),
+                )),
+            }
+        }
         // `log` is an alias for the natural log, optionally to a
         // given base. The parser rewrites `log(...)` calls to `ln`,
         // so this arm serves program tokens, which bypass parsing.
@@ -2427,6 +2448,40 @@ mod tests {
             eval_str("log10(-2)", &Env::new(), &ctx()),
             Err(CalcError::DomainError(_))
         ));
+    }
+
+    #[test]
+    fn real_coerces_rational_to_real() {
+        let v = eval_str("real(1/3)", &Env::new(), &ctx()).unwrap();
+        match &v {
+            Value::Real(r) => {
+                assert!(
+                    (r.to_f64_lossy() - 1.0 / 3.0).abs() < 1e-12,
+                    "real(1/3) = {r}"
+                );
+            }
+            other => panic!("expected Real, got {other:?}"),
+        }
+        // Integers and existing Reals stay Real.
+        assert!(matches!(
+            eval_str("real(2)", &Env::new(), &ctx()).unwrap(),
+            Value::Real(_)
+        ));
+        assert!(matches!(
+            eval_str("real(sqrt(2))", &Env::new(), &ctx()).unwrap(),
+            Value::Real(_)
+        ));
+        // Non-numeric and wrong arities are errors.
+        assert!(eval_str("real(\"x\")", &Env::new(), &ctx()).is_err());
+        assert!(eval_str("real()", &Env::new(), &ctx()).is_err());
+        assert!(eval_str("real(1, 2)", &Env::new(), &ctx()).is_err());
+        // The f64 path agrees.
+        let b = HashMap::new();
+        assert!(
+            (eval_f64(&parse("real(1/3)").unwrap(), &b, AngleMode::Radians).unwrap() - 1.0 / 3.0)
+                .abs()
+                < 1e-12
+        );
     }
 
     #[test]

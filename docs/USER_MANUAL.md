@@ -57,7 +57,8 @@ arrow keys move it while the entry is non-empty (see §4).
   opening bracket/paren (e.g. `x^3`, `sin(x)`, `[[1, 2], [3, 4]]`),
   an operator is appended to the entry instead.
 - `x²`, `x³`, `sqrt`, `cubrt`, `1/x` act on the stack top (flushing
-  the entry first).
+  the entry first). `real` converts the stack top to high-precision
+  decimal form, discarding exact rational representation.
 - `DUP` duplicates level 1; `DROP` discards level 1; `SWAP` swaps
   levels 1 and 2; `DEL` with an empty entry also drops level 1.
 - `+/-` negates: with an entry it wraps it as `-(...)`; with an empty
@@ -76,7 +77,7 @@ Rows (left to right). The first column holds the shift keys.
 |---|---|
 | 1 | GRAPH, CAS, HISTORY, MODES, CONST, UNIT |
 | 2 | MTH, PRG, RCL, VAR, `^`, `=` |
-| 3 | `(`, `)`, DEF, *(blank)*, STO, EVAL |
+| 3 | `(`, `)`, DEF, real, STO, EVAL |
 | 4 | sin, cos, tan, `1/x`, `y^x`, EXP |
 | 5 | `x²`, `x³`, sqrt, cubrt, LOG, ABS |
 | 6 | EEX, `e^x`, π, `'`, `x`, SWAP |
@@ -200,6 +201,7 @@ Other math:
 | Function | Meaning |
 |---|---|
 | `exp(x)`, `ln(x)`, `log10(x)`, `sqrt(x)`, `abs(x)` | exponential, natural log, base-10 log, square root, absolute value |
+| `real(x)` | force a numeric value into high-precision decimal (`Real`) form |
 | `log(x)`, `log(x, base)` | natural log, or log to the given base (rewritten to `ln` when parsed; in programs it is the natural log only) |
 | `factorial(n)`, `gcd(a, b)`, `lcm(a, b)`, `prime(n)`, `pfact(n)` | factorial, greatest/least common divisor, primality test (returns `true`/`false`), prime factorization (as a single-row matrix) |
 | `sum(...)`, `product(...)`, `mean(...)`, `median(...)`, `variance(...)`, `stddev(...)` | statistics over any number of arguments (`variance`/`stddev` are population: divide by `n`) |

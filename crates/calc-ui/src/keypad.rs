@@ -42,6 +42,7 @@ pub enum KeyAction {
     ClearEntry,
     Neg,
     Sqrt,
+    Real,
     CubeRoot,
     X2,
     X3,
@@ -268,7 +269,7 @@ fn build_keypad() -> Vec<Vec<Key>> {
                 Some(("}", RBrace)),
             ),
             k("DEF", Define, Normal, None, None),
-            k(">", Cursor(CursorDir::Right), Normal, None, None),
+            k("real", Real, Normal, None, None),
             ka("STO", Store, Normal, 'N'),
             ka("EVAL", Eval, Normal, 'B'),
         ],
@@ -503,6 +504,21 @@ mod tests {
         assert_eq!(find("sin").resolve(ShiftMode::G), None);
         assert_eq!(find("cos").resolve(ShiftMode::G), None);
         assert_eq!(find("tan").resolve(ShiftMode::G), None);
+    }
+
+    #[test]
+    fn real_key_replaces_right_arrow() {
+        let all: Vec<&Key> = keypad().iter().flatten().collect();
+        assert_eq!(
+            all.iter().filter(|k| k.action == KeyAction::Real).count(),
+            1
+        );
+        assert!(
+            !all.iter()
+                .any(|k| k.action == KeyAction::Cursor(CursorDir::Right)),
+            "right arrow key must be gone from the keypad"
+        );
+        assert_eq!(keypad()[2][3].label, "real");
     }
 
     #[test]

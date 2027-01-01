@@ -687,6 +687,18 @@ impl CalcApp {
                 }
                 self.mark_dirty();
             }
+            KeyAction::Real => {
+                if !self.entry.trim().is_empty()
+                    && !matches!(self.flush_entry(), FlushOutcome::Evaluated)
+                {
+                    return;
+                }
+                match self.calc.unary("real") {
+                    Ok(v) => self.status = format!("{v}"),
+                    Err(e) => self.status = format!("Error: {e}"),
+                }
+                self.mark_dirty();
+            }
             KeyAction::X2 => {
                 if !self.entry.trim().is_empty()
                     && !matches!(self.flush_entry(), FlushOutcome::Evaluated)
