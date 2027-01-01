@@ -44,3 +44,10 @@ cargo test --workspace
 cargo clippy --all-targets -- -D warnings
 cargo fmt --all --check
 ```
+
+## License
+
+MagiCalc is released under the [MIT License](LICENSE).
+
+The embedded DejaVu Sans font (`crates/calc-ui/assets/DejaVuSans.ttf`)
+is under the Bitstream Vera License.
