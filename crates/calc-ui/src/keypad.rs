@@ -251,7 +251,7 @@ fn build_keypad() -> Vec<Vec<Key>> {
             k("VAR", SoftMenuAction::Calc.into(), Normal, None, None),
             ka("STO", Store, Normal, 'N'),
             k("RCL", Recall, Normal, None, None),
-            k("^", Cursor(CursorDir::Up), Normal, None, None),
+            k("", AppNoop(""), Normal, None, None),
         ],
         vec![
             k(
@@ -450,7 +450,7 @@ mod tests {
         assert_eq!(count(&|k| k.action == KeyAction::ShiftG), 1);
         assert_eq!(count(&|k| k.action == KeyAction::Alpha), 1);
         assert_eq!(count(&|k| k.action == KeyAction::Units), 1);
-        assert_eq!(count(&|k| matches!(k.action, KeyAction::AppNoop(_))), 0);
+        assert_eq!(count(&|k| matches!(k.action, KeyAction::AppNoop(_))), 1);
         for d in '0'..='9' {
             assert_eq!(
                 count(&|k| k.action == KeyAction::Digit(d)),
