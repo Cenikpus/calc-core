@@ -1982,6 +1982,9 @@ fn eval_call(
                     values = items.clone();
                 }
             }
+            if values.len() < 2 {
+                return Err(arity_error(name, 2, values.len()));
+            }
             if values.iter().all(|v| matches!(v, Value::Rational(_))) {
                 let mut best = match &values[0] {
                     Value::Rational(r) => r.clone(),
