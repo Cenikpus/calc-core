@@ -2450,9 +2450,8 @@ fn eval_call(
         | "invNorm" | "binompmf" | "binomcdf" | "poissonpmf" | "poissoncdf" | "geometpdf"
         | "geometcdf" | "expcdf" | "invExp" | "tcdf" | "invT" | "chi2cdf" | "invChi2" | "gcd"
         | "lcm" | "factorial" | "prime" | "pfact" | "fnInt" | "nDeriv" | "fMin" | "fMax"
-        | "identity" | "dim" | "row" | "col" | "eigenvalues" => {
-            eval_extended_builtin(name, args, env, ctx, depth, bindings)
-        }
+        | "identity" | "dim" | "row" | "col" | "eigenvalues" | "npv" | "irr" | "pmt" | "fv"
+        | "pv" => eval_extended_builtin(name, args, env, ctx, depth, bindings),
         _ => {
             let func = match env.lookup_function(name) {
                 Some(func) => func.clone(),
@@ -3088,6 +3087,94 @@ fn eval_extended_builtin(
                 }
             }
         }
+        "npv" | "irr" => {
+            if args.len() < 2 {
+                return Err(arity_error(name, 2, args.len()));
+            }
+            let mut cash_flows = Vec::with_capacity(args.len());
+            for arg in args {
+                cash_flows.push(value_as_f64(&eval_inner(
+                    arg,
+                    env,
+                    ctx,
+                    depth + 1,
+                    bindings,
+                )?)?);
+            }
+            if name == "npv" {
+                let rate = cash_flows.remove(0);
+                if rate <= -1.0 {
+                    return Err(CalcError::DomainError("npv requires rate > -1".to_string()));
+                }
+                let mut total = 0.0;
+                for (t, cf) in cash_flows.iter().enumerate() {
+                    total += cf / (1.0 + rate).powi(t as i32);
+                }
+                Ok(Value::Real(Real::from_f64(total, ctx.precision)?))
+            } else {
+                // IRR by bisection; needs a sign change in NPV.
+                let npv_at = |rate: f64| -> f64 {
+                    cash_flows
+                        .iter()
+                        .enumerate()
+                        .map(|(t, cf)| cf / (1.0 + rate).powi(t as i32))
+                        .sum()
+                };
+                let mut lo = -0.99;
+                let mut hi = 10.0;
+                let (flo, fhi) = (npv_at(lo), npv_at(hi));
+                if flo == 0.0 {
+                    return Ok(Value::Real(Real::from_f64(lo, ctx.precision)?));
+                }
+                if fhi == 0.0 {
+                    return Ok(Value::Real(Real::from_f64(hi, ctx.precision)?));
+                }
+                if (flo > 0.0) == (fhi > 0.0) {
+                    return Err(CalcError::DomainError(
+                        "irr requires cash flows with a sign change".to_string(),
+                    ));
+                }
+                for _ in 0..200 {
+                    let mid = 0.5 * (lo + hi);
+                    let fm = npv_at(mid);
+                    if (fm > 0.0) == (flo > 0.0) {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                    if hi - lo < 1e-12 {
+                        break;
+                    }
+                }
+                Ok(Value::Real(Real::from_f64(0.5 * (lo + hi), ctx.precision)?))
+            }
+        }
+        "pmt" | "fv" | "pv" => {
+            let v = eval_args(3)?;
+            let principal = value_as_f64(&v[0])?;
+            let rate = value_as_f64(&v[1])?;
+            let n = value_as_integer(&v[2])?;
+            if n < 1 || rate <= -1.0 {
+                return Err(CalcError::DomainError(
+                    "pmt/fv/pv require n >= 1 and rate > -1".to_string(),
+                ));
+            }
+            let result = if rate == 0.0 {
+                match name {
+                    "pmt" => principal / n as f64,
+                    "fv" => principal,
+                    _ => principal * n as f64,
+                }
+            } else {
+                let growth = (1.0 + rate).powi(n as i32);
+                match name {
+                    "pmt" => principal * rate * growth / (growth - 1.0),
+                    "fv" => principal * growth,
+                    _ => principal * (1.0 - growth.recip()) / rate,
+                }
+            };
+            Ok(Value::Real(Real::from_f64(result, ctx.precision)?))
+        }
         "identity" => {
             let v = eval_args(1)?;
             let n = value_as_integer(&v[0])?;
@@ -3614,6 +3701,43 @@ mod tests {
             (eval_f64(&parse("round(-2.5)").unwrap(), &b, AngleMode::Radians).unwrap() + 3.0).abs()
                 < 1e-12
         );
+    }
+
+    #[test]
+    fn finance_functions() {
+        let close = |s: &str, expected: f64| {
+            let v = eval_str(s, &Env::new(), &ctx()).unwrap();
+            let f = match v {
+                Value::Real(r) => r.to_f64_lossy(),
+                Value::Rational(r) => r.to_real(Precision::Double).to_f64_lossy(),
+                other => panic!("expected numeric, got {other:?}"),
+            };
+            assert!(
+                (f - expected).abs() < 1e-6,
+                "{s} = {f}, expected {expected}"
+            );
+        };
+        close("npv(0.1, -100, 60, 60)", 4.132231404958667);
+        close("irr(-100, 60, 60)", 0.1306623862917305);
+        close("pmt(1000, 0.1, 2)", 576.1904761904762);
+        close("fv(1000, 0.1, 2)", 1210.0);
+        close("pv(100, 0.1, 2)", 173.5537190082645);
+        // Zero rate: limiting cases, no division by zero.
+        assert_eq!(
+            rational_str_or_real(&eval_str("pmt(1000, 0, 4)", &Env::new(), &ctx()).unwrap()),
+            "250"
+        );
+        assert_eq!(
+            rational_str_or_real(&eval_str("fv(1000, 0, 2)", &Env::new(), &ctx()).unwrap()),
+            "1000"
+        );
+        assert_eq!(
+            rational_str_or_real(&eval_str("pv(100, 0, 2)", &Env::new(), &ctx()).unwrap()),
+            "200"
+        );
+        assert!(eval_str("irr(100, 200)", &Env::new(), &ctx()).is_err());
+        assert!(eval_str("npv(0.1)", &Env::new(), &ctx()).is_err());
+        assert!(eval_str("pmt(1000, 0.1)", &Env::new(), &ctx()).is_err());
     }
 
     #[test]

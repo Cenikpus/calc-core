@@ -228,6 +228,8 @@ Other math:
 | `tcdf(x, df)`, `invT(p, df)`, `chi2cdf(x, df)`, `invChi2(p, df)` | Student's t and chi-square distributions |
 | `j0(x)`, `j1(x)`, `y0(x)`, `y1(x)` | Bessel functions of the first and second kind (Y of non-positive argument is an error) |
 | `fnInt("expr", a, b)`, `nDeriv("expr", x)`, `fMin("expr", a, b)`, `fMax("expr", a, b)` | numeric definite integral, derivative, and extremum (expression as a string, variable `x`) |
+| `npv(rate, cf0, cf1, …)`, `irr(cf0, cf1, …)` | net present value / internal rate of return (rate as a decimal) |
+| `pmt(principal, rate, n)`, `fv(principal, rate, n)`, `pv(payment, rate, n)` | level payment, lump-sum future value, annuity present value |
 | `complex(a, b)`, `re(z)`, `im(z)`, `conj(z)` | complex numbers |
 | `convert(amount, "from", "to")` | unit conversion, e.g. `convert(1, "km", "m")` → `1000` |
 
