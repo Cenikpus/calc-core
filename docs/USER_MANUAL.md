@@ -220,14 +220,13 @@ Other math:
 | `log(x)`, `log(x, base)` | natural log, or log to the given base (rewritten to `ln` when parsed; in programs it is the natural log only) |
 | `factorial(n)`, `gcd(a, b)`, `lcm(a, b)`, `prime(n)`, `pfact(n)` | factorial, greatest/least common divisor, primality test (returns `true`/`false`), prime factorization (as a single-row matrix) |
 | `sum(...)`, `product(...)`, `mean(...)`, `median(...)`, `variance(...)`, `stddev(...)` | statistics over any number of arguments (`variance`/`stddev` are population: divide by `n`) |
-| `normpdf(x)`, `normcdf(x)` | standard normal density / cumulative (mean 0, σ 1) |
 | `binompmf(k, n, p)`, `poissonpmf(k, lambda)` | binomial / Poisson probabilities |
 | `gamma(x)`, `digamma(x)`, `erf(x)`, `erfi(x)`, `ei(x)`, `ci(x)`, `si(x)`, `fresnelc(x)`, `fresnels(x)`, `lambertw(x)` | special functions (principal branch for `lambertw`; poles such as `gamma(0)` are errors) |
 | `normpdf(x)`, `normpdf(x, mu, sigma)`, `normcdf(x)`, `normcdf(x, mu, sigma)`, `invNorm(p)`, `invNorm(p, mu, sigma)` | normal density / CDF / inverse CDF |
 | `binomcdf(n, p, x)`, `poissoncdf(lambda, x)`, `geometpdf(p, k)`, `geometcdf(p, k)`, `expcdf(lambda, x)`, `invExp(p, lambda)` | binomial, Poisson, geometric, exponential distributions |
 | `tcdf(x, df)`, `invT(p, df)`, `chi2cdf(x, df)`, `invChi2(p, df)` | Student's t and chi-square distributions |
 | `j0(x)`, `j1(x)`, `y0(x)`, `y1(x)` | Bessel functions of the first and second kind (Y of non-positive argument is an error) |
-| `fnInt("expr", a, b)`, `nDeriv("expr", x)`, `fMin("expr", a, b)`, `fMax("expr", a, b)` | numeric definite integral, derivative, and extremum (expression as a string, variable `x`) |
+| `fnInt("expr", a, b)`, `nDeriv("expr", x)`, `fMin("expr", a, b)`, `fMax("expr", a, b)` | numeric definite integral, derivative, and extremum (expression as a string, variable `x`; not available as program tokens) |
 | `npv(rate, cf0, cf1, …)`, `irr(cf0, cf1, …)` | net present value / internal rate of return (rate as a decimal) |
 | `pmt(principal, rate, n)`, `fv(principal, rate, n)`, `pv(payment, rate, n)` | level payment, lump-sum future value, annuity present value |
 | `dms(d, m, s)`, `todms(x)` | decimal degrees from degrees/minutes/seconds; `D°MM'SS"` text |

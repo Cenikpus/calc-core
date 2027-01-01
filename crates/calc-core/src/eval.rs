@@ -303,6 +303,89 @@ pub fn is_builtin_name(name: &str) -> bool {
             | "gamma"
             | "digamma"
             | "lambertw"
+            | "log"
+            | "real"
+            | "round"
+            | "floor"
+            | "ceil"
+            | "trunc"
+            | "sign"
+            | "ipart"
+            | "fpart"
+            | "lpn1"
+            | "remainder"
+            | "mod"
+            | "root"
+            | "percent"
+            | "pctchg"
+            | "frac"
+            | "npr"
+            | "ncr"
+            | "perm"
+            | "comb"
+            | "min"
+            | "max"
+            | "rand"
+            | "randInt"
+            | "randNorm"
+            | "randBinom"
+            | "invNorm"
+            | "binomcdf"
+            | "poissoncdf"
+            | "geometpdf"
+            | "geometcdf"
+            | "expcdf"
+            | "invExp"
+            | "tcdf"
+            | "invT"
+            | "chi2cdf"
+            | "invChi2"
+            | "j0"
+            | "j1"
+            | "y0"
+            | "y1"
+            | "fnInt"
+            | "nDeriv"
+            | "fMin"
+            | "fMax"
+            | "identity"
+            | "dim"
+            | "row"
+            | "col"
+            | "eigenvalues"
+            | "npv"
+            | "irr"
+            | "pmt"
+            | "fv"
+            | "pv"
+            | "dms"
+            | "todms"
+            | "tobase"
+            | "frombase"
+            | "band"
+            | "bor"
+            | "bxor"
+            | "bnot"
+            | "shl"
+            | "shr"
+            | "list"
+            | "length"
+            | "get"
+            | "put"
+            | "append"
+            | "concat"
+            | "sort"
+            | "reverse"
+            | "seq"
+            | "linreg"
+            | "quadreg"
+            | "expreg"
+            | "lnreg"
+            | "logreg"
+            | "powreg"
+            | "ztest"
+            | "ttest"
+            | "chisqtest"
     )
 }
 
@@ -2113,13 +2196,20 @@ fn eval_call(
                 values.push(eval_inner(arg, env, ctx, depth + 1, bindings)?);
             }
             // A single list argument expands to its elements.
+            let mut was_list = false;
             if values.len() == 1 {
                 if let Value::List(items) = &values[0] {
                     values = items.clone();
+                    was_list = true;
                 }
             }
-            if values.len() < 2 {
+            if values.len() < 2 && !was_list {
                 return Err(arity_error(name, 2, values.len()));
+            }
+            if values.is_empty() {
+                return Err(CalcError::DomainError(format!(
+                    "{name} requires at least one value"
+                )));
             }
             if values.iter().all(|v| matches!(v, Value::Rational(_))) {
                 let mut best = match &values[0] {
@@ -2181,9 +2271,10 @@ fn eval_call(
                         "randInt requires min <= max".to_string(),
                     ));
                 }
-                let span = (hi - lo) as u64 + 1;
+                let span = (hi as i128 - lo as i128 + 1) as u128;
+                let offset = (rng_next_u64() as u128 % span) as i64;
                 Ok(Value::Rational(Rational::from_i64(
-                    lo + (rng_next_u64() % span) as i64,
+                    lo.wrapping_add(offset),
                     1,
                 )?))
             }
@@ -2253,7 +2344,7 @@ fn eval_call(
                 return Err(arity_error("root", 2, args.len()));
             }
             let n = round_places(&eval_inner(&args[1], env, ctx, depth + 1, bindings)?)?;
-            if n == 0 {
+            if n == 0 || n == i64::MIN {
                 return Err(CalcError::DomainError(
                     "root index must be non-zero".to_string(),
                 ));
@@ -3235,14 +3326,17 @@ fn eval_extended_builtin(
             };
             match name {
                 "fnInt" => {
-                    let a = value_as_f64(&v[1])?;
-                    let b = value_as_f64(&v[2])?;
-                    if a >= b {
-                        return Err(CalcError::DomainError(
-                            "fnInt requires lower < upper bound".to_string(),
-                        ));
+                    let mut a = value_as_f64(&v[1])?;
+                    let mut b = value_as_f64(&v[2])?;
+                    if a == b {
+                        return Ok(Value::Real(Real::from_integer(0, ctx.precision)));
                     }
-                    let result = adaptive_simpson(&mut eval_at, a, b, 1e-10, 20)?;
+                    let mut sign = 1.0;
+                    if a > b {
+                        std::mem::swap(&mut a, &mut b);
+                        sign = -1.0;
+                    }
+                    let result = sign * adaptive_simpson(&mut eval_at, a, b, 1e-10, 20)?;
                     Ok(Value::Real(Real::from_f64(result, ctx.precision)?))
                 }
                 "nDeriv" => {
@@ -3252,12 +3346,13 @@ fn eval_extended_builtin(
                     Ok(Value::Real(Real::from_f64(result, ctx.precision)?))
                 }
                 _ => {
-                    let a = value_as_f64(&v[1])?;
-                    let b = value_as_f64(&v[2])?;
-                    if a >= b {
-                        return Err(CalcError::DomainError(
-                            "fMin/fMax require lower < upper bound".to_string(),
-                        ));
+                    let mut a = value_as_f64(&v[1])?;
+                    let mut b = value_as_f64(&v[2])?;
+                    if a == b {
+                        return Ok(Value::Real(Real::from_f64(eval_at(a)?, ctx.precision)?));
+                    }
+                    if a > b {
+                        std::mem::swap(&mut a, &mut b);
                     }
                     let maximize = name == "fMax";
                     let result = golden_extremum(&mut eval_at, a, b, maximize)?;
@@ -3291,6 +3386,12 @@ fn eval_extended_builtin(
                 Ok(Value::Real(Real::from_f64(total, ctx.precision)?))
             } else {
                 // IRR by bisection; needs a sign change in NPV.
+                if !cash_flows.iter().any(|cf| *cf > 0.0) || !cash_flows.iter().any(|cf| *cf < 0.0)
+                {
+                    return Err(CalcError::DomainError(
+                        "irr requires cash flows with a sign change".to_string(),
+                    ));
+                }
                 let npv_at = |rate: f64| -> f64 {
                     cash_flows
                         .iter()
@@ -3444,6 +3545,11 @@ fn eval_extended_builtin(
                     "frombase requires 2 <= base <= 36".to_string(),
                 ));
             }
+            if text.is_empty() {
+                return Err(CalcError::DomainError(
+                    "frombase expects a non-empty digit string".to_string(),
+                ));
+            }
             let mut value: i64 = 0;
             for ch in text.chars() {
                 let digit = ch.to_digit(base as u32).ok_or_else(|| {
@@ -3560,12 +3666,19 @@ fn eval_extended_builtin(
             for item in items {
                 keyed.push((value_to_real(item, ctx)?, item.clone()));
             }
+            let sort_error: std::cell::Cell<Option<CalcError>> = std::cell::Cell::new(None);
             keyed.sort_by(|a, b| match a.0.sub(&b.0, ctx.precision) {
                 Ok(d) if d.is_negative() => std::cmp::Ordering::Less,
                 Ok(d) if d.is_zero() => std::cmp::Ordering::Equal,
                 Ok(_) => std::cmp::Ordering::Greater,
-                Err(_) => std::cmp::Ordering::Equal,
+                Err(e) => {
+                    sort_error.set(Some(e));
+                    std::cmp::Ordering::Equal
+                }
             });
+            if let Some(e) = sort_error.take() {
+                return Err(e);
+            }
             Ok(Value::List(keyed.into_iter().map(|(_, v)| v).collect()))
         }
         "reverse" => {
@@ -4632,7 +4745,8 @@ mod tests {
         close(r#"fMin("x ^ 2 - 2 * x + 1", 0, 3)"#, 0.0);
         close(r#"fMax("sin(x)", 0, pi)"#, 1.0);
         assert!(eval_str(r#"fnInt("sqrt(", 0, 1)"#, &Env::new(), &ctx()).is_err());
-        assert!(eval_str(r#"fnInt("x ^ 2", 1, 0)"#, &Env::new(), &ctx()).is_err());
+        // Reversed bounds give the negated integral.
+        close(r#"fnInt("x ^ 2", 1, 0)"#, -1.0 / 3.0);
         assert!(eval_str(r#"fnInt(1, 0, 1)"#, &Env::new(), &ctx()).is_err());
     }
 

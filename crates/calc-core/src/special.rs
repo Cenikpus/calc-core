@@ -1103,13 +1103,56 @@ pub fn bessel_y1_f64(x: f64) -> Result<f64, CalcError> {
     bessel_y_f64(1.0, x)
 }
 
+/// Hankel asymptotic coefficients P and Q in `Real` precision.
+fn hankel_pq_real(nu: i64, x: &Real, prec: Precision) -> Result<(Real, Real), CalcError> {
+    let mu = Real::from_integer(4 * nu * nu, prec);
+    let inv_8x =
+        Real::from_integer(1, prec).div(&x.mul(&Real::from_integer(8, prec), prec)?, prec)?;
+    let mut p = Real::from_integer(1, prec);
+    let mut q = Real::from_integer(0, prec);
+    let mut prod = Real::from_integer(1, prec);
+    let mut fact = Real::from_integer(1, prec);
+    for k in 1..=10 {
+        prod = prod.mul(
+            &mu.sub(&Real::from_integer((2 * k - 1) * (2 * k - 1), prec), prec)?,
+            prec,
+        )?;
+        fact = fact.mul(&Real::from_integer(k, prec), prec)?;
+        let power_p = inv_8x.pow(&Real::from_integer(2 * k, prec), prec)?;
+        let power_q = inv_8x.pow(&Real::from_integer(2 * k - 1, prec), prec)?;
+        let term_p = prod.div(&fact, prec)?.mul(&power_p, prec)?;
+        let term_q = prod.div(&fact, prec)?.mul(&power_q, prec)?;
+        if k % 2 == 1 {
+            p = p.sub(&term_p, prec)?;
+            q = q.add(&term_q, prec)?;
+        } else {
+            p = p.add(&term_p, prec)?;
+            q = q.sub(&term_q, prec)?;
+        }
+    }
+    Ok((p, q))
+}
+
 fn bessel_j_real(nu: i64, x: &Real, prec: Precision) -> Result<Real, CalcError> {
     let xf = x.to_f64_lossy();
     if xf.abs() > 20.0 {
-        let (p, q) = hankel_pq_f64(nu as f64, xf.abs());
-        let chi = xf.abs() - nu as f64 * std::f64::consts::FRAC_PI_2 - std::f64::consts::FRAC_PI_4;
-        let amp = Real::from_f64((2.0 / (std::f64::consts::PI * xf.abs())).sqrt(), prec)?;
-        let v = amp.mul(&Real::from_f64(p * chi.cos() - q * chi.sin(), prec)?, prec)?;
+        let (p, q) = hankel_pq_real(nu, &x.abs(), prec)?;
+        let chi = x
+            .abs()
+            .sub(
+                &Real::from_integer(nu, prec)
+                    .mul(&Real::from_f64(std::f64::consts::FRAC_PI_2, prec)?, prec)?,
+                prec,
+            )?
+            .sub(&Real::from_f64(std::f64::consts::FRAC_PI_4, prec)?, prec)?;
+        let amp = Real::from_integer(2, prec)
+            .div(&pi_real(prec)?.mul(&x.abs(), prec)?, prec)?
+            .sqrt(prec)?;
+        let v = amp.mul(
+            &p.mul(&chi.cos(prec)?, prec)?
+                .sub(&q.mul(&chi.sin(prec)?, prec)?, prec)?,
+            prec,
+        )?;
         return Ok(if x.is_negative() && nu == 1 {
             v.neg(prec)?
         } else {
@@ -1144,15 +1187,22 @@ fn bessel_y_real(nu: i64, x: &Real, prec: Precision) -> Result<Real, CalcError> 
         ));
     }
     if x.to_f64_lossy() > 20.0 {
-        let (p, q) = hankel_pq_f64(nu as f64, x.to_f64_lossy());
-        let chi = x.to_f64_lossy()
-            - nu as f64 * std::f64::consts::FRAC_PI_2
-            - std::f64::consts::FRAC_PI_4;
-        let amp = Real::from_f64(
-            (2.0 / (std::f64::consts::PI * x.to_f64_lossy())).sqrt(),
+        let (p, q) = hankel_pq_real(nu, x, prec)?;
+        let chi = x
+            .sub(
+                &Real::from_integer(nu, prec)
+                    .mul(&Real::from_f64(std::f64::consts::FRAC_PI_2, prec)?, prec)?,
+                prec,
+            )?
+            .sub(&Real::from_f64(std::f64::consts::FRAC_PI_4, prec)?, prec)?;
+        let amp = Real::from_integer(2, prec)
+            .div(&pi_real(prec)?.mul(x, prec)?, prec)?
+            .sqrt(prec)?;
+        return amp.mul(
+            &p.mul(&chi.sin(prec)?, prec)?
+                .add(&q.mul(&chi.cos(prec)?, prec)?, prec)?,
             prec,
-        )?;
-        return amp.mul(&Real::from_f64(p * chi.sin() + q * chi.cos(), prec)?, prec);
+        );
     }
     let log_term = Real::from_integer(2, prec)
         .div(&pi_real(prec)?, prec)?
@@ -1394,17 +1444,6 @@ pub fn digamma_real(x: &Real, prec: Precision) -> Result<Real, CalcError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn probe_y1_paths() {
-        let prec = Precision::Digits(34);
-        let one = Real::from_integer(1, prec);
-        println!("y1_f64(1) = {}", bessel_y1_f64(1.0).unwrap());
-        println!("y1_real(1) = {}", bessel_y1_real(&one, prec).unwrap());
-        println!("y0_real(1) = {}", bessel_y0_real(&one, prec).unwrap());
-        println!("j0_real(1) = {}", bessel_j0_real(&one, prec).unwrap());
-        println!("j1_real(1) = {}", bessel_j1_real(&one, prec).unwrap());
-    }
 
     #[test]
     fn fresnel_large_argument_f64() {
