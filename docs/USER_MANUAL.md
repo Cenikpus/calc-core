@@ -1,0 +1,316 @@
+# MagiCalc User Manual
+
+MagiCalc is a desktop graphing calculator modelled on the HP-48GX.
+It has an RPN stack, an algebraic entry line, exact rational
+arithmetic, a CAS, graphing, units, and stack programs.
+
+## 1. The window
+
+- **Left panel (keypad):** the LCD stack display (four levels plus the
+  entry line) and the keypad, with a soft-menu row above the keys.
+- **Right panel:** tabs for **Graph**, **CAS**, **History**, and
+  **MODES**, plus a **Path:** field naming the workspace file used by
+  Save/Load/autosave (default `workspace.json`).
+- **Status line:** reports the last result or error. Errors never
+  destroy the entry line — fix the expression and press ENTER again.
+
+The stack display uses HP-48 ordering: the newest value is at the
+bottom as `1:`, older values move up to `2:`, `3:`, `4:`.
+
+## 2. Entry line and stack
+
+Type an expression in the entry line and press **ENTER** (or **EVAL**)
+to evaluate it onto the stack. The entry line shows a `|` cursor;
+arrow keys move it while the entry is non-empty (see §4).
+
+### ENTER
+
+- With an entry: evaluates it and pushes the result. Unbalanced
+  parentheses are closed automatically.
+- With an entry containing `x` that cannot be evaluated (undefined
+  `x`): the expression is **plotted** instead and stays in the entry
+  line (§9).
+- With an empty entry: **duplicates** the top of the stack (same as
+  DUP).
+
+### Operators and stack keys
+
+- `+`, `−`, `*`, `/`, `^` (the `y^x` key) act on the stack: the entry
+  is flushed first, then the operator combines the top two values.
+  While you are building an expression that contains a letter or an
+  opening bracket/paren (e.g. `x^3`, `sin(x)`, `[[1, 2], [3, 4]]`),
+  an operator is appended to the entry instead.
+- `x²`, `x³`, `sqrt`, `cubrt`, `1/x` act on the stack top (flushing
+  the entry first).
+- `DUP` duplicates level 1; `DROP` discards level 1; `SWAP` swaps
+  levels 1 and 2; `DEL` with an empty entry also drops level 1.
+- `+/-` negates: with an entry it wraps it as `-(...)`; with an empty
+  entry it negates the stack top.
+- `CLEAR` clears the entry **and** the stack (plot definitions
+  survive). `f` + `CLEAR` (`C`) clears only the entry.
+- `ON` is power-only: it just reports `ON` in the status line.
+- `.` inserts a decimal point, at most one per number segment.
+- `EEX` inserts `E` for scientific notation, e.g. `1E5`.
+
+## 3. The keypad
+
+Rows (left to right). The first column holds the shift keys.
+
+| Row | Keys |
+|---|---|
+| 1 | GRAPH, CAS, HISTORY, MODES, CONST, `▶` |
+| 2 | MTH, PRG, RCL, VAR, `^`, `=` |
+| 3 | `(`, `)`, DEF, *(blank)*, STO, EVAL |
+| 4 | sin, cos, tan, `1/x`, `y^x`, EXP |
+| 5 | `x²`, `x³`, sqrt, cubrt, LOG, ABS |
+| 6 | EEX, `e^x`, π, `'`, `x`, SWAP |
+| 7 | ENTER (wide), `+/-`, DEL, CLEAR, DROP |
+| 8 | alpha, 7, 8, 9, `/`, DUP |
+| 9 | `f`, 4, 5, 6, `*`, `:` |
+| 10 | `g`, 1, 2, 3, `−`, LOAD |
+| 11 | ON, 0, `.`, SPC, `+`, SAVE |
+
+### Shift keys `f` and `g`
+
+`f` (purple) and `g` (green) are toggles. Press one, then a key:
+the key's shifted legend (upper left for `f`, upper right for `g`)
+is used, and the shift clears. Pressing the same shift again turns
+it off. An armed shift on a key with no shifted legend is a no-op
+and cancels the shift.
+
+Shifted legends:
+
+| Key | `f` | `g` |
+|---|---|---|
+| `(` | `[` | `{` |
+| `)` | `]` | `}` |
+| `y^x` | `10^x` | — |
+| LOG | `ln(` | — |
+| CLEAR | `C` (clear entry) | — |
+
+`sin`/`cos`/`tan` have no shifts; hyperbolic and inverse trig live
+in the TRIG soft menu (§3.1).
+
+### Alpha mode
+
+`alpha` cycles **off → one-shot → locked → off**. In alpha mode,
+pressing a key with an alpha letter (shown on the key's right) types
+that letter instead of its normal action; one-shot turns off after
+one letter. Letters available: A, B, G, H, I, J, K, L, M, N, O, P,
+Q, R, S, T, U, V, W. Use alpha for variable names in STO/RCL and
+program/function definitions.
+
+### Soft menu
+
+Above the keypad is a soft-menu row. The `▶` key cycles pages:
+**VAR (Calc) → MTH (Trig) → CAS → GRAPH → PRG (Programs) → CONST**,
+then back. The top-row keys GRAPH, CAS, MTH, PRG, VAR, CONST select
+pages directly; CAS and GRAPH also switch the right pane to their
+tab.
+
+| Page | Buttons | Effect |
+|---|---|---|
+| VAR (Calc) | ALPHA, STO, RCL, DEFINE, pfact | Alpha mode; store/recall (§6); define a function; insert `pfact(` |
+| MTH (Trig) | sinh, cosh, tanh, sinh-1, cosh-1, tanh-1, sec, csc, cot, sec-1, csc-1, cot-1 | Insert the function name with `(` |
+| CAS | d/dx, int, simplify, expand, factor | Run the CAS operation on the entry line and switch to the CAS tab (§8) |
+| GRAPH | Plot, Roots, Zoom+, Zoom−, Reset | Plot the entry as `y = f(x)`; find roots of all plots (markers on the x-axis); zoom in/out about the centre; reset the view (§9) |
+| PRG (Programs) | Define, Run, Save, Load, Autosave | Define/run a program (§10); save/load the workspace (§11) |
+| CONST | pi, e, c, h, hbar, G, kB, qe, NA, eps0, mu0, me | Insert the constant's name; ENTER evaluates it. Hover for the full name. |
+
+## 4. Keyboard
+
+The physical keyboard mirrors the keypad when no text field has focus:
+
+- Digits, `.`, `+`, `−`, `/`, `=`, `:`, `,`, `'`, space, `Enter`,
+  `Backspace`, `Delete`, `Esc` (clears the entry).
+- Letters type lowercase, or uppercase when Shift is held or alpha
+  mode is on (one-shot alpha turns off after one letter).
+- `Shift+8` = `*`, `Shift+7` = `/`, `Shift+9` = `(`, `Shift+0` = `)`;
+  `^`, `{`, `}` type directly.
+- Arrow keys: with a non-empty entry, `←`/`→` move the cursor and
+  `↑`/`↓` jump to the start/end. With an empty entry on the Graph
+  tab, they pan the viewport by 10%.
+- `Ctrl+V` pastes clipboard text into the entry at the cursor
+  (control characters such as newlines are stripped).
+
+## 5. Expressions and numbers
+
+- Precedence: `^` binds tightest (right-associative), then unary
+  minus (so `-2^2` is `-(2^2)`), then `*` `/`, then `+` `−`.
+  Parentheses override.
+- Implicit multiplication: `2x`, `2(x + 1)`, `3pi`, `sin(x)cos(x)`
+  all work. Commas are optional inside matrix literals.
+- Numbers may be integers, decimals, or scientific notation
+  (`1.5E-3`). Fractions are written as divisions: `1/3`.
+- **Exactness:** integer and fraction arithmetic stays exact as a
+  rational number (`1/3 + 1/6` gives `1/2`). Irrational operations
+  (`sqrt(2)`, `sin(1)`, …) produce a high-precision decimal (`Real`)
+  printed at the current precision.
+- **MODES tab:** angle mode **Radians** (default) or **Degrees**;
+  precision **Double** (f64), **25**, **34** (default), **50**, or
+  **100** digits. Changing precision affects new evaluations.
+- `pi` and `e` are constants. Physical constants (reserved names,
+  not variables): `c`, `h`, `hbar`, `G`, `kB`, `qe`, `NA`, `eps0`,
+  `mu0`, `me` (CODATA 2018; `c`, `h`, `kB`, `qe`, `NA` exact by SI
+  definition).
+
+## 6. Variables and user functions
+
+- **STO:** type a variable name in the entry line, press STO. The
+  stack top is stored under that name; the stack is left unchanged.
+- **RCL:** type a name, press RCL to push its value.
+- **Define a function:** type `f(x) = x ^ 2` in the entry line and
+  press DEF (or the VAR-menu DEFINE). Parameters shadow globals.
+  Call it as `f(3)`.
+- **DEF** dispatches on the entry: containing `=` defines a
+  function; containing `:` defines a program (§10); anything else
+  reports what was expected.
+
+## 7. Built-in functions
+
+Trig and hyperbolic (angle mode applies to trig and its inverses):
+
+`sin`, `cos`, `tan`, `sec`, `csc`, `cot`, `asin`, `acos`, `atan`,
+`arcsec`, `arccsc`, `arccot`, `sinh`, `cosh`, `tanh`, `asinh`,
+`acosh`, `atanh`
+
+Other math:
+
+| Function | Meaning |
+|---|---|
+| `exp(x)`, `ln(x)`, `log10(x)`, `sqrt(x)`, `abs(x)` | exponential, natural log, base-10 log, square root, absolute value |
+| `factorial(n)`, `gcd(a, b)`, `lcm(a, b)`, `prime(n)`, `pfact(n)` | factorial, greatest/least common divisor, primality test (returns `true`/`false`), prime factorization (as a single-row matrix) |
+| `sum(...)`, `product(...)`, `mean(...)`, `median(...)`, `variance(...)`, `stddev(...)` | statistics over any number of arguments |
+| `normpdf(x)`, `normcdf(x)` | standard normal density / cumulative (mean 0, σ 1) |
+| `binompmf(k, n, p)`, `poissonpmf(k, lambda)` | binomial / Poisson probabilities |
+| `gamma(x)`, `digamma(x)`, `erf(x)`, `erfi(x)`, `ei(x)`, `ci(x)`, `si(x)`, `fresnelc(x)`, `fresnels(x)`, `lambertw(x)` | special functions (principal branch for `lambertw`; poles such as `gamma(0)` are errors) |
+| `complex(a, b)`, `re(z)`, `im(z)`, `conj(z)` | complex numbers |
+| `convert(amount, "from", "to")` | unit conversion, e.g. `convert(1, "km", "m")` → `1000` |
+
+Matrices (see §7.1): `det`, `inv`, `transpose`, `trace`.
+
+There is no `log` function — use `ln` or `log10`.
+
+### 7.1 Matrices
+
+Literals: `[[1, 2], [3, 4]]` (commas optional, so `[[1 2] [3 4]]`
+works too); `{1, 2}` is a single-row matrix. `+`, `−`, `*`, and
+scalar × matrix stay exact when every entry is rational. `det` and
+`inv` use floating-point elimination, so their results print with
+trailing decimals (e.g. `-2.0000000000000000000000000000000000`).
+Ragged matrices and dimension mismatches are errors.
+
+## 8. Units
+
+Write a unit as a suffix on a number: `5_km`, `500_m`, `25_C`.
+Supported units:
+
+| Dimension | Units |
+|---|---|
+| Length | mm, cm, m, km, in, ft, yd, mi |
+| Mass | mg, g, kg, t, oz, lb |
+| Time | ms, s, min, h, d |
+| Energy | J, kJ, cal, kcal, Wh |
+| Volume | mL, L |
+| Temperature | K, C, F |
+
+Units of the same dimension add and convert exactly; compound units
+such as `m/s` and `kg*m/s^2` work. Temperature is affine
+(`25_C` is not `25` kelvin-scaled). Unknown units are errors.
+`convert` (§7) converts between units of the same dimension.
+
+## 9. CAS
+
+Two ways in: the **CAS soft menu** (d/dx, int, simplify, expand,
+factor — operates on the entry line), or the **CAS tab**, which adds:
+
+- **Variable** selector: `x`, `y`, `z`, `t` (used by d/dx, int,
+  solve, limits, series).
+- **ineq**: solve an inequality such as `x ^ 2 - 4 > 0` (also `<`,
+  `>=`, `<=`); returns solution intervals, unbounded ends shown as
+  `∓inf`.
+- **solve**: solve an expression (`x ^ 2 - 4`) or an equation
+  (`x ^ 2 = 4`) for the selected variable. Trig/exp/ln equations
+  give principal solutions; polynomials of degree ≥ 3 use a
+  numerical method and may return complex roots.
+- **limit x→0**, **limit x→0+**, **limit x→0−**, **limit x→inf**:
+  limits at 0 (two-sided/one-sided) and at infinity. Divergent
+  limits report `inf` / `-inf`.
+- **series**: Taylor series with a centre and term count (defaults
+  centre `0`, 4 terms), shown with a `+ ...` remainder marker.
+- **typeset** checkbox renders results with proper math typesetting;
+  the **LaTeX** button shows the result as LaTeX text instead.
+
+Honest limits: `simplify` does **not** factor plain polynomial sums
+(`x^2 - 1` stays expanded — use `factor` for that); only genuine
+quotients get common factors cancelled. `int` and `solve` cover a
+broad but not exhaustive set of forms and report an error rather
+than guessing when they cannot handle an expression.
+
+## 10. Graphing
+
+- Type a function of `x` and press **ENTER** (or GRAPH-menu **Plot**)
+  to add it. The function stays in the entry line; duplicates are
+  rejected. The Graph tab lists plots with their colours.
+- Drag the `x:` / `y:` range fields to set the viewport, or use the
+  arrow keys / on-screen arrows to pan by 10%, **Zoom+**/**Zoom−**
+  (halve/double the span about the centre), and **Reset** for the
+  default `[-10, 10] × [-10, 10]`. **Clear plots** removes all plots.
+- GRAPH-menu **Roots** finds roots of every plotted function in the
+  current view and draws coloured markers on the x-axis; panning,
+  zooming, or resetting clears the markers. Hovering the graph
+  shows the nearest sample point.
+- Only `y = f(x)` curves are plotted in the app. The engine also
+  supports parametric, polar, implicit, and sequence curves, but
+  there is no UI for them yet.
+
+## 11. Programs
+
+Programs are RPN routines: `name: <tokens...>`, whitespace separated.
+Tokens: numbers, `+ - * / ^`, `NEG DUP DROP SWAP ENTER`,
+`STO:name`, `RCL:name`, built-in function names, variable names,
+string literals (`"yd"` or `'yd'`), comparisons (`=`, `<>`, `<`,
+`<=`, `>`, `>=`), and control flow:
+
+- `IF ... ELSE ... ENDIF` (condition popped from the stack)
+- `REPEAT ... UNTIL` (repeat while the popped condition is false)
+- `FOR name lo hi ... NEXT`
+
+Every fixed-arity built-in is available as a token, popping its
+arguments from the stack (last argument on top), including
+`convert` (value, from-unit text, to-unit text). The variadic
+`mean`/`variance`/`stddev`/`median`/`sum`/`product` take a
+count-on-top convention: push the values, then push how many there
+are, then the builtin name.
+
+Define with the entry line (`name: 1 2 +`) via DEF or PRG-menu
+Define; run by typing the name and pressing PRG-menu Run. Execution
+is capped at 100,000 steps.
+
+Example:
+
+```
+sum: 0 STO:sum FOR k 1 5 RCL:sum RCL:k + STO:sum NEXT
+```
+
+## 12. Saving and loading
+
+- **SAVE** (key or PRG menu) writes the workspace to the Path field
+  (default `workspace.json` in the current directory); **LOAD**
+  restores it. Autosave writes the same file whenever state changes,
+  at most once per second.
+- Saved: stack, variables, functions, programs, plots, precision,
+  and angle mode. Loading clears the entry line, shifts, and alpha
+  state.
+- A missing or corrupt file reports an error and leaves the current
+  session untouched.
+
+## 13. Limitations
+
+- No 3D graphing, wireless, or exam modes.
+- UI graphing is `y = f(x)` only (see §10).
+- `det`/`inv` are floating-point (see §7.1).
+- `simplify`, `int`, and `solve` are partial: unsupported forms
+  produce an error rather than a best-effort answer.
+- `lambertw` returns the principal branch only.
+- `ON` does not power the calculator off or on; it is a status key.
