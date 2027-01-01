@@ -327,6 +327,19 @@ mod tests {
     }
 
     #[test]
+    fn unknown_units_are_rejected() {
+        assert!(!is_known_unit("foo"));
+        assert!(!is_known_unit(""));
+        assert!(is_known_unit("m"));
+        assert!(is_known_unit("km"));
+        assert!(parse_compound("foo").is_none());
+        assert!(parse_compound("").is_none());
+        assert!(parse_compound("m/foo").is_none());
+        assert!(parse_compound("foo/s").is_none());
+        assert!(parse_compound("m/s").is_some());
+    }
+
+    #[test]
     fn parse_compound_huge_exponent_rejected() {
         assert!(parse_compound("m^2147483647").is_none());
         assert!(parse_compound("m^65").is_none());

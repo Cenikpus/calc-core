@@ -424,4 +424,105 @@ mod tests {
         assert!(differentiate(&p("0 ^ x"), "x").is_err());
         assert!(differentiate(&p("2 ^ x"), "x").is_ok());
     }
+
+    #[test]
+    fn differentiate_quotient_rule() {
+        // d/dx [x^2 / (x + 1)] = (2x(x+1) - x^2) / (x+1)^2 = (x^2 + 2x) / (x+1)^2.
+        let d = differentiate(&p("x ^ 2 / (x + 1)"), "x").unwrap();
+        assert!(
+            (eval_num(&d, "x", 1.0) - 3.0 / 4.0).abs() < 1e-12,
+            "quotient at 1: {d}"
+        );
+        assert!(
+            (eval_num(&d, "x", 2.0) - 8.0 / 9.0).abs() < 1e-12,
+            "quotient at 2: {d}"
+        );
+        // d/dx [1 / x] = -1 / x^2.
+        let d = differentiate(&p("1 / x"), "x").unwrap();
+        assert!(
+            (eval_num(&d, "x", 2.0) + 0.25).abs() < 1e-12,
+            "1/x at 2: {d}"
+        );
+        // d/dx [sin(x) / x] = (x cos x - sin x) / x^2.
+        let d = differentiate(&p("sin(x) / x"), "x").unwrap();
+        let expected = 1.0f64.cos() - 1.0f64.sin();
+        assert!(
+            (eval_num(&d, "x", 1.0) - expected).abs() < 1e-12,
+            "sin/x at 1: {d}"
+        );
+    }
+
+    #[test]
+    fn differentiate_chain_rule_composites() {
+        // d/dx exp(2x) = 2 exp(2x).
+        let d = differentiate(&p("exp(2 * x)"), "x").unwrap();
+        assert!(
+            (eval_num(&d, "x", 0.5) - 2.0 * (1.0f64).exp()).abs() < 1e-12,
+            "exp(2x) at 0.5: {d}"
+        );
+        // d/dx ln(3x) = 1/x.
+        let d = differentiate(&p("ln(3 * x)"), "x").unwrap();
+        assert!(
+            (eval_num(&d, "x", 2.0) - 0.5).abs() < 1e-12,
+            "ln(3x) at 2: {d}"
+        );
+        // d/dx sin(2x) = 2 cos(2x).
+        let d = differentiate(&p("sin(2 * x)"), "x").unwrap();
+        assert!(
+            (eval_num(&d, "x", 0.3) - 2.0 * (0.6f64).cos()).abs() < 1e-12,
+            "sin(2x) at 0.3: {d}"
+        );
+        // d/dx cos(x^2) = -2x sin(x^2).
+        let d = differentiate(&p("cos(x ^ 2)"), "x").unwrap();
+        assert!(
+            (eval_num(&d, "x", 1.5) - (-3.0 * (2.25f64).sin())).abs() < 1e-12,
+            "cos(x^2) at 1.5: {d}"
+        );
+        // d/dx (x^2 + 1)^3 = 6x (x^2 + 1)^2.
+        let d = differentiate(&p("(x ^ 2 + 1) ^ 3"), "x").unwrap();
+        assert!(
+            (eval_num(&d, "x", 2.0) - 12.0 * 25.0).abs() < 1e-12,
+            "(x^2+1)^3 at 2: {d}"
+        );
+        // d/dx sqrt(2x + 1) = 1 / sqrt(2x + 1).
+        let d = differentiate(&p("sqrt(2 * x + 1)"), "x").unwrap();
+        assert!(
+            (eval_num(&d, "x", 4.0) - 1.0 / 3.0).abs() < 1e-12,
+            "sqrt(2x+1) at 4: {d}"
+        );
+    }
+
+    #[test]
+    fn differentiate_reciprocal_and_hyperbolic_chain() {
+        // d/dx sec(x) = sec(x) tan(x).
+        let d = differentiate(&p("sec(x)"), "x").unwrap();
+        assert!(
+            (eval_num(&d, "x", 0.5) - (0.5f64.cos().recip() * 0.5f64.tan())).abs() < 1e-12,
+            "sec at 0.5: {d}"
+        );
+        // d/dx csc(x) = -csc(x) cot(x).
+        let d = differentiate(&p("csc(x)"), "x").unwrap();
+        assert!(
+            (eval_num(&d, "x", 0.5) + (0.5f64.sin().recip() / 0.5f64.tan())).abs() < 1e-12,
+            "csc at 0.5: {d}"
+        );
+        // d/dx cot(x) = -csc^2(x).
+        let d = differentiate(&p("cot(x)"), "x").unwrap();
+        assert!(
+            (eval_num(&d, "x", 0.5) + 1.0 / 0.5f64.sin().powi(2)).abs() < 1e-12,
+            "cot at 0.5: {d}"
+        );
+        // d/dx sinh(2x) = 2 cosh(2x).
+        let d = differentiate(&p("sinh(2 * x)"), "x").unwrap();
+        assert!(
+            (eval_num(&d, "x", 0.4) - 2.0 * (0.8f64).cosh()).abs() < 1e-12,
+            "sinh(2x) at 0.4: {d}"
+        );
+        // d/dx tanh(x) = 1 - tanh^2(x).
+        let d = differentiate(&p("tanh(x)"), "x").unwrap();
+        assert!(
+            (eval_num(&d, "x", 0.7) - (1.0 - 0.7f64.tanh().powi(2))).abs() < 1e-12,
+            "tanh at 0.7: {d}"
+        );
+    }
 }

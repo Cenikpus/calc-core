@@ -2874,6 +2874,34 @@ mod tests {
     }
 
     #[test]
+    fn unknown_units_are_domain_errors() {
+        let is_domain = |s: &str| {
+            matches!(
+                eval_str(s, &Env::new(), &ctx()),
+                Err(CalcError::DomainError(_))
+            )
+        };
+        // Unknown unit literals, alone and in arithmetic.
+        assert!(is_domain("1_foo"));
+        assert!(is_domain("1_foo + 1_m"));
+        assert!(is_domain("1_m + 1_foo"));
+        assert!(is_domain("2 * 1_foo"));
+        assert!(is_domain("1_m / 1_foo"));
+        assert!(is_domain("sqrt(1_foo)"));
+        assert!(is_domain("1_foo ^ 2"));
+        // The error names the offending unit.
+        assert!(matches!(
+            eval_str("1_foo", &Env::new(), &ctx()),
+            Err(CalcError::DomainError(ref msg)) if msg.contains("foo")
+        ));
+        // convert: unknown source, unknown target, incompatible dimensions.
+        assert!(is_domain(r#"convert(1, "km", "foo")"#));
+        assert!(is_domain(r#"convert(1, "foo", "m")"#));
+        assert!(is_domain(r#"convert(1, "km", "kg")"#));
+        assert!(is_domain(r#"convert(1, "m", "s")"#));
+    }
+
+    #[test]
     fn special_functions_values() {
         let close = |s: &str, expected: f64| {
             let v = eval_str(s, &Env::new(), &ctx()).unwrap();

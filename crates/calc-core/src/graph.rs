@@ -154,6 +154,25 @@ fn eval_at_precise(
     }
 }
 
+/// A viewport must be finite and strictly ordered; degenerate or
+/// inverted ranges would otherwise produce duplicate/reversed
+/// samples instead of an error.
+fn validate_viewport(vp: &Viewport) -> Result<(), CalcError> {
+    if !vp.xmin.is_finite()
+        || !vp.xmax.is_finite()
+        || !vp.ymin.is_finite()
+        || !vp.ymax.is_finite()
+        || vp.xmin >= vp.xmax
+        || vp.ymin >= vp.ymax
+    {
+        return Err(CalcError::DomainError(format!(
+            "invalid viewport: xmin={} xmax={} ymin={} ymax={}",
+            vp.xmin, vp.xmax, vp.ymin, vp.ymax
+        )));
+    }
+    Ok(())
+}
+
 fn sample_function(
     expr: &Expr,
     vp: &Viewport,
@@ -161,6 +180,7 @@ fn sample_function(
     ctx: &Context,
     precise: bool,
 ) -> Result<Vec<Polyline>, CalcError> {
+    validate_viewport(vp)?;
     // Build the shared `f64` bindings once and reuse the map for every
     // sample; the precise path borrows `env` via `eval_with_bindings`.
     let mut bindings = f64_base_bindings(env);
@@ -409,6 +429,7 @@ fn sample_implicit(
     ctx: &Context,
     precise: bool,
 ) -> Result<Vec<Polyline>, CalcError> {
+    validate_viewport(vp)?;
     const COLS: usize = 80;
     const ROWS: usize = 60;
     let xs: Vec<f64> = (0..=COLS)
@@ -487,6 +508,7 @@ pub fn find_roots_var(
     env: &Env,
     ctx: &Context,
 ) -> Result<Vec<f64>, CalcError> {
+    validate_viewport(vp)?;
     const INTERVALS: usize = 200;
     let mut roots = Vec::new();
     let mut prev_x = vp.xmin;
@@ -727,6 +749,65 @@ mod tests {
         assert_eq!(roots.len(), 2);
         assert!((roots[0] + 2.0).abs() < 1e-9);
         assert!((roots[1] - 2.0).abs() < 1e-9);
+    }
+
+    fn bad_viewport(xmin: f64, xmax: f64, ymin: f64, ymax: f64) -> Viewport {
+        Viewport {
+            xmin,
+            xmax,
+            ymin,
+            ymax,
+        }
+    }
+
+    #[test]
+    fn degenerate_viewport_is_domain_error() {
+        let curve = Curve::function(parse("x ^ 2").unwrap());
+        for vp in [
+            bad_viewport(5.0, 5.0, -10.0, 10.0),    // zero width
+            bad_viewport(10.0, -10.0, -10.0, 10.0), // inverted x
+            bad_viewport(-10.0, 10.0, 3.0, 3.0),    // zero height
+            bad_viewport(-10.0, 10.0, 10.0, -10.0), // inverted y
+            bad_viewport(f64::NAN, 10.0, -10.0, 10.0),
+            bad_viewport(-10.0, f64::INFINITY, -10.0, 10.0),
+            bad_viewport(-10.0, 10.0, -10.0, f64::NEG_INFINITY),
+        ] {
+            assert!(
+                sample_curve(&curve, &vp, &Env::new(), &ctx()).is_err(),
+                "sample_curve must reject viewport {vp:?}"
+            );
+            assert!(
+                sample_curve_precise(&curve, &vp, &Env::new(), &ctx()).is_err(),
+                "sample_curve_precise must reject viewport {vp:?}"
+            );
+            assert!(
+                find_roots(&parse("x").unwrap(), &vp, &Env::new(), &ctx()).is_err(),
+                "find_roots must reject viewport {vp:?}"
+            );
+        }
+        // A valid viewport still works.
+        assert!(sample_curve(&curve, &vp(), &Env::new(), &ctx()).is_ok());
+        assert!(find_roots(&parse("x").unwrap(), &vp(), &Env::new(), &ctx()).is_ok());
+    }
+
+    #[test]
+    fn implicit_sampling_rejects_degenerate_viewport() {
+        let curve = Curve::implicit(parse("x ^ 2 + y ^ 2 - 1").unwrap());
+        assert!(sample_curve(
+            &curve,
+            &bad_viewport(1.0, 1.0, -1.0, 1.0),
+            &Env::new(),
+            &ctx()
+        )
+        .is_err());
+        assert!(sample_curve(
+            &curve,
+            &bad_viewport(-1.0, 1.0, 1.0, 1.0),
+            &Env::new(),
+            &ctx()
+        )
+        .is_err());
+        assert!(sample_curve(&curve, &vp(), &Env::new(), &ctx()).is_ok());
     }
 
     #[test]
