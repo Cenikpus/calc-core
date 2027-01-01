@@ -269,7 +269,7 @@ fn build_keypad() -> Vec<Vec<Key>> {
                 Some(("}", RBrace)),
             ),
             k("DEF", Define, Normal, None, None),
-            k("real", Real, Normal, None, None),
+            k("REAL", Real, Normal, None, None),
             k("EEX", Eex, Normal, None, None),
             ka("EVAL", Eval, Normal, 'B'),
         ],
@@ -518,7 +518,7 @@ mod tests {
                 .any(|k| k.action == KeyAction::Cursor(CursorDir::Right)),
             "right arrow key must be gone from the keypad"
         );
-        assert_eq!(keypad()[2][3].label, "real");
+        assert_eq!(keypad()[2][3].label, "REAL");
     }
 
     #[test]
