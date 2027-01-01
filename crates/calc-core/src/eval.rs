@@ -3059,7 +3059,7 @@ fn eval_extended_builtin(
                 "fnInt" => {
                     let a = value_as_f64(&v[1])?;
                     let b = value_as_f64(&v[2])?;
-                    if !(a < b) {
+                    if a >= b {
                         return Err(CalcError::DomainError(
                             "fnInt requires lower < upper bound".to_string(),
                         ));
@@ -3076,7 +3076,7 @@ fn eval_extended_builtin(
                 _ => {
                     let a = value_as_f64(&v[1])?;
                     let b = value_as_f64(&v[2])?;
-                    if !(a < b) {
+                    if a >= b {
                         return Err(CalcError::DomainError(
                             "fMin/fMax require lower < upper bound".to_string(),
                         ));
