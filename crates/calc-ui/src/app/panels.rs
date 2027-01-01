@@ -1314,7 +1314,6 @@ mod tests {
             .split('=')
             .nth(1)
             .unwrap()
-            .trim()
             .split_whitespace()
             .next()
             .unwrap()
