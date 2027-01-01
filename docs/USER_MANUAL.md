@@ -215,6 +215,8 @@ Other math:
 | `percent(x, y)`, `pctchg(new, old)` | `x·y/100`; `(new − old)/old·100` |
 | `min(...)`, `max(...)` | smallest / largest of 2+ numeric arguments |
 | `npr(n, r)`, `ncr(n, r)` (aliases `perm`, `comb`) | permutations / combinations, exact, `0 ≤ r ≤ n ≤ 200` |
+| `rand()`, `rand(seed)` | uniform in `[0, 1)`; `rand(seed)` reseeds for reproducibility |
+| `randInt(min, max)`, `randNorm(mu, sigma)`, `randBinom(n, p)` | random integer (inclusive), normal, and binomial samples |
 | `log(x)`, `log(x, base)` | natural log, or log to the given base (rewritten to `ln` when parsed; in programs it is the natural log only) |
 | `factorial(n)`, `gcd(a, b)`, `lcm(a, b)`, `prime(n)`, `pfact(n)` | factorial, greatest/least common divisor, primality test (returns `true`/`false`), prime factorization (as a single-row matrix) |
 | `sum(...)`, `product(...)`, `mean(...)`, `median(...)`, `variance(...)`, `stddev(...)` | statistics over any number of arguments (`variance`/`stddev` are population: divide by `n`) |

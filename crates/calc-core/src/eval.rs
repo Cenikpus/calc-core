@@ -1716,6 +1716,40 @@ fn frac_approx(r: &Rational, max_den: i64) -> Rational {
     }
 }
 
+/// Thread-local xorshift64* state for the random number family.
+thread_local! {
+    static RNG_STATE: std::cell::RefCell<u64> = const { std::cell::RefCell::new(0x2545_F491_4F6C_DD1D) };
+}
+
+fn rng_seed(seed: u64) {
+    RNG_STATE.with(|s| {
+        *s.borrow_mut() = if seed == 0 {
+            0x2545_F491_4F6C_DD1D
+        } else {
+            seed
+        }
+    });
+}
+
+fn rng_next_u64() -> u64 {
+    RNG_STATE.with(|s| {
+        let mut state = *s.borrow();
+        if state == 0 {
+            state = 0x2545_F491_4F6C_DD1D;
+        }
+        state ^= state >> 12;
+        state ^= state << 25;
+        state ^= state >> 27;
+        *s.borrow_mut() = state;
+        state.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    })
+}
+
+/// Uniform random value in `[0, 1)`.
+fn rng_uniform() -> f64 {
+    (rng_next_u64() >> 11) as f64 / (1u64 << 53) as f64
+}
+
 /// The `places` argument of `round(x, n)`: an integer value.
 fn round_places(value: &Value) -> Result<i64, CalcError> {
     match value {
@@ -1827,6 +1861,74 @@ fn eval_call(
             }
             Ok(Value::Real(best.unwrap()))
         }
+        // Random number family. `rand()` is uniform in [0, 1);
+        // `rand(seed)` reseeds and returns the first value.
+        "rand" | "randInt" | "randNorm" | "randBinom" => match name {
+            "rand" => {
+                if args.len() == 1 {
+                    let seed =
+                        value_as_integer(&eval_inner(&args[0], env, ctx, depth + 1, bindings)?)?;
+                    rng_seed(seed as u64);
+                } else if !args.is_empty() {
+                    return Err(arity_error("rand", 0, args.len()));
+                }
+                Ok(Value::Real(Real::from_f64(rng_uniform(), ctx.precision)?))
+            }
+            "randInt" => {
+                if args.len() != 2 {
+                    return Err(arity_error("randInt", 2, args.len()));
+                }
+                let lo = value_as_integer(&eval_inner(&args[0], env, ctx, depth + 1, bindings)?)?;
+                let hi = value_as_integer(&eval_inner(&args[1], env, ctx, depth + 1, bindings)?)?;
+                if lo > hi {
+                    return Err(CalcError::DomainError(
+                        "randInt requires min <= max".to_string(),
+                    ));
+                }
+                let span = (hi - lo) as u64 + 1;
+                Ok(Value::Rational(Rational::from_i64(
+                    lo + (rng_next_u64() % span) as i64,
+                    1,
+                )?))
+            }
+            "randNorm" => {
+                if args.len() != 2 {
+                    return Err(arity_error("randNorm", 2, args.len()));
+                }
+                let mu = value_as_f64(&eval_inner(&args[0], env, ctx, depth + 1, bindings)?)?;
+                let sigma = value_as_f64(&eval_inner(&args[1], env, ctx, depth + 1, bindings)?)?;
+                if !(sigma > 0.0) || !mu.is_finite() {
+                    return Err(CalcError::DomainError(
+                        "randNorm requires sigma > 0".to_string(),
+                    ));
+                }
+                // Box–Muller.
+                let u1 = rng_uniform().max(f64::MIN_POSITIVE);
+                let u2 = rng_uniform();
+                let z = (-2.0 * u1.ln()).sqrt() * (2.0 * std::f64::consts::PI * u2).cos();
+                Ok(Value::Real(Real::from_f64(mu + sigma * z, ctx.precision)?))
+            }
+            _ => {
+                // randBinom
+                if args.len() != 2 {
+                    return Err(arity_error("randBinom", 2, args.len()));
+                }
+                let n = value_as_integer(&eval_inner(&args[0], env, ctx, depth + 1, bindings)?)?;
+                let p = value_as_f64(&eval_inner(&args[1], env, ctx, depth + 1, bindings)?)?;
+                if !(0..=10_000).contains(&n) || !(0.0..=1.0).contains(&p) {
+                    return Err(CalcError::DomainError(
+                        "randBinom requires 0 <= n <= 10000 and 0 <= p <= 1".to_string(),
+                    ));
+                }
+                let mut successes = 0i64;
+                for _ in 0..n {
+                    if rng_uniform() < p {
+                        successes += 1;
+                    }
+                }
+                Ok(Value::Rational(Rational::from_i64(successes, 1)?))
+            }
+        },
         // `remainder`/`mod`: a - b * floor(a / b) (sign of divisor).
         "remainder" | "mod" => {
             if args.len() != 2 {
@@ -3013,6 +3115,56 @@ mod tests {
             (eval_f64(&parse("round(-2.5)").unwrap(), &b, AngleMode::Radians).unwrap() + 3.0).abs()
                 < 1e-12
         );
+    }
+
+    #[test]
+    fn random_family() {
+        // Seeding reproduces the sequence.
+        let first = eval_str("rand(42)", &Env::new(), &ctx()).unwrap();
+        let second = eval_str("rand(42)", &Env::new(), &ctx()).unwrap();
+        assert_eq!(first.to_string(), second.to_string());
+        let third = eval_str("rand()", &Env::new(), &ctx()).unwrap();
+        assert_ne!(first.to_string(), third.to_string());
+        // rand() stays in [0, 1).
+        for _ in 0..50 {
+            let v = eval_str("rand()", &Env::new(), &ctx()).unwrap();
+            let f = match v {
+                Value::Real(r) => r.to_f64_lossy(),
+                other => panic!("expected Real, got {other:?}"),
+            };
+            assert!((0.0..1.0).contains(&f), "rand() = {f}");
+        }
+        // randInt bounds are inclusive.
+        for _ in 0..200 {
+            let v = eval_str("randInt(1, 6)", &Env::new(), &ctx()).unwrap();
+            let n = match v {
+                Value::Rational(r) => r.as_i64().unwrap(),
+                other => panic!("expected integer Rational, got {other:?}"),
+            };
+            assert!((1..=6).contains(&n), "randInt = {n}");
+        }
+        assert!(eval_str("randInt(5, 1)", &Env::new(), &ctx()).is_err());
+        // randNorm: sample mean near 0 over many draws.
+        let mut sum = 0.0;
+        for _ in 0..2000 {
+            sum += match eval_str("randNorm(0, 1)", &Env::new(), &ctx()).unwrap() {
+                Value::Real(r) => r.to_f64_lossy(),
+                other => panic!("expected Real, got {other:?}"),
+            };
+        }
+        assert!((sum / 2000.0).abs() < 0.2, "mean = {}", sum / 2000.0);
+        assert!(eval_str("randNorm(0, -1)", &Env::new(), &ctx()).is_err());
+        // randBinom bounds and errors.
+        for _ in 0..100 {
+            let v = eval_str("randBinom(10, 0.5)", &Env::new(), &ctx()).unwrap();
+            let n = match v {
+                Value::Rational(r) => r.as_i64().unwrap(),
+                other => panic!("expected integer Rational, got {other:?}"),
+            };
+            assert!((0..=10).contains(&n), "randBinom = {n}");
+        }
+        assert!(eval_str("randBinom(10, 1.5)", &Env::new(), &ctx()).is_err());
+        assert!(eval_str("randBinom(-1, 0.5)", &Env::new(), &ctx()).is_err());
     }
 
     #[test]

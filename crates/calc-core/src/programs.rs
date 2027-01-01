@@ -216,7 +216,9 @@ fn builtin_arity(name: &str) -> Option<usize> {
         | "pfact" | "normpdf" | "normcdf" => 1,
         // Binary extended builtins.
         "complex" | "gcd" | "lcm" | "binompmf" | "poissonpmf" | "remainder" | "mod" | "root"
-        | "percent" | "pctchg" | "npr" | "ncr" | "perm" | "comb" => 2,
+        | "percent" | "pctchg" | "npr" | "ncr" | "perm" | "comb" | "randInt" | "randNorm"
+        | "randBinom" => 2,
+        "rand" => 0,
         // convert(value, from-unit Text, to-unit Text).
         "convert" => 3,
         _ => return None,
