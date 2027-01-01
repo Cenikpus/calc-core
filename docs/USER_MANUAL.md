@@ -74,7 +74,7 @@ Rows (left to right). The first column holds the shift keys.
 
 | Row | Keys |
 |---|---|
-| 1 | GRAPH, CAS, HISTORY, MODES, CONST, `▶` |
+| 1 | GRAPH, CAS, HISTORY, MODES, CONST, UNIT |
 | 2 | MTH, PRG, RCL, VAR, `^`, `=` |
 | 3 | `(`, `)`, DEF, *(blank)*, STO, EVAL |
 | 4 | sin, cos, tan, `1/x`, `y^x`, EXP |
@@ -239,6 +239,11 @@ Units of the same dimension add and convert exactly; compound units
 such as `m/s` and `kg*m/s^2` work. Temperature is affine
 (`25_C` is not `25` kelvin-scaled). Unknown units are errors.
 `convert` (§7) converts between units of the same dimension.
+
+The **UNIT** key (top row) opens the **Units tab**: pick a dimension
+(Length, Mass, Time, Energy, Volume, Temperature), an amount, and
+from/to units, then press **Convert**. Incompatible units and bad
+amounts report an error instead of a result.
 
 ## 9. CAS
 

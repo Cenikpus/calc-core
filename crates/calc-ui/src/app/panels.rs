@@ -533,11 +533,13 @@ impl CalcApp {
             ui.selectable_value(&mut self.tab, Tab::Cas, "CAS");
             ui.selectable_value(&mut self.tab, Tab::History, "History");
             ui.selectable_value(&mut self.tab, Tab::Modes, "MODES");
+            ui.selectable_value(&mut self.tab, Tab::Units, "Units");
         });
         match self.tab {
             Tab::Graph => self.graph_panel(ui),
             Tab::Cas => self.cas_panel(ui),
             Tab::Modes => self.modes_panel(ui),
+            Tab::Units => self.units_panel(ui),
             Tab::History => {
                 for line in self.history.iter().rev() {
                     ui.label(line);
@@ -552,6 +554,96 @@ impl CalcApp {
             ui.label("Path:");
             ui.text_edit_singleline(&mut self.path);
         });
+    }
+
+    /// Units offered per dimension, mirroring `calc_core::units`.
+    const DIMENSION_UNITS: &[(&str, &[&str])] = &[
+        ("Length", &["mm", "cm", "m", "km", "in", "ft", "yd", "mi"]),
+        ("Mass", &["mg", "g", "kg", "t", "oz", "lb"]),
+        ("Time", &["ms", "s", "min", "h", "d"]),
+        ("Energy", &["J", "kJ", "cal", "kcal", "Wh"]),
+        ("Volume", &["mL", "L"]),
+        ("Temperature", &["K", "C", "F"]),
+    ];
+
+    /// Switch dimension, resetting from/to to the dimension's first
+    /// two units.
+    pub(crate) fn set_units_dimension(&mut self, dimension: &str) {
+        self.units_dimension = dimension.to_string();
+        if let Some((_, units)) = Self::DIMENSION_UNITS
+            .iter()
+            .find(|(name, _)| *name == dimension)
+        {
+            self.units_from = units[0].to_string();
+            self.units_to = units.get(1).copied().unwrap_or(units[0]).to_string();
+        }
+    }
+
+    /// Convert `units_amount` from `units_from` to `units_to` via
+    /// the engine's `convert` builtin.
+    pub(crate) fn convert_units(&mut self) {
+        let amount = self.units_amount.trim();
+        if amount.is_empty() {
+            self.units_result = "Error: enter an amount".to_string();
+            return;
+        }
+        let expr = format!(
+            "convert({amount}, \"{}\", \"{}\")",
+            self.units_from, self.units_to
+        );
+        match calc_core::eval::eval_str(&expr, &self.calc.env, &self.calc.ctx) {
+            Ok(value) => {
+                self.units_result =
+                    format!("{amount} {} = {value} {}", self.units_from, self.units_to);
+            }
+            Err(e) => self.units_result = format!("Error: {e}"),
+        }
+    }
+
+    fn units_panel(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label("Dimension:");
+            egui::ComboBox::from_id_salt("units_dimension")
+                .selected_text(&self.units_dimension)
+                .show_ui(ui, |ui| {
+                    for (name, _) in Self::DIMENSION_UNITS {
+                        if ui.button(*name).clicked() {
+                            self.set_units_dimension(name);
+                        }
+                    }
+                });
+        });
+        let units: &[&str] = Self::DIMENSION_UNITS
+            .iter()
+            .find(|(name, _)| *name == self.units_dimension)
+            .map(|(_, units)| *units)
+            .unwrap_or(&[]);
+        ui.horizontal(|ui| {
+            ui.label("Amount:");
+            ui.text_edit_singleline(&mut self.units_amount);
+            ui.label("from");
+            egui::ComboBox::from_id_salt("units_from")
+                .selected_text(&self.units_from)
+                .show_ui(ui, |ui| {
+                    for unit in units {
+                        ui.selectable_value(&mut self.units_from, unit.to_string(), *unit);
+                    }
+                });
+            ui.label("to");
+            egui::ComboBox::from_id_salt("units_to")
+                .selected_text(&self.units_to)
+                .show_ui(ui, |ui| {
+                    for unit in units {
+                        ui.selectable_value(&mut self.units_to, unit.to_string(), *unit);
+                    }
+                });
+            if ui.button("Convert").clicked() {
+                self.convert_units();
+            }
+        });
+        if !self.units_result.is_empty() {
+            ui.label(&self.units_result);
+        }
     }
 
     fn modes_panel(&mut self, ui: &mut egui::Ui) {
@@ -912,6 +1004,65 @@ impl CalcApp {
 mod tests {
     use super::*;
     use calc_core::eval::Value;
+
+    #[test]
+    fn convert_units_length_and_temperature() {
+        let mut app = CalcApp {
+            units_amount: "1".to_string(),
+            units_from: "km".to_string(),
+            units_to: "m".to_string(),
+            ..Default::default()
+        };
+        app.convert_units();
+        assert_eq!(app.units_result, "1 km = 1000 m");
+
+        let mut app = CalcApp {
+            units_amount: "32".to_string(),
+            units_from: "F".to_string(),
+            units_to: "C".to_string(),
+            ..Default::default()
+        };
+        app.convert_units();
+        assert_eq!(app.units_result, "32 F = 0 C");
+    }
+
+    #[test]
+    fn convert_units_incompatible_and_bad_amount_are_errors() {
+        let mut app = CalcApp {
+            units_amount: "1".to_string(),
+            units_from: "km".to_string(),
+            units_to: "kg".to_string(),
+            ..Default::default()
+        };
+        app.convert_units();
+        assert!(
+            app.units_result.starts_with("Error:"),
+            "{}",
+            app.units_result
+        );
+
+        let mut app = CalcApp {
+            units_amount: "abc".to_string(),
+            units_from: "km".to_string(),
+            units_to: "m".to_string(),
+            ..Default::default()
+        };
+        app.convert_units();
+        assert!(
+            app.units_result.starts_with("Error:"),
+            "{}",
+            app.units_result
+        );
+    }
+
+    #[test]
+    fn set_units_dimension_resets_from_and_to() {
+        let mut app = CalcApp::default();
+        app.set_units_dimension("Mass");
+        assert_eq!(app.units_dimension, "Mass");
+        assert_eq!(app.units_from, "mg");
+        assert_eq!(app.units_to, "g");
+    }
 
     #[test]
     fn const_hover_text_covers_all_const_labels() {

@@ -24,6 +24,7 @@ pub enum Tab {
     Cas,
     History,
     Modes,
+    Units,
 }
 
 /// Kind of curve a plot entry draws. The prefix form
@@ -109,6 +110,11 @@ pub struct CalcApp {
     pub series_terms: String,
     pub precision_digits: u32,
     pub angle_degrees: bool,
+    pub units_amount: String,
+    pub units_dimension: String,
+    pub units_from: String,
+    pub units_to: String,
+    pub units_result: String,
     pub path: String,
     pub status: String,
     pub program_sources: BTreeMap<String, String>,
@@ -142,6 +148,11 @@ impl Default for CalcApp {
             series_terms: "4".to_string(),
             precision_digits: 34,
             angle_degrees: false,
+            units_amount: "1".to_string(),
+            units_dimension: "Length".to_string(),
+            units_from: "m".to_string(),
+            units_to: "km".to_string(),
+            units_result: String::new(),
             path: "workspace.json".to_string(),
             status: "Ready".to_string(),
             program_sources: BTreeMap::new(),

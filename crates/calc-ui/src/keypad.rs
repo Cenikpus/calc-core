@@ -87,6 +87,7 @@ pub enum KeyAction {
     SwapKey,
     HistoryKey,
     Modes,
+    Units,
     NextMenu,
     Define,
     /// Placeholder for a blanked-out key slot (temporarily unused).
@@ -240,7 +241,7 @@ fn build_keypad() -> Vec<Vec<Key>> {
             k("HISTORY", HistoryKey, Normal, None, None),
             k("MODES", Modes, Normal, None, None),
             k("CONST", SoftMenuAction::Const.into(), Normal, None, None),
-            k("", AppNoop(""), Normal, None, None),
+            k("UNIT", Units, Normal, None, None),
         ],
         vec![
             k("MTH", SoftMenuAction::Trig.into(), Normal, None, None),
@@ -411,7 +412,8 @@ mod tests {
         assert_eq!(count(&|k| k.action == KeyAction::ShiftF), 1);
         assert_eq!(count(&|k| k.action == KeyAction::ShiftG), 1);
         assert_eq!(count(&|k| k.action == KeyAction::Alpha), 1);
-        assert_eq!(count(&|k| matches!(k.action, KeyAction::AppNoop(_))), 1);
+        assert_eq!(count(&|k| k.action == KeyAction::Units), 1);
+        assert_eq!(count(&|k| matches!(k.action, KeyAction::AppNoop(_))), 0);
         for d in '0'..='9' {
             assert_eq!(
                 count(&|k| k.action == KeyAction::Digit(d)),
