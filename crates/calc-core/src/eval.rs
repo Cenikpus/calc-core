@@ -410,6 +410,31 @@ pub fn eval_f64(
                 }
             }
             Expr::Call { name, args } => match name.as_str() {
+                // `log`: natural log, optionally to a given base.
+                // (The parser rewrites `log(...)` to `ln`; this arm
+                // covers directly-constructed expressions.)
+                "log" => match args.len() {
+                    1 => {
+                        let arg = go(&args[0], bindings, angle, depth + 1)?;
+                        if arg <= 0.0 {
+                            return Err(CalcError::DomainError(
+                                "log of non-positive value".to_string(),
+                            ));
+                        }
+                        Ok(arg.ln())
+                    }
+                    2 => {
+                        let x = go(&args[0], bindings, angle, depth + 1)?;
+                        let base = go(&args[1], bindings, angle, depth + 1)?;
+                        if x <= 0.0 || base <= 0.0 || base == 1.0 {
+                            return Err(CalcError::DomainError(
+                                "log of non-positive value or base 1".to_string(),
+                            ));
+                        }
+                        Ok(x.ln() / base.ln())
+                    }
+                    _ => Err(arity_error("log", 1, args.len())),
+                },
                 "sin" | "cos" | "tan" | "sec" | "csc" | "cot" | "exp" | "ln" | "log10" | "sqrt"
                 | "abs" | "asin" | "acos" | "atan" | "arcsec" | "arccsc" | "arccot" | "sinh"
                 | "cosh" | "tanh" | "asinh" | "acosh" | "atanh" | "erf" | "erfi" | "fresnels"
@@ -1487,6 +1512,26 @@ fn eval_call(
     bindings: &[(&str, Value)],
 ) -> Result<Value, CalcError> {
     match name {
+        // `log` is an alias for the natural log, optionally to a
+        // given base. The parser rewrites `log(...)` calls to `ln`,
+        // so this arm serves program tokens, which bypass parsing.
+        "log" => match args.len() {
+            1 => {
+                let arg =
+                    value_to_real(&eval_inner(&args[0], env, ctx, depth + 1, bindings)?, ctx)?;
+                Ok(Value::Real(arg.ln(ctx.precision)?))
+            }
+            2 => {
+                let x = value_to_real(&eval_inner(&args[0], env, ctx, depth + 1, bindings)?, ctx)?;
+                let base =
+                    value_to_real(&eval_inner(&args[1], env, ctx, depth + 1, bindings)?, ctx)?;
+                Ok(Value::Real(
+                    x.ln(ctx.precision)?
+                        .div(&base.ln(ctx.precision)?, ctx.precision)?,
+                ))
+            }
+            _ => Err(arity_error("log", 1, args.len())),
+        },
         "sin" | "cos" | "tan" | "sec" | "csc" | "cot" | "exp" | "ln" | "log10" | "sqrt" | "abs"
         | "asin" | "acos" | "atan" | "arcsec" | "arccsc" | "arccot" | "sinh" | "cosh" | "tanh"
         | "asinh" | "acosh" | "atanh" | "erf" | "erfi" | "fresnels" | "fresnelc" | "ei" | "ci"
@@ -2382,6 +2427,56 @@ mod tests {
             eval_str("log10(-2)", &Env::new(), &ctx()),
             Err(CalcError::DomainError(_))
         ));
+    }
+
+    #[test]
+    fn log_is_natural_log_with_optional_base() {
+        // One argument: natural log (math/programming convention).
+        assert_eq!(
+            rational_str_or_real(&eval_str("log(1)", &Env::new(), &ctx()).unwrap()),
+            "0"
+        );
+        let v = eval_str("log(100)", &Env::new(), &ctx()).unwrap();
+        assert!(
+            (v.to_string().parse::<f64>().unwrap() - 100f64.ln()).abs() < 1e-12,
+            "log(100) = {v}"
+        );
+        // Two arguments: log base `base`.
+        assert_eq!(
+            rational_str_or_real(&eval_str("log(100, 10)", &Env::new(), &ctx()).unwrap()),
+            "2"
+        );
+        assert_eq!(
+            rational_str_or_real(&eval_str("log(8, 2)", &Env::new(), &ctx()).unwrap()),
+            "3"
+        );
+        // Domains: non-positive argument or base, base 1.
+        for bad in [
+            "log(0)",
+            "log(-1)",
+            "log(100, 0)",
+            "log(100, -2)",
+            "log(100, 1)",
+        ] {
+            assert!(
+                eval_str(bad, &Env::new(), &ctx()).is_err(),
+                "{bad} must be an error"
+            );
+        }
+        // Wrong arities are errors, not panics.
+        assert!(eval_str("log()", &Env::new(), &ctx()).is_err());
+        assert!(eval_str("log(1, 2, 3)", &Env::new(), &ctx()).is_err());
+        // The f64 path agrees.
+        let b = HashMap::new();
+        assert!(
+            (eval_f64(&parse("log(100)").unwrap(), &b, AngleMode::Radians).unwrap() - 100f64.ln())
+                .abs()
+                < 1e-12
+        );
+        assert!(
+            (eval_f64(&parse("log(8, 2)").unwrap(), &b, AngleMode::Radians).unwrap() - 3.0).abs()
+                < 1e-12
+        );
     }
 
     #[test]

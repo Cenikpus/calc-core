@@ -179,6 +179,7 @@ Other math:
 | Function | Meaning |
 |---|---|
 | `exp(x)`, `ln(x)`, `log10(x)`, `sqrt(x)`, `abs(x)` | exponential, natural log, base-10 log, square root, absolute value |
+| `log(x)`, `log(x, base)` | natural log, or log to the given base (rewritten to `ln` when parsed; in programs it is the natural log only) |
 | `factorial(n)`, `gcd(a, b)`, `lcm(a, b)`, `prime(n)`, `pfact(n)` | factorial, greatest/least common divisor, primality test (returns `true`/`false`), prime factorization (as a single-row matrix) |
 | `sum(...)`, `product(...)`, `mean(...)`, `median(...)`, `variance(...)`, `stddev(...)` | statistics over any number of arguments |
 | `normpdf(x)`, `normcdf(x)` | standard normal density / cumulative (mean 0, σ 1) |
@@ -189,7 +190,8 @@ Other math:
 
 Matrices (see §7.1): `det`, `inv`, `transpose`, `trace`.
 
-There is no `log` function — use `ln` or `log10`.
+The LOG key inserts `log10(` and its `f` shift inserts `ln(`; type
+`log` for the natural log (or `log(x, base)` for another base).
 
 ### 7.1 Matrices
 

@@ -428,6 +428,36 @@ impl Parser {
                             }
                         }
                     }
+                    // `log` follows the math/programming convention:
+                    // natural log, optionally to a given base. Rewrite
+                    // to `ln` here so eval and the CAS see one form.
+                    if name == "log" {
+                        match args.len() {
+                            1 => {
+                                return Ok(Expr::Call {
+                                    name: "ln".to_string(),
+                                    args,
+                                });
+                            }
+                            2 => {
+                                let mut args = args.into_iter();
+                                let x = args.next().unwrap();
+                                let base = args.next().unwrap();
+                                return Ok(Expr::BinOp {
+                                    op: BinOp::Div,
+                                    lhs: Box::new(Expr::Call {
+                                        name: "ln".to_string(),
+                                        args: vec![x],
+                                    }),
+                                    rhs: Box::new(Expr::Call {
+                                        name: "ln".to_string(),
+                                        args: vec![base],
+                                    }),
+                                });
+                            }
+                            _ => {}
+                        }
+                    }
                     Ok(Expr::Call { name, args })
                 } else {
                     match name.as_str() {
@@ -772,6 +802,21 @@ mod tests {
         assert_eq!(parse("f()").unwrap().to_string(), "f()");
         assert_eq!(parse("sin (x)").unwrap().to_string(), "sin(x)");
         assert_eq!(parse("max(1, 2, 3)").unwrap().to_string(), "max(1, 2, 3)");
+    }
+
+    #[test]
+    fn log_normalizes_to_ln() {
+        // log(x) is the natural log; log(x, base) is ln(x)/ln(base).
+        assert_eq!(parse("log(100)").unwrap().to_string(), "ln(100)");
+        assert_eq!(parse("log(x)").unwrap().to_string(), "ln(x)");
+        assert_eq!(
+            parse("log(100, 10)").unwrap().to_string(),
+            "ln(100) / ln(10)"
+        );
+        assert_eq!(parse("log(x, 2)").unwrap().to_string(), "ln(x) / ln(2)");
+        // Other arities stay as `log` so eval reports an arity error.
+        assert_eq!(parse("log()").unwrap().to_string(), "log()");
+        assert_eq!(parse("log(1, 2, 3)").unwrap().to_string(), "log(1, 2, 3)");
     }
 
     #[test]

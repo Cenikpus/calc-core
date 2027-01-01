@@ -206,10 +206,10 @@ fn parse_error(message: impl Into<String>) -> CalcError {
 fn builtin_arity(name: &str) -> Option<usize> {
     Some(match name {
         // Unary numeric / special functions.
-        "sin" | "cos" | "tan" | "sec" | "csc" | "cot" | "exp" | "ln" | "log10" | "sqrt" | "abs"
-        | "asin" | "acos" | "atan" | "arcsec" | "arccsc" | "arccot" | "sinh" | "cosh" | "tanh"
-        | "asinh" | "acosh" | "atanh" | "erf" | "erfi" | "fresnels" | "fresnelc" | "ei" | "ci"
-        | "si" | "gamma" | "digamma" | "lambertw" => 1,
+        "sin" | "cos" | "tan" | "sec" | "csc" | "cot" | "exp" | "ln" | "log" | "log10" | "sqrt"
+        | "abs" | "asin" | "acos" | "atan" | "arcsec" | "arccsc" | "arccot" | "sinh" | "cosh"
+        | "tanh" | "asinh" | "acosh" | "atanh" | "erf" | "erfi" | "fresnels" | "fresnelc"
+        | "ei" | "ci" | "si" | "gamma" | "digamma" | "lambertw" => 1,
         // Unary extended builtins.
         "re" | "im" | "conj" | "det" | "inv" | "transpose" | "trace" | "factorial" | "prime"
         | "pfact" | "normpdf" | "normcdf" => 1,
@@ -877,6 +877,15 @@ mod tests {
             let program = parse_program(source).unwrap();
             let mut calc = Calculator::new();
             assert!(execute_program(&program, &mut calc).is_err(), "{source}");
+        }
+    }
+
+    #[test]
+    fn program_log_token_is_natural_log() {
+        let calc = run("lg: 100 log");
+        match calc.stack.last().unwrap() {
+            Value::Real(r) => assert!((r.to_f64_lossy() - 100f64.ln()).abs() < 1e-12),
+            other => panic!("expected Real, got {other:?}"),
         }
     }
 

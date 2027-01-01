@@ -419,6 +419,17 @@ mod tests {
     }
 
     #[test]
+    fn differentiate_log_via_ln_normalization() {
+        // The parser rewrites log(x) to ln(x), so the CAS sees ln.
+        assert_eq!(
+            differentiate(&p("log(x)"), "x").unwrap().to_string(),
+            "1 / x"
+        );
+        let d = differentiate(&p("log(x, 2)"), "x").unwrap();
+        assert!((eval_num(&d, "x", 2.0) - 1.0 / (2.0 * 2f64.ln())).abs() < 1e-12);
+    }
+
+    #[test]
     fn differentiate_constant_base_power_requires_positive_base() {
         assert!(differentiate(&p("(-2) ^ x"), "x").is_err());
         assert!(differentiate(&p("0 ^ x"), "x").is_err());
