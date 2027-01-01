@@ -333,6 +333,50 @@ mod tests {
     }
 
     #[test]
+    fn every_factor_matches_its_exact_definition() {
+        // Each factor must equal the exact decimal definition of the
+        // unit (SI / US customary exact by definition). This guards
+        // against digit-transposition typos in the table.
+        let dec = |s: &str| Rational::from_decimal_str(s).unwrap();
+        let cases: &[(&str, &str)] = &[
+            ("mm", "0.001"),
+            ("cm", "0.01"),
+            ("m", "1"),
+            ("km", "1000"),
+            ("in", "0.0254"),
+            ("ft", "0.3048"),
+            ("yd", "0.9144"),
+            ("mi", "1609.344"),
+            ("mg", "0.000001"),
+            ("g", "0.001"),
+            ("kg", "1"),
+            ("t", "1000"),
+            ("oz", "0.028349523125"),
+            ("lb", "0.45359237"),
+            ("ms", "0.001"),
+            ("s", "1"),
+            ("min", "60"),
+            ("h", "3600"),
+            ("d", "86400"),
+            ("J", "1"),
+            ("kJ", "1000"),
+            ("cal", "4.184"),
+            ("kcal", "4184"),
+            ("Wh", "3600"),
+            ("mL", "0.001"),
+            ("L", "1"),
+            ("floz", "0.0295735295625"),
+            ("cup", "0.2365882365"),
+            ("pt", "0.473176473"),
+            ("qt", "0.946352946"),
+            ("gal", "3.785411784"),
+        ];
+        for (name, decimal) in cases {
+            assert_eq!(factor(name), dec(decimal), "factor for {name}");
+        }
+    }
+
+    #[test]
     fn unknown_units_are_rejected() {
         assert!(!is_known_unit("foo"));
         assert!(!is_known_unit(""));
@@ -343,6 +387,31 @@ mod tests {
         assert!(parse_compound("m/foo").is_none());
         assert!(parse_compound("foo/s").is_none());
         assert!(parse_compound("m/s").is_some());
+    }
+
+    #[test]
+    fn temperature_round_trips_are_exact() {
+        let r = |n: i64, d: i64| Rational::from_i64(n, d).unwrap();
+        for (value, unit) in [
+            (r(25, 1), "C"),
+            (r(32, 1), "F"),
+            (r(212, 1), "F"),
+            (r(0, 1), "K"),
+            (r(-40, 1), "C"),
+        ] {
+            let kelvin = temperature_to_kelvin(&value, unit).unwrap();
+            assert_eq!(temperature_from_kelvin(&kelvin, unit).unwrap(), value);
+            for other in ["K", "C", "F"] {
+                let back =
+                    temperature_from_kelvin(&temperature_to_kelvin(&value, unit).unwrap(), other)
+                        .unwrap();
+                assert_eq!(
+                    temperature_to_kelvin(&back, other).unwrap(),
+                    kelvin,
+                    "{value} {unit} -> {other} -> K"
+                );
+            }
+        }
     }
 
     #[test]
