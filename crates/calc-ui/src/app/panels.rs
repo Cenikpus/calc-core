@@ -712,7 +712,11 @@ impl CalcApp {
             .unwrap_or(&[]);
         ui.horizontal(|ui| {
             ui.label("Amount:");
-            ui.text_edit_singleline(&mut self.units_amount);
+            let amount_response = ui.text_edit_singleline(&mut self.units_amount);
+            // Enter in the amount field submits the conversion.
+            if amount_response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                self.convert_units();
+            }
             ui.label("from");
             egui::ComboBox::from_id_salt("units_from")
                 .selected_text(&self.units_from)
@@ -1321,6 +1325,18 @@ mod tests {
         };
         app.convert_units();
         assert_eq!(app.units_result, "32 F = 0 C");
+    }
+
+    #[test]
+    fn convert_units_cm_to_ft() {
+        let mut app = CalcApp {
+            units_amount: "400".to_string(),
+            units_from: "cm".to_string(),
+            units_to: "ft".to_string(),
+            ..Default::default()
+        };
+        app.convert_units();
+        assert_eq!(app.units_result, "400 cm = 5000/381 ft");
     }
 
     #[test]

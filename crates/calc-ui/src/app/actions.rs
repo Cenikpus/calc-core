@@ -446,6 +446,14 @@ impl CalcApp {
             }
             KeyAction::Enter => {
                 self.alpha = AlphaMode::Off;
+                // On the Units tab, Enter with an empty entry converts
+                // instead of duplicating level 1 (which would report
+                // stack underflow on an empty stack).
+                if self.tab == Tab::Units && self.entry.trim().is_empty() {
+                    self.convert_units();
+                    self.mark_dirty();
+                    return;
+                }
                 // An explicit plot prefix (`parametric: ...`, ...) is
                 // a plot definition, not a stack value.
                 if let Some((kind, body)) = split_plot_prefix(&self.entry) {
@@ -1342,6 +1350,20 @@ mod tests {
         };
         app.apply_key(KeyAction::Enter);
         assert_eq!(app.history.last().unwrap(), "2 + 3 * 4 = 14");
+    }
+
+    #[test]
+    fn enter_on_units_tab_converts_instead_of_duplicating() {
+        let mut app = CalcApp {
+            tab: Tab::Units,
+            units_amount: "400".to_string(),
+            units_from: "cm".to_string(),
+            units_to: "ft".to_string(),
+            ..Default::default()
+        };
+        app.apply_key(KeyAction::Enter);
+        assert_eq!(app.units_result, "400 cm = 5000/381 ft");
+        assert!(app.calc.stack.is_empty());
     }
 
     #[test]
