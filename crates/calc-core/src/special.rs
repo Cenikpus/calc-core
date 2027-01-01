@@ -923,6 +923,7 @@ pub fn incomplete_beta_p(x: f64, a: f64, b: f64) -> Result<f64, CalcError> {
 
 /// Inverse standard normal CDF (Acklam's approximation, refined by
 /// Newton steps against `erf_f64`).
+#[allow(clippy::excessive_precision)]
 pub fn inv_norm_f64(p: f64) -> Result<f64, CalcError> {
     if !(0.0..1.0).contains(&p) {
         return Err(CalcError::DomainError(

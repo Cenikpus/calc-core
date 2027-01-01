@@ -2648,7 +2648,7 @@ fn eval_extended_builtin(
             } else {
                 return Err(arity_error("normpdf", 1, args.len()));
             };
-            if !(sigma > 0.0) {
+            if sigma <= 0.0 || !sigma.is_finite() {
                 return Err(CalcError::DomainError(
                     "normpdf requires sigma > 0".to_string(),
                 ));
@@ -2706,7 +2706,7 @@ fn eval_extended_builtin(
             } else {
                 return Err(arity_error("invNorm", 1, args.len()));
             };
-            if !(sigma > 0.0) {
+            if sigma <= 0.0 || !sigma.is_finite() {
                 return Err(CalcError::DomainError(
                     "invNorm requires sigma > 0".to_string(),
                 ));
@@ -2719,7 +2719,7 @@ fn eval_extended_builtin(
             let n = value_as_integer(&v[0])?;
             let p = value_as_f64(&v[1])?;
             let x = value_as_integer(&v[2])?;
-            if n < 0 || n > 10_000 || !(0.0..=1.0).contains(&p) || x < 0 {
+            if !(0..=10_000).contains(&n) || !(0.0..=1.0).contains(&p) || x < 0 {
                 return Err(CalcError::DomainError(
                     "binomcdf arguments out of range".to_string(),
                 ));
@@ -2737,7 +2737,7 @@ fn eval_extended_builtin(
             let v = eval_args(2)?;
             let lambda = value_as_f64(&v[0])?;
             let x = value_as_integer(&v[1])?;
-            if !(lambda >= 0.0) || x < 0 {
+            if lambda < 0.0 || !lambda.is_finite() || x < 0 {
                 return Err(CalcError::DomainError(
                     "poissoncdf arguments out of range".to_string(),
                 ));
@@ -2782,7 +2782,7 @@ fn eval_extended_builtin(
             let v = eval_args(2)?;
             let lambda = value_as_f64(&v[0])?;
             let x = value_as_f64(&v[1])?;
-            if !(lambda > 0.0) {
+            if lambda <= 0.0 || !lambda.is_finite() {
                 return Err(CalcError::DomainError(
                     "expcdf requires lambda > 0".to_string(),
                 ));
@@ -2798,7 +2798,7 @@ fn eval_extended_builtin(
             let v = eval_args(2)?;
             let p = value_as_f64(&v[0])?;
             let lambda = value_as_f64(&v[1])?;
-            if !(0.0..1.0).contains(&p) || !(lambda > 0.0) {
+            if !(0.0..1.0).contains(&p) || lambda <= 0.0 || !lambda.is_finite() {
                 return Err(CalcError::DomainError(
                     "invExp requires 0 < p < 1 and lambda > 0".to_string(),
                 ));
@@ -2812,7 +2812,7 @@ fn eval_extended_builtin(
             let v = eval_args(2)?;
             let x = value_as_f64(&v[0])?;
             let df = value_as_f64(&v[1])?;
-            if !(df > 0.0) {
+            if df <= 0.0 || !df.is_finite() {
                 return Err(CalcError::DomainError("tcdf requires df > 0".to_string()));
             }
             Ok(Value::Real(Real::from_f64(
@@ -2824,7 +2824,7 @@ fn eval_extended_builtin(
             let v = eval_args(2)?;
             let p = value_as_f64(&v[0])?;
             let df = value_as_f64(&v[1])?;
-            if !(0.0..1.0).contains(&p) || !(df > 0.0) {
+            if !(0.0..1.0).contains(&p) || df <= 0.0 || !df.is_finite() {
                 return Err(CalcError::DomainError(
                     "invT requires 0 < p < 1 and df > 0".to_string(),
                 ));
@@ -2838,7 +2838,7 @@ fn eval_extended_builtin(
             let v = eval_args(2)?;
             let x = value_as_f64(&v[0])?;
             let df = value_as_f64(&v[1])?;
-            if !(df > 0.0) {
+            if df <= 0.0 || !df.is_finite() {
                 return Err(CalcError::DomainError(
                     "chi2cdf requires df > 0".to_string(),
                 ));
@@ -2854,7 +2854,7 @@ fn eval_extended_builtin(
             let v = eval_args(2)?;
             let p = value_as_f64(&v[0])?;
             let df = value_as_f64(&v[1])?;
-            if !(0.0..1.0).contains(&p) || !(df > 0.0) {
+            if !(0.0..1.0).contains(&p) || df <= 0.0 || !df.is_finite() {
                 return Err(CalcError::DomainError(
                     "invChi2 requires 0 < p < 1 and df > 0".to_string(),
                 ));
