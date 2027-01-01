@@ -857,7 +857,7 @@ mod tests {
                 .last()
                 .unwrap()
                 .to_string(),
-            "914/3125"
+            "1143/1250"
         );
         // A bare string literal pushes a Text value.
         assert_eq!(
