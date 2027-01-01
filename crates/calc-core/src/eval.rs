@@ -1716,7 +1716,7 @@ fn frac_approx(r: &Rational, max_den: i64) -> Rational {
     }
 }
 
-/// Thread-local xorshift64* state for the random number family.
+// Thread-local xorshift64* state for the random number family.
 thread_local! {
     static RNG_STATE: std::cell::RefCell<u64> = const { std::cell::RefCell::new(0x2545_F491_4F6C_DD1D) };
 }
@@ -1897,7 +1897,7 @@ fn eval_call(
                 }
                 let mu = value_as_f64(&eval_inner(&args[0], env, ctx, depth + 1, bindings)?)?;
                 let sigma = value_as_f64(&eval_inner(&args[1], env, ctx, depth + 1, bindings)?)?;
-                if !(sigma > 0.0) || !mu.is_finite() {
+                if sigma <= 0.0 || !sigma.is_finite() || !mu.is_finite() {
                     return Err(CalcError::DomainError(
                         "randNorm requires sigma > 0".to_string(),
                     ));
