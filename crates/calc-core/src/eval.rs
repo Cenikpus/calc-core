@@ -1824,6 +1824,69 @@ fn inv_chi2_f64(p: f64, df: f64) -> Result<f64, CalcError> {
     Ok(0.5 * (lo + hi))
 }
 
+/// Adaptive Simpson's rule for `fnInt`.
+fn adaptive_simpson(
+    f: &mut dyn FnMut(f64) -> Result<f64, CalcError>,
+    a: f64,
+    b: f64,
+    eps: f64,
+    depth: u32,
+) -> Result<f64, CalcError> {
+    let m = 0.5 * (a + b);
+    let fa = f(a)?;
+    let fm = f(m)?;
+    let fb = f(b)?;
+    let whole = (b - a) / 6.0 * (fa + 4.0 * fm + fb);
+    let lm = 0.5 * (a + m);
+    let rm = 0.5 * (m + b);
+    let flm = f(lm)?;
+    let frm = f(rm)?;
+    let left = (m - a) / 6.0 * (fa + 4.0 * flm + fm);
+    let right = (b - m) / 6.0 * (fm + 4.0 * frm + fb);
+    let delta = left + right - whole;
+    if depth == 0 || delta.abs() <= 15.0 * eps {
+        Ok(left + right + delta / 15.0)
+    } else {
+        Ok(adaptive_simpson(f, a, m, eps / 2.0, depth - 1)?
+            + adaptive_simpson(f, m, b, eps / 2.0, depth - 1)?)
+    }
+}
+
+/// Golden-section search for an extremum of `f` on `[a, b]`
+/// (assumed unimodal). Returns the extremum *value*.
+fn golden_extremum(
+    f: &mut dyn FnMut(f64) -> Result<f64, CalcError>,
+    mut a: f64,
+    mut b: f64,
+    maximize: bool,
+) -> Result<f64, CalcError> {
+    let inv_phi = (5.0f64.sqrt() - 1.0) / 2.0;
+    let mut c = b - inv_phi * (b - a);
+    let mut d = a + inv_phi * (b - a);
+    let mut fc = f(c)?;
+    let mut fd = f(d)?;
+    for _ in 0..200 {
+        if b - a < 1e-12 {
+            break;
+        }
+        let better = if maximize { fc < fd } else { fc > fd };
+        if better {
+            a = c;
+            c = d;
+            fc = fd;
+            d = a + inv_phi * (b - a);
+            fd = f(d)?;
+        } else {
+            b = d;
+            d = c;
+            fd = fc;
+            c = b - inv_phi * (b - a);
+            fc = f(c)?;
+        }
+    }
+    f(0.5 * (a + b))
+}
+
 /// The `places` argument of `round(x, n)`: an integer value.
 fn round_places(value: &Value) -> Result<i64, CalcError> {
     match value {
@@ -2386,7 +2449,7 @@ fn eval_call(
         | "mean" | "variance" | "stddev" | "median" | "sum" | "product" | "normpdf" | "normcdf"
         | "invNorm" | "binompmf" | "binomcdf" | "poissonpmf" | "poissoncdf" | "geometpdf"
         | "geometcdf" | "expcdf" | "invExp" | "tcdf" | "invT" | "chi2cdf" | "invChi2" | "gcd"
-        | "lcm" | "factorial" | "prime" | "pfact" => {
+        | "lcm" | "factorial" | "prime" | "pfact" | "fnInt" | "nDeriv" | "fMin" | "fMax" => {
             eval_extended_builtin(name, args, env, ctx, depth, bindings)
         }
         _ => {
@@ -2975,6 +3038,55 @@ fn eval_extended_builtin(
             // Primes are positive by definition.
             Ok(Value::Bool(n > 0 && is_prime_u64(n as u64)))
         }
+        "fnInt" | "nDeriv" | "fMin" | "fMax" => {
+            let expected = if name == "nDeriv" { 2 } else { 3 };
+            let v = eval_args(expected)?;
+            let source = match &v[0] {
+                Value::Text(t) => t.clone(),
+                _ => {
+                    return Err(CalcError::DomainError(format!(
+                        "{name} expects an expression string as first argument"
+                    )))
+                }
+            };
+            let expr = parser::parse(&source)?;
+            let mut bindings: HashMap<String, f64> = HashMap::new();
+            let mut eval_at = |x: f64| -> Result<f64, CalcError> {
+                bindings.insert("x".to_string(), x);
+                eval_f64(&expr, &bindings, ctx.angle_mode)
+            };
+            match name {
+                "fnInt" => {
+                    let a = value_as_f64(&v[1])?;
+                    let b = value_as_f64(&v[2])?;
+                    if !(a < b) {
+                        return Err(CalcError::DomainError(
+                            "fnInt requires lower < upper bound".to_string(),
+                        ));
+                    }
+                    let result = adaptive_simpson(&mut eval_at, a, b, 1e-10, 20)?;
+                    Ok(Value::Real(Real::from_f64(result, ctx.precision)?))
+                }
+                "nDeriv" => {
+                    let x = value_as_f64(&v[1])?;
+                    let h = 1e-6 * x.abs().max(1.0);
+                    let result = (eval_at(x + h)? - eval_at(x - h)?) / (2.0 * h);
+                    Ok(Value::Real(Real::from_f64(result, ctx.precision)?))
+                }
+                _ => {
+                    let a = value_as_f64(&v[1])?;
+                    let b = value_as_f64(&v[2])?;
+                    if !(a < b) {
+                        return Err(CalcError::DomainError(
+                            "fMin/fMax require lower < upper bound".to_string(),
+                        ));
+                    }
+                    let maximize = name == "fMax";
+                    let result = golden_extremum(&mut eval_at, a, b, maximize)?;
+                    Ok(Value::Real(Real::from_f64(result, ctx.precision)?))
+                }
+            }
+        }
         "pfact" => {
             let v = eval_args(1)?;
             let n = value_as_integer(&v[0])?;
@@ -3412,6 +3524,31 @@ mod tests {
             (eval_f64(&parse("round(-2.5)").unwrap(), &b, AngleMode::Radians).unwrap() + 3.0).abs()
                 < 1e-12
         );
+    }
+
+    #[test]
+    fn numeric_calculus() {
+        let close = |s: &str, expected: f64| {
+            let v = eval_str(s, &Env::new(), &ctx()).unwrap();
+            let f = match v {
+                Value::Real(r) => r.to_f64_lossy(),
+                other => panic!("expected Real, got {other:?}"),
+            };
+            assert!(
+                (f - expected).abs() < 1e-8,
+                "{s} = {f}, expected {expected}"
+            );
+        };
+        close(r#"fnInt("x ^ 2", 0, 3)"#, 9.0);
+        close(r#"fnInt("sin(x)", 0, pi)"#, 2.0);
+        close(r#"fnInt("exp(x)", 0, 1)"#, std::f64::consts::E - 1.0);
+        close(r#"nDeriv("x ^ 2", 3)"#, 6.0);
+        close(r#"nDeriv("sin(x)", 0)"#, 1.0);
+        close(r#"fMin("x ^ 2 - 2 * x + 1", 0, 3)"#, 0.0);
+        close(r#"fMax("sin(x)", 0, pi)"#, 1.0);
+        assert!(eval_str(r#"fnInt("sqrt(", 0, 1)"#, &Env::new(), &ctx()).is_err());
+        assert!(eval_str(r#"fnInt("x ^ 2", 1, 0)"#, &Env::new(), &ctx()).is_err());
+        assert!(eval_str(r#"fnInt(1, 0, 1)"#, &Env::new(), &ctx()).is_err());
     }
 
     #[test]
