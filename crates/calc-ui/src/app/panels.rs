@@ -1,5 +1,6 @@
 //! UI panels: keypad, right-hand tab area, graph, CAS, and modes.
 
+use super::actions::split_top_level_comma;
 use super::legend::{draw_arrow, draw_legend_bold, measured_legend_width};
 use super::*;
 use crate::keypad::{keypad, CursorDir, KeyAction, KeyKind, ShiftMode, SoftMenu};
@@ -240,7 +241,7 @@ impl CalcApp {
     /// are unchanged since the last sample.
     fn sampled_curve(&mut self, plot: &PlotEntry) -> Option<Vec<Polyline>> {
         let key = graph_cache_key(
-            &plot.expr,
+            &plot.label,
             &self.viewport,
             &self.calc.ctx,
             &self.env_fingerprint(),
@@ -248,14 +249,17 @@ impl CalcApp {
         if let Some(lines) = self.graph_cache.get(&key) {
             return Some(lines.clone());
         }
-        let expr = parser::parse(&plot.expr).ok()?;
-        let lines = sample_curve(
-            &Curve::Function(expr),
-            &self.viewport,
-            &self.calc.env,
-            &self.calc.ctx,
-        )
-        .ok()?;
+        let curve = match plot.kind {
+            PlotKind::Function => Curve::Function(parser::parse(&plot.expr).ok()?),
+            PlotKind::Parametric => {
+                let (x_part, y_part) = split_top_level_comma(&plot.expr)?;
+                Curve::parametric(parser::parse(&x_part).ok()?, parser::parse(&y_part).ok()?)
+            }
+            PlotKind::Polar => Curve::polar(parser::parse(&plot.expr).ok()?),
+            PlotKind::Implicit => Curve::implicit(parser::parse(&plot.expr).ok()?),
+            PlotKind::Sequence => Curve::sequence(parser::parse(&plot.expr).ok()?),
+        };
+        let lines = sample_curve(&curve, &self.viewport, &self.calc.env, &self.calc.ctx).ok()?;
         if self.graph_cache.len() >= 32 {
             self.graph_cache.clear();
         }
@@ -592,7 +596,11 @@ impl CalcApp {
             ui.label("No plots yet — type a function of x and press ENTER.");
         } else {
             for (idx, plot) in self.plots.iter().enumerate() {
-                ui.colored_label(plot_color(idx), format!("y = {}", plot.expr));
+                let text = match plot.kind {
+                    PlotKind::Function => format!("y = {}", plot.expr),
+                    _ => plot.label.clone(),
+                };
+                ui.colored_label(plot_color(idx), text);
             }
         }
         ui.horizontal(|ui| {
@@ -961,6 +969,7 @@ mod tests {
     fn sampled_curve_caches_by_expr_viewport_and_ctx() {
         let mut app = CalcApp::default();
         let plot = PlotEntry {
+            kind: PlotKind::Function,
             label: "sin(x)".to_string(),
             expr: "sin(x)".to_string(),
         };
@@ -981,6 +990,31 @@ mod tests {
     }
 
     #[test]
+    fn sampled_curve_dispatches_all_plot_kinds() {
+        let mut app = CalcApp::default();
+        for (kind, expr) in [
+            (PlotKind::Function, "x ^ 2".to_string()),
+            (PlotKind::Parametric, "cos(t), sin(t)".to_string()),
+            (PlotKind::Polar, "1".to_string()),
+            (PlotKind::Implicit, "x ^ 2 + y ^ 2 - 1".to_string()),
+            (PlotKind::Sequence, "n ^ 2".to_string()),
+        ] {
+            let plot = PlotEntry {
+                kind,
+                label: format!("{}: {expr}", kind.prefix()),
+                expr,
+            };
+            let lines = app
+                .sampled_curve(&plot)
+                .unwrap_or_else(|| panic!("sample {kind:?}"));
+            assert!(
+                lines.iter().map(Vec::len).sum::<usize>() > 0,
+                "{kind:?} produced no points"
+            );
+        }
+    }
+
+    #[test]
     fn sampled_curve_cache_invalidates_on_env_change() {
         let mut app = CalcApp::default();
         app.calc.env.define_variable(
@@ -988,6 +1022,7 @@ mod tests {
             Value::Rational(calc_core::number::Rational::from_i64(2, 1).unwrap()),
         );
         let plot = PlotEntry {
+            kind: PlotKind::Function,
             label: "a * x".to_string(),
             expr: "a * x".to_string(),
         };

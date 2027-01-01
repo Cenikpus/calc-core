@@ -26,9 +26,38 @@ pub enum Tab {
     Modes,
 }
 
+/// Kind of curve a plot entry draws. The prefix form
+/// (`"parametric: cos(t), sin(t)"`) is what users type and what
+/// persistence stores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlotKind {
+    Function,
+    Parametric,
+    Polar,
+    Implicit,
+    Sequence,
+}
+
+impl PlotKind {
+    pub fn prefix(self) -> &'static str {
+        match self {
+            PlotKind::Function => "function",
+            PlotKind::Parametric => "parametric",
+            PlotKind::Polar => "polar",
+            PlotKind::Implicit => "implicit",
+            PlotKind::Sequence => "sequence",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct PlotEntry {
+    pub kind: PlotKind,
+    /// Definition as typed, e.g. `"parametric: cos(t), sin(t)"`
+    /// (bare expression for function plots).
     pub label: String,
+    /// Body after the prefix: one expression, or `"x, y"` for
+    /// parametric plots.
     pub expr: String,
 }
 

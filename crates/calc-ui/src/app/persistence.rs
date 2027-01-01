@@ -30,7 +30,7 @@ impl CalcApp {
     fn plot_strings(&self) -> Vec<String> {
         self.plots
             .iter()
-            .map(|p| format!("function: {}", p.expr))
+            .map(|p| format!("{}: {}", p.kind.prefix(), p.expr))
             .collect()
     }
 
@@ -63,9 +63,14 @@ impl CalcApp {
                 self.plots = plots
                     .iter()
                     .filter_map(|s| {
-                        s.strip_prefix("function: ").map(|expr| PlotEntry {
-                            label: expr.to_string(),
-                            expr: expr.to_string(),
+                        super::actions::split_plot_prefix(s).map(|(kind, expr)| PlotEntry {
+                            kind,
+                            label: if kind == PlotKind::Function {
+                                expr.clone()
+                            } else {
+                                s.clone()
+                            },
+                            expr,
                         })
                     })
                     .collect();
@@ -101,6 +106,65 @@ mod tests {
         assert_eq!(app.entry, "");
         assert_eq!(app.shift, ShiftMode::None);
         assert_eq!(app.alpha, AlphaMode::Off);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn save_load_round_trips_all_plot_kinds() {
+        let path = std::env::temp_dir()
+            .join(format!("calc-ui-plots-test-{}.json", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
+        let mut app = CalcApp {
+            path: path.clone(),
+            plots: vec![
+                PlotEntry {
+                    kind: PlotKind::Function,
+                    label: "x ^ 2".to_string(),
+                    expr: "x ^ 2".to_string(),
+                },
+                PlotEntry {
+                    kind: PlotKind::Parametric,
+                    label: "parametric: cos(t), sin(t)".to_string(),
+                    expr: "cos(t), sin(t)".to_string(),
+                },
+                PlotEntry {
+                    kind: PlotKind::Polar,
+                    label: "polar: 1".to_string(),
+                    expr: "1".to_string(),
+                },
+                PlotEntry {
+                    kind: PlotKind::Implicit,
+                    label: "implicit: x ^ 2 + y ^ 2 - 1".to_string(),
+                    expr: "x ^ 2 + y ^ 2 - 1".to_string(),
+                },
+                PlotEntry {
+                    kind: PlotKind::Sequence,
+                    label: "sequence: n ^ 2".to_string(),
+                    expr: "n ^ 2".to_string(),
+                },
+            ],
+            ..Default::default()
+        };
+        app.save();
+        let mut loaded = CalcApp {
+            path: path.clone(),
+            ..Default::default()
+        };
+        loaded.load();
+        assert_eq!(loaded.plots.len(), 5, "status was {:?}", loaded.status);
+        let kinds: Vec<PlotKind> = loaded.plots.iter().map(|p| p.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                PlotKind::Function,
+                PlotKind::Parametric,
+                PlotKind::Polar,
+                PlotKind::Implicit,
+                PlotKind::Sequence,
+            ]
+        );
+        assert_eq!(loaded.plots[1].expr, "cos(t), sin(t)");
         let _ = std::fs::remove_file(&path);
     }
 

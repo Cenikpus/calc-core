@@ -254,17 +254,28 @@ than guessing when they cannot handle an expression.
 - Type a function of `x` and press **ENTER** (or GRAPH-menu **Plot**)
   to add it. The function stays in the entry line; duplicates are
   rejected. The Graph tab lists plots with their colours.
+- Other curve types use a prefix, then ENTER or **Plot**:
+
+  | Prefix | Form | Example |
+  |---|---|---|
+  | *(none)* / `function:` | `y = f(x)` | `x ^ 2 - 1` |
+  | `parametric:` | `x(t), y(t)` | `parametric: cos(t), sin(t)` |
+  | `polar:` | `r(t)` | `polar: 1 + sin(3 * t)` |
+  | `implicit:` | `f(x, y) = 0` | `implicit: x ^ 2 + y ^ 2 - 1` |
+  | `sequence:` | `a(n)` | `sequence: n ^ 2` |
+
+  Parametric and polar curves use `t ∈ [0, 2π]`; sequences plot
+  `n = 1..100`. Validation requires the driving variable(s) (`x`,
+  `t`, `x` and `y`, `n`).
 - Drag the `x:` / `y:` range fields to set the viewport, or use the
   arrow keys / on-screen arrows to pan by 10%, **Zoom+**/**Zoom−**
   (halve/double the span about the centre), and **Reset** for the
   default `[-10, 10] × [-10, 10]`. **Clear plots** removes all plots.
-- GRAPH-menu **Roots** finds roots of every plotted function in the
-  current view and draws coloured markers on the x-axis; panning,
-  zooming, or resetting clears the markers. Hovering the graph
-  shows the nearest sample point.
-- Only `y = f(x)` curves are plotted in the app. The engine also
-  supports parametric, polar, implicit, and sequence curves, but
-  there is no UI for them yet.
+- GRAPH-menu **Roots** finds roots of every plotted *function* in
+  the current view and draws coloured markers on the x-axis;
+  non-function plots are skipped. Panning, zooming, or resetting
+  clears the markers. Hovering the graph shows the nearest sample
+  point.
 
 ## 11. Programs
 
@@ -310,7 +321,6 @@ sum: 0 STO:sum FOR k 1 5 RCL:sum RCL:k + STO:sum NEXT
 ## 13. Limitations
 
 - No 3D graphing, wireless, or exam modes.
-- UI graphing is `y = f(x)` only (see §10).
 - `det`/`inv` are floating-point (see §7.1).
 - `simplify`, `int`, and `solve` are partial: unsupported forms
   produce an error rather than a best-effort answer.

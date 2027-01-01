@@ -74,7 +74,108 @@ pub(crate) fn contains_var(expr: &calc_core::expr::Expr, name: &str) -> bool {
     }
 }
 
+/// Split an explicit plot definition prefix (`"parametric: ..."`)
+/// into its kind and body. Returns `None` for bare expressions and
+/// for unknown prefixes.
+pub(crate) fn split_plot_prefix(text: &str) -> Option<(PlotKind, String)> {
+    let (prefix, body) = text.trim().split_once(':')?;
+    let kind = match prefix.trim() {
+        "function" => PlotKind::Function,
+        "parametric" => PlotKind::Parametric,
+        "polar" => PlotKind::Polar,
+        "implicit" => PlotKind::Implicit,
+        "sequence" => PlotKind::Sequence,
+        _ => return None,
+    };
+    let body = body.trim();
+    if body.is_empty() {
+        return None;
+    }
+    Some((kind, body.to_string()))
+}
+
+/// Split on the first comma at bracket depth 0 (parametric `x, y`).
+pub(crate) fn split_top_level_comma(text: &str) -> Option<(String, String)> {
+    let mut depth: i32 = 0;
+    for (i, ch) in text.char_indices() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            ',' if depth == 0 => {
+                return Some((
+                    text[..i].trim().to_string(),
+                    text[i + 1..].trim().to_string(),
+                ));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Validate a plot body for its kind: it must parse and reference
+/// the driving variable(s).
+fn validate_plot(kind: PlotKind, body: &str) -> Result<(), String> {
+    if kind == PlotKind::Parametric {
+        let (x_part, y_part) = split_top_level_comma(body).ok_or_else(|| {
+            "parametric plot needs two expressions: parametric: x(t), y(t)".to_string()
+        })?;
+        for part in [&x_part, &y_part] {
+            let e = parser::parse(part).map_err(|e| format!("could not parse {part}: {e}"))?;
+            if !contains_var(&e, "t") {
+                return Err(format!("parametric expression {part:?} must contain t"));
+            }
+        }
+        return Ok(());
+    }
+    let parsed = parser::parse(body).map_err(|e| format!("could not parse {body}: {e}"))?;
+    match kind {
+        PlotKind::Function => {
+            if !contains_var(&parsed, "x") {
+                return Err("plot expression must contain x".to_string());
+            }
+        }
+        PlotKind::Parametric => unreachable!(),
+        PlotKind::Polar => {}
+        PlotKind::Implicit => {
+            if !contains_var(&parsed, "x") || !contains_var(&parsed, "y") {
+                return Err("implicit plot expression must contain x and y".to_string());
+            }
+        }
+        PlotKind::Sequence => {
+            if !contains_var(&parsed, "n") {
+                return Err("sequence plot expression must contain n".to_string());
+            }
+        }
+    }
+    Ok(())
+}
+
 impl CalcApp {
+    /// Add a validated plot, rejecting duplicates. Keeps the entry
+    /// line as typed and switches to the Graph tab.
+    fn plot_definition(&mut self, kind: PlotKind, body: &str) -> bool {
+        let body = body.trim().to_string();
+        if self.plots.iter().any(|p| p.kind == kind && p.expr == body) {
+            self.status = format!("Already plotted: {body}");
+            return false;
+        }
+        self.plots.push(PlotEntry {
+            kind,
+            label: if kind == PlotKind::Function {
+                body.clone()
+            } else {
+                format!("{}: {body}", kind.prefix())
+            },
+            expr: body,
+        });
+        self.root_markers.clear();
+        self.tab = Tab::Graph;
+        self.status = "Plot added".to_string();
+        self.mark_dirty();
+        true
+    }
+
     /// Clamp `entry_cursor` to a char boundary within `entry`.
     fn clamp_entry_cursor(&mut self) {
         let mut pos = self.entry_cursor.min(self.entry.len());
@@ -172,6 +273,7 @@ impl CalcApp {
                             && !self.plots.iter().any(|p| p.expr == balanced)
                         {
                             self.plots.push(PlotEntry {
+                                kind: PlotKind::Function,
                                 label: balanced.clone(),
                                 expr: balanced.clone(),
                             });
@@ -340,6 +442,18 @@ impl CalcApp {
             }
             KeyAction::Enter => {
                 self.alpha = AlphaMode::Off;
+                // An explicit plot prefix (`parametric: ...`, ...) is
+                // a plot definition, not a stack value.
+                if let Some((kind, body)) = split_plot_prefix(&self.entry) {
+                    match validate_plot(kind, &body) {
+                        Ok(()) => {
+                            self.plot_definition(kind, &body);
+                        }
+                        Err(e) => self.status = format!("Error: {e}"),
+                    }
+                    self.mark_dirty();
+                    return;
+                }
                 if self.entry.trim().is_empty() {
                     // HP-48: ENTER with no entry duplicates level 1.
                     match self.calc.dup() {
@@ -748,40 +862,35 @@ impl CalcApp {
             SoftMenu::Graph => match idx {
                 0 => {
                     if !self.entry.trim().is_empty() {
-                        let balanced = balance_parens(&self.entry);
-                        match parser::parse(&balanced) {
-                            Ok(expr) if !contains_var(&expr, "x") => {
-                                self.status = "Error: plot expression must contain x".to_string();
+                        // Explicit prefix (`parametric: ...`, ...) or
+                        // a bare function of x.
+                        let (kind, body) = match split_plot_prefix(&self.entry) {
+                            Some((kind, body)) => (kind, body),
+                            None => (PlotKind::Function, balance_parens(&self.entry)),
+                        };
+                        match validate_plot(kind, &body) {
+                            Ok(()) => {
+                                self.plot_definition(kind, &body);
                             }
-                            Ok(_) if self.plots.iter().any(|p| p.expr == balanced) => {
-                                self.status = format!("Already plotted: {balanced}");
-                            }
-                            Ok(_) => {
-                                self.plots.push(PlotEntry {
-                                    label: balanced.clone(),
-                                    expr: balanced,
-                                });
-                                self.root_markers.clear();
-                                // Keep the function in the entry line.
-                                self.status = "Plot added".to_string();
-                                self.tab = Tab::Graph;
-                                self.mark_dirty();
-                            }
-                            Err(_) => {
-                                self.status = format!("Error: could not parse {}", self.entry);
-                            }
+                            Err(e) => self.status = format!("Error: {e}"),
                         }
                     }
                 }
                 1 => {
                     if !self.plots.is_empty() {
-                        // Roots of every plotted function, over the
+                        // Roots of every plotted *function*, over the
                         // current viewport; markers are drawn on the
-                        // x-axis in the graph panel.
+                        // x-axis in the graph panel. Other curve kinds
+                        // have no x-intercepts in this sense.
                         let mut markers: Vec<(usize, f64)> = Vec::new();
                         let mut parts: Vec<String> = Vec::new();
                         let mut failed = false;
+                        let mut skipped = false;
                         for (idx, plot) in self.plots.iter().enumerate() {
+                            if plot.kind != PlotKind::Function {
+                                skipped = true;
+                                continue;
+                            }
                             match parser::parse(&plot.expr).and_then(|e| {
                                 calc_core::graph::find_roots(
                                     &e,
@@ -806,7 +915,9 @@ impl CalcApp {
                         }
                         self.root_markers = markers;
                         self.tab = Tab::Graph;
-                        self.status = if parts.is_empty() {
+                        self.status = if parts.is_empty() && skipped {
+                            "Roots apply to function plots only".to_string()
+                        } else if parts.is_empty() {
                             "No roots found in view".to_string()
                         } else if failed {
                             parts.join("; ")
@@ -1767,6 +1878,7 @@ mod tests {
     fn graph_roots_computes_markers_for_plots_with_empty_entry() {
         let mut app = CalcApp {
             plots: vec![PlotEntry {
+                kind: PlotKind::Function,
                 label: "x^2 - 1".to_string(),
                 expr: "x^2 - 1".to_string(),
             }],
@@ -1779,6 +1891,124 @@ mod tests {
         assert!((app.root_markers[1].1 - 1.0).abs() < 1e-6);
         assert!(app.status.contains("Roots:"), "status was {:?}", app.status);
         assert_eq!(app.tab, Tab::Graph);
+    }
+
+    #[test]
+    fn split_plot_prefix_recognizes_all_kinds() {
+        assert_eq!(
+            split_plot_prefix("parametric: cos(t), sin(t)"),
+            Some((PlotKind::Parametric, "cos(t), sin(t)".to_string()))
+        );
+        assert_eq!(
+            split_plot_prefix("polar: 1 + t"),
+            Some((PlotKind::Polar, "1 + t".to_string()))
+        );
+        assert_eq!(
+            split_plot_prefix("implicit: x ^ 2 + y ^ 2 - 1"),
+            Some((PlotKind::Implicit, "x ^ 2 + y ^ 2 - 1".to_string()))
+        );
+        assert_eq!(
+            split_plot_prefix("sequence: n ^ 2"),
+            Some((PlotKind::Sequence, "n ^ 2".to_string()))
+        );
+        assert_eq!(
+            split_plot_prefix("function: x ^ 2"),
+            Some((PlotKind::Function, "x ^ 2".to_string()))
+        );
+        assert_eq!(split_plot_prefix("x ^ 2"), None);
+        assert_eq!(split_plot_prefix("foo: x"), None);
+        assert_eq!(split_plot_prefix("polar:"), None);
+        assert_eq!(split_plot_prefix("polar:   "), None);
+    }
+
+    #[test]
+    fn plot_soft_key_adds_parametric_polar_implicit_sequence() {
+        for (entry, kind) in [
+            ("parametric: cos(t), sin(t)", PlotKind::Parametric),
+            ("polar: 1", PlotKind::Polar),
+            ("implicit: x ^ 2 + y ^ 2 - 1", PlotKind::Implicit),
+            ("sequence: n ^ 2", PlotKind::Sequence),
+        ] {
+            let mut app = CalcApp {
+                entry: entry.to_string(),
+                soft_menu: SoftMenu::Graph,
+                ..Default::default()
+            };
+            app.apply_soft(0);
+            assert_eq!(
+                app.plots.len(),
+                1,
+                "entry {entry:?} status {:?}",
+                app.status
+            );
+            assert_eq!(app.plots[0].kind, kind);
+            assert_eq!(app.tab, Tab::Graph);
+            // Duplicate is rejected.
+            app.apply_soft(0);
+            assert_eq!(app.plots.len(), 1, "duplicate {entry:?} must be rejected");
+        }
+    }
+
+    #[test]
+    fn plot_soft_key_rejects_bad_definitions() {
+        for entry in [
+            "parametric: cos(t)",    // only one expression
+            "parametric: cos(t), 1", // second lacks t
+            "polar: 1",              // no t (polar: 1 is valid? see below)
+            "implicit: x ^ 2 - 1",   // no y
+            "sequence: 2 ^ n + 1",   // valid? contains n
+            "sequence: 5",           // no n
+        ] {
+            let mut app = CalcApp {
+                entry: entry.to_string(),
+                soft_menu: SoftMenu::Graph,
+                ..Default::default()
+            };
+            app.apply_soft(0);
+            // Only the two valid ones plot; the rest must not.
+            let should_plot = matches!(entry, "polar: 1" | "sequence: 2 ^ n + 1");
+            assert_eq!(
+                app.plots.len(),
+                usize::from(should_plot),
+                "entry {entry:?} status {:?}",
+                app.status
+            );
+        }
+    }
+
+    #[test]
+    fn enter_with_plot_prefix_plots_instead_of_evaluating() {
+        let mut app = CalcApp {
+            entry: "polar: 1".to_string(),
+            ..Default::default()
+        };
+        app.apply_key(KeyAction::Enter);
+        assert_eq!(app.plots.len(), 1);
+        assert_eq!(app.plots[0].kind, PlotKind::Polar);
+        assert!(app.calc.stack.is_empty());
+    }
+
+    #[test]
+    fn roots_skip_non_function_plots() {
+        let mut app = CalcApp {
+            plots: vec![
+                PlotEntry {
+                    kind: PlotKind::Parametric,
+                    label: "parametric: cos(t), sin(t)".to_string(),
+                    expr: "cos(t), sin(t)".to_string(),
+                },
+                PlotEntry {
+                    kind: PlotKind::Function,
+                    label: "x^2 - 1".to_string(),
+                    expr: "x^2 - 1".to_string(),
+                },
+            ],
+            soft_menu: SoftMenu::Graph,
+            ..Default::default()
+        };
+        app.apply_soft(1);
+        assert_eq!(app.root_markers.len(), 2);
+        assert!(app.status.contains("Roots:"), "status was {:?}", app.status);
     }
 
     #[test]
