@@ -13,7 +13,7 @@ Requires a Rust toolchain (edition 2024 workspace).
 ```sh
 cargo build --release -p calc-ui
 ./target/release/calc-ui.exe        # Windows
-./target/release/calc-ui            # Linux / macOS
+./target/release/calc-ui            # Linux / macOS (untested)
 ```
 
 The window opens at 1100×920 with the keypad on the left and the

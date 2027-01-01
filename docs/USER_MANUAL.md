@@ -4,6 +4,19 @@ MagiCalc is a desktop graphing calculator modelled on the HP-48GX.
 It has an RPN stack, an algebraic entry line, exact rational
 arithmetic, a CAS, graphing, units, and stack programs.
 
+## Quick start
+
+1. Type `2 + 3 * 4` and press **ENTER** — the stack shows `14`.
+2. Type `1/3`, press **ENTER**, type `1/6`, press **ENTER**, then
+   press `+` — the result is the exact fraction `1/2`.
+3. Type `sin(pi / 2)` and press **ENTER** — `1`.
+4. Type `x ^ 2 - 1` and press **ENTER** — it plots (an expression
+   in `x` cannot be evaluated without a value for `x`). Then open
+   the GRAPH soft menu and press **Roots** to find `±1`.
+5. Type `42`, press **ENTER**, then type `a` and press **STO** to
+   store the stack top, then type `a` and press **RCL** to push it
+   back.
+
 ## 1. The window
 
 - **Left panel (keypad):** the LCD stack display (four levels plus the
@@ -11,6 +24,9 @@ arithmetic, a CAS, graphing, units, and stack programs.
 - **Right panel:** tabs for **Graph**, **CAS**, **History**, and
   **MODES**, plus a **Path:** field naming the workspace file used by
   Save/Load/autosave (default `workspace.json`).
+- **History tab:** lists successful evaluations as
+  `expression = result`, newest first. Plotted functions and failed
+  evaluations are not recorded.
 - **Status line:** reports the last result or error. Errors never
   destroy the entry line — fix the expression and press ENTER again.
 
@@ -123,10 +139,13 @@ The physical keyboard mirrors the keypad when no text field has focus:
 
 - Digits, `.`, `+`, `−`, `/`, `=`, `:`, `,`, `'`, space, `Enter`,
   `Backspace`, `Delete`, `Esc` (clears the entry).
+  `Backspace` deletes the character before the cursor (or drops the
+  stack top when the entry is empty); `Delete` deletes the character
+  at the cursor (or drops the stack top when the entry is empty).
 - Letters type lowercase, or uppercase when Shift is held or alpha
   mode is on (one-shot alpha turns off after one letter).
-- `Shift+8` = `*`, `Shift+7` = `/`, `Shift+9` = `(`, `Shift+0` = `)`;
-  `^`, `{`, `}` type directly.
+- `Shift+8` = `*`, `Shift+7` = `/`, `Shift+9` = `(`, `Shift+0` = `)`,
+  `Shift+1`…`Shift+5` = `! @ # $ %`; `^`, `{`, `}` type directly.
 - Arrow keys: with a non-empty entry, `←`/`→` move the cursor and
   `↑`/`↓` jump to the start/end. With an empty entry on the Graph
   tab, they pan the viewport by 10%.
@@ -181,7 +200,7 @@ Other math:
 | `exp(x)`, `ln(x)`, `log10(x)`, `sqrt(x)`, `abs(x)` | exponential, natural log, base-10 log, square root, absolute value |
 | `log(x)`, `log(x, base)` | natural log, or log to the given base (rewritten to `ln` when parsed; in programs it is the natural log only) |
 | `factorial(n)`, `gcd(a, b)`, `lcm(a, b)`, `prime(n)`, `pfact(n)` | factorial, greatest/least common divisor, primality test (returns `true`/`false`), prime factorization (as a single-row matrix) |
-| `sum(...)`, `product(...)`, `mean(...)`, `median(...)`, `variance(...)`, `stddev(...)` | statistics over any number of arguments |
+| `sum(...)`, `product(...)`, `mean(...)`, `median(...)`, `variance(...)`, `stddev(...)` | statistics over any number of arguments (`variance`/`stddev` are population: divide by `n`) |
 | `normpdf(x)`, `normcdf(x)` | standard normal density / cumulative (mean 0, σ 1) |
 | `binompmf(k, n, p)`, `poissonpmf(k, lambda)` | binomial / Poisson probabilities |
 | `gamma(x)`, `digamma(x)`, `erf(x)`, `erfi(x)`, `ei(x)`, `ci(x)`, `si(x)`, `fresnelc(x)`, `fresnels(x)`, `lambertw(x)` | special functions (principal branch for `lambertw`; poles such as `gamma(0)` are errors) |
@@ -230,7 +249,8 @@ factor — operates on the entry line), or the **CAS tab**, which adds:
   solve, limits, series).
 - **ineq**: solve an inequality such as `x ^ 2 - 4 > 0` (also `<`,
   `>=`, `<=`); returns solution intervals, unbounded ends shown as
-  `∓inf`.
+  `-inf` / `inf`. Always solves for `x`, ignoring the variable
+  selector.
 - **solve**: solve an expression (`x ^ 2 - 4`) or an equation
   (`x ^ 2 = 4`) for the selected variable. Trig/exp/ln equations
   give principal solutions; polynomials of degree ≥ 3 use a
@@ -240,8 +260,13 @@ factor — operates on the entry line), or the **CAS tab**, which adds:
   limits report `inf` / `-inf`.
 - **series**: Taylor series with a centre and term count (defaults
   centre `0`, 4 terms), shown with a `+ ...` remainder marker.
-- **typeset** checkbox renders results with proper math typesetting;
-  the **LaTeX** button shows the result as LaTeX text instead.
+- **typeset** checkbox renders results with proper math typesetting
+  (falling back to a built-in renderer if typesetting fails); the
+  **LaTeX** button shows the result as LaTeX text instead.
+
+The limit buttons are labelled `limit x→0` etc. but use the selected
+variable. When the CAS-tab Expression field is empty, operations use
+the entry line instead.
 
 Honest limits: `simplify` does **not** factor plain polynomial sums
 (`x^2 - 1` stays expanded — use `factor` for that); only genuine
@@ -265,8 +290,10 @@ than guessing when they cannot handle an expression.
   | `sequence:` | `a(n)` | `sequence: n ^ 2` |
 
   Parametric and polar curves use `t ∈ [0, 2π]`; sequences plot
-  `n = 1..100`. Validation requires the driving variable(s) (`x`,
-  `t`, `x` and `y`, `n`).
+  `n = 1..100`. Validation requires the driving variable(s):
+  function (`x`), parametric (both `t`), implicit (`x` and `y`),
+  sequence (`n`); a polar expression need only parse (a constant
+  gives a circle).
 - Drag the `x:` / `y:` range fields to set the viewport, or use the
   arrow keys / on-screen arrows to pan by 10%, **Zoom+**/**Zoom−**
   (halve/double the span about the centre), and **Reset** for the
@@ -311,7 +338,8 @@ sum: 0 STO:sum FOR k 1 5 RCL:sum RCL:k + STO:sum NEXT
 - **SAVE** (key or PRG menu) writes the workspace to the Path field
   (default `workspace.json` in the current directory); **LOAD**
   restores it. Autosave writes the same file whenever state changes,
-  at most once per second.
+  at most once per second; the PRG-menu **Autosave** button forces
+  an immediate save.
 - Saved: stack, variables, functions, programs, plots, precision,
   and angle mode. Loading clears the entry line, shifts, and alpha
   state.
@@ -326,3 +354,23 @@ sum: 0 STO:sum FOR k 1 5 RCL:sum RCL:k + STO:sum NEXT
   produce an error rather than a best-effort answer.
 - `lambertw` returns the principal branch only.
 - `ON` does not power the calculator off or on; it is a status key.
+- This manual covers the desktop app. The engine additionally
+  exposes `eigenvalues`, `sums`/`products`, `solve_ode`, precise
+  sampling, and curve intersections, which have no UI yet.
+
+## 14. Troubleshooting
+
+Errors appear in the status line and never destroy the entry line.
+
+| Message | Meaning |
+|---|---|
+| `parse error at position N: …` | Malformed expression — check brackets, commas, and trailing operators. |
+| `undefined variable: name` | A variable was used before STO (or, for `x`, the expression was plotted instead). |
+| `undefined function: name` | No built-in or user function with that name. |
+| `function name expects N argument(s), got M` | Wrong number of arguments. |
+| `domain error: …` | Outside the function's domain: `sqrt(-1)`, `ln(0)`, `gamma(0)`, unknown unit, matrix dimension mismatch, … |
+| `division by zero` | A divisor evaluated to zero. |
+| `stack underflow` | An operation needs more stack values than are present. |
+| `unsupported CAS operation: …` | The CAS cannot handle this form; try a different formulation. |
+| `step limit exceeded` | A program ran past 100,000 steps (usually an infinite loop). |
+| `io error: …` | Save/load failed (missing file, bad path, corrupt workspace). |
