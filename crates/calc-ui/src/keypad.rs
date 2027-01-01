@@ -451,7 +451,8 @@ mod tests {
         assert_eq!(count(&|k| k.action == KeyAction::ShiftG), 1);
         assert_eq!(count(&|k| k.action == KeyAction::Alpha), 1);
         assert_eq!(count(&|k| k.action == KeyAction::Units), 1);
-        assert_eq!(count(&|k| matches!(k.action, KeyAction::AppNoop(_))), 1);
+        assert_eq!(count(&|k| k.action == KeyAction::Equations), 1);
+        assert_eq!(count(&|k| matches!(k.action, KeyAction::AppNoop(_))), 0);
         for d in '0'..='9' {
             assert_eq!(
                 count(&|k| k.action == KeyAction::Digit(d)),
